@@ -65,8 +65,11 @@ git clone https://github.com/leizhiyou/dsh-workspace-hub.git
 - `cordis.patch.yml`：bundle 产出的插件行与 worktree 依赖行。
 - `locale/`、`icon.svg`：插件页元数据。
 - `docs/DETAIL.md`：数据模型、状态机、HTTP 接口、工具与扩展点说明。
+- `docs/ACCEPTANCE.md`：v0.2 人工验收手册，逐项给出核查步骤、预期结果、清理方式与已知限制。
 
 ## 验证说明
+
+人工验收请按 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) 操作；T-01 ~ T-06 的任务详情里也附有可勾选的验收清单（检查项）。
 
 - **Host 自动化（临时隔离 `DSH_HOME`）**
   - SQLite 存储：31/31 通过。覆盖真实 v1 JSON fixture 迁移、备份与校验、文件移走、计数/修订/事件顺序、增量保存与删除、新工作区、JSON 导出、在线备份 `integrity_check`、3000 事件裁剪、坏 JSON 迁移失败保留原文件且不写入半截数据。
