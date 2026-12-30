@@ -1,0 +1,947 @@
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import * as store from './store.js';
+import {
+  TASK_TYPES,
+  TASK_TYPE_KEYS,
+  PRIORITIES,
+  SIZES,
+  TASK_STATUS_LABELS,
+  TASK_ACTIVE_STATUSES,
+  TASK_CLOSED_STATUSES,
+  REQUIREMENT_STATUS_LABELS,
+  MEMORY_KINDS,
+  PROJECT_MEMORY_KINDS,
+  MEMORY_STATUS_LABELS,
+  HubError,
+  nowIso,
+  isClosedStatus,
+} from './constants.js';
+
+const execFileAsync = promisify(execFile);
+
+function shortId(id) {
+  const s = String(id ?? '');
+  return (s.startsWith('session-') ? s.slice(8) : s).slice(0, 8);
+}
+
+function has(obj, key) {
+  return obj !== null && obj !== undefined && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function str(value, fallback = '') {
+  return typeof value === 'string' ? value.trim() : fallback;
+}
+
+function hasText(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function parseBool(value, fallback = false) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    if (['true', '1', 'yes', 'on'].includes(value.trim().toLowerCase())) return true;
+    if (['false', '0', 'no', 'off'].includes(value.trim().toLowerCase())) return false;
+  }
+  return value === 1 ? true : fallback;
+}
+
+function parseIntArg(value, fallback) {
+  const n = Number.parseInt(String(value ?? ''), 10);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function splitList(value) {
+  if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter(Boolean);
+  if (typeof value === 'string') {
+    return value
+      .split(/[\n,，、;；]+/)
+      .map((v) => v.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function clone(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function truncate(text, max = 600) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+function systemActor() {
+  return { kind: 'system', label: '任务中心' };
+}
+
+export class HubService {
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.queues = new Map();
+  }
+
+  warn(message) {
+    try {
+      this.ctx.logger?.warn?.(`[workspace-hub] ${message}`);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async withLock(key, fn) {
+    const prev = this.queues.get(key) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(fn);
+    this.queues.set(key, next.catch(() => {}));
+    try {
+      return await next;
+    } finally {
+      if (this.queues.get(key) === next) this.queues.delete(key);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Workspace helpers
+  // ---------------------------------------------------------------------
+
+  listWorkspaces() {
+    try {
+      return this.ctx.workspaceRegistry.list().map((ws) => ({
+        id: ws.id,
+        title: ws.title,
+        path: this.ctx.workspaceRegistry.environments.mainDirectory(ws.defaultEnvironmentId),
+      }));
+    } catch (error) {
+      this.warn(`listWorkspaces failed: ${String(error)}`);
+      return [];
+    }
+  }
+
+  workspaceInfo(ws) {
+    let dir = '';
+    try {
+      dir = this.ctx.workspaceRegistry.environments.mainDirectory(ws.defaultEnvironmentId);
+    } catch (error) {
+      this.warn(`workspace main directory unavailable: ${String(error)}`);
+    }
+    return { id: ws.id, title: ws.title, path: dir };
+  }
+
+  findWorkspace(workspaceId) {
+    if (!workspaceId) throw new HubError('缺少 workspaceId', 'workspace/missing', 400);
+    const ws = this.ctx.workspaceRegistry.get(String(workspaceId));
+    if (!ws) throw new HubError(`工作区不存在：${workspaceId}`, 'workspace/not-found', 404);
+    return ws;
+  }
+
+  async workspaceCwd(agent) {
+    try {
+      const cwd = agent?.session?.header?.cwd;
+      if (typeof cwd === 'string' && cwd) return cwd;
+    } catch {
+      /* ignore */
+    }
+    try {
+      const cwd = this.ctx.workingDirectory?.get?.(agent?.session);
+      if (typeof cwd === 'string' && cwd) return cwd;
+    } catch {
+      /* ignore */
+    }
+    return undefined;
+  }
+
+  async resolveWorkspaceForAgent(agent) {
+    if (!agent) {
+      throw new HubError('缺少会话上下文；请在任务中心界面操作，或从工作区会话中调用。', 'workspace/unresolved', 400);
+    }
+    try {
+      const ws = this.ctx.workspaceRegistry.resolveBySession(agent.id);
+      if (ws) return ws;
+    } catch {
+      /* ignore */
+    }
+    let ambiguous = false;
+    try {
+      const parentId = agent.parentId || agent.parentSessionId;
+      if (parentId) {
+        const parentWs = this.ctx.workspaceRegistry.resolveBySession(parentId);
+        if (parentWs) return parentWs;
+      }
+    } catch {
+      /* ignore */
+    }
+    const resolveByDirectory = async (dir) => {
+      if (!dir) return null;
+      try {
+        const byMain = await this.ctx.workspaceRegistry.findByMainDirectory(dir);
+        if (byMain.length === 1) return byMain[0];
+        if (byMain.length > 1) {
+          ambiguous = true;
+          return null;
+        }
+        const byPath = await this.ctx.workspaceRegistry.resolveByPath(dir);
+        if (byPath) return byPath;
+      } catch (error) {
+        this.warn(`resolve workspace by cwd failed: ${String(error)}`);
+      }
+      return null;
+    };
+    const cwd = await this.workspaceCwd(agent);
+    if (cwd) {
+      const ws = await resolveByDirectory(cwd);
+      if (ws) return ws;
+    }
+    try {
+      const query = this.ctx.get?.('sessionQuery');
+      const obs = await query?.observeSession?.(agent.id, { projectionMode: 'none' });
+      const header = obs?.header;
+      if (header?.parentSession) {
+        const ws = this.ctx.workspaceRegistry.resolveBySession(header.parentSession);
+        if (ws) return ws;
+      }
+      const ws = await resolveByDirectory(header?.cwd);
+      if (ws) return ws;
+    } catch (error) {
+      this.warn(`resolve workspace by session header failed: ${String(error)}`);
+    }
+    if (ambiguous) {
+      throw new HubError('有多个工作区使用同一目录，无法自动判断当前会话属于哪个工作区；请在任务中心界面指定工作区。', 'workspace/ambiguous', 400);
+    }
+    throw new HubError('无法确定当前会话所属工作区；请从该工作区的会话发起，或在任务中心界面里操作。', 'workspace/unresolved', 400);
+  }
+
+  async actorForAgent(agent) {
+    let label = `会话 ${shortId(agent.id)}`;
+    try {
+      const names = this.ctx.get?.('subagents')?.namesOf?.(agent);
+      if (names?.parent) label = `子代理 ${names.self}`;
+      else if (names?.self && names.self !== 'lead') label = `子代理 ${names.self}`;
+    } catch {
+      /* ignore */
+    }
+    return { kind: 'agent', sessionId: agent.id, label };
+  }
+
+  isSubagentAgent(agent) {
+    try {
+      const names = this.ctx.get?.('subagents')?.namesOf?.(agent);
+      return Boolean(names?.parent);
+    } catch {
+      return false;
+    }
+  }
+
+  resolveModuleId(state, value) {
+    if (value === undefined || value === null) return undefined;
+    const raw = String(value).trim();
+    if (!raw) return null;
+    const found =
+      state.modules.find((m) => m.id === raw.toUpperCase()) ||
+      state.modules.find((m) => m.name.toLowerCase() === raw.toLowerCase());
+    if (!found) throw new HubError(`找不到模块：${raw}（可先查看模块列表或新建模块）`, 'module/not-found', 404);
+    if (found.archivedAt) throw new HubError(`模块已归档：${found.name}`, 'module/archived', 400);
+    return found.id;
+  }
+
+  moduleName(state, moduleId) {
+    if (!moduleId) return '';
+    const m = state.modules.find((item) => item.id === moduleId);
+    return m ? m.name : moduleId;
+  }
+
+  findRequirement(state, id) {
+    const key = String(id ?? '').trim().toUpperCase();
+    return state.requirements.find((r) => r.id === key);
+  }
+
+  requireRequirement(state, id) {
+    const req = this.findRequirement(state, id);
+    if (!req) throw new HubError(`找不到需求：${id}`, 'requirement/not-found', 404);
+    return req;
+  }
+
+  findTask(state, id) {
+    const key = String(id ?? '').trim().toUpperCase();
+    return state.tasks.find((t) => t.id === key);
+  }
+
+  requireTask(state, id) {
+    const task = this.findTask(state, id);
+    if (!task) throw new HubError(`找不到任务：${id}`, 'task/not-found', 404);
+    return task;
+  }
+
+  findProjectMemory(state, id) {
+    const key = String(id ?? '').trim().toUpperCase();
+    return state.memories.find((m) => m.id === key);
+  }
+
+  findTaskMemory(state, id) {
+    const key = String(id ?? '').trim().toUpperCase();
+    return state.taskMemories.find((m) => m.id === key);
+  }
+
+  findMemory(state, id) {
+    const project = this.findProjectMemory(state, id);
+    if (project) return { kind: 'project', memory: project };
+    const task = this.findTaskMemory(state, id);
+    if (task) return { kind: 'task', memory: task };
+    throw new HubError(`找不到记忆：${id}`, 'memory/not-found', 404);
+  }
+
+  // ---------------------------------------------------------------------
+  // Logging & notifications
+  // ---------------------------------------------------------------------
+
+  log(state, c, event) {
+    const actor = event.actor || c.actor || { kind: 'user', label: '你' };
+    const payload = {
+      type: event.type,
+      action: event.action,
+      level: event.level || 'key',
+      label: event.label,
+      title: event.title,
+      description: event.description || '',
+      actor,
+    };
+    for (const key of ['requirementId', 'taskId', 'memoryId', 'moduleId', 'sessionId']) {
+      if (event[key]) payload[key] = event[key];
+    }
+    return store.addEvent(state, payload);
+  }
+
+  queueNotify(c, sessionId, text, options = {}) {
+    if (!sessionId) return;
+    const skip = new Set(options.skip || []);
+    if (c.agent?.id) skip.add(c.agent.id);
+    if (skip.has(sessionId)) return;
+    const existing = c.notifications.find((n) => n.sessionId === sessionId);
+    if (existing) {
+      existing.text += `\n\n${text}`;
+      if (options.meta) existing.metas = [...(existing.metas || []), options.meta];
+    } else {
+      c.notifications.push({ sessionId, text, metas: options.meta ? [options.meta] : [] });
+    }
+  }
+
+  async sendToSession(sessionId, text, hubMeta) {
+    const result = await this.ctx.sessionController.resolveAgent(sessionId);
+    if (result?.error) {
+      const error = new Error(result.error.message || result.error.code || '会话不可用');
+      error.code = result.error.code;
+      throw error;
+    }
+    const agent = result.agent;
+    const source = hubMeta && Array.isArray(hubMeta.cards) && hubMeta.cards.length > 0
+      ? { kind: 'workspace-hub', hub: hubMeta }
+      : { kind: 'workspace-hub' };
+    agent.followup({
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: [{ type: 'text', text }],
+      source,
+    });
+  }
+
+  async flushNotifications(c) {
+    const warnings = [];
+    for (const item of c.notifications) {
+      try {
+        const meta = item.metas && item.metas.length > 0 ? { cards: item.metas } : undefined;
+        await this.sendToSession(item.sessionId, item.text, meta);
+      } catch (error) {
+        warnings.push(`通知会话 ${shortId(item.sessionId)} 失败：${error?.message || error}`);
+      }
+    }
+    return warnings;
+  }
+
+  // ---------------------------------------------------------------------
+  // Serialization / action entry
+  // ---------------------------------------------------------------------
+
+  async handleAction(workspaceId, action, payload = {}, context = {}) {
+    const ws = workspaceId
+      ? this.findWorkspace(workspaceId)
+      : await this.resolveWorkspaceForAgent(context.agent);
+    const actor = context.actor || (context.agent ? await this.actorForAgent(context.agent) : { kind: 'user', label: '你' });
+    return this.withLock(ws.id, async () => {
+      const state = await store.loadState(ws.id);
+      const settings = await store.loadSettings();
+      const c = {
+        ws,
+        state,
+        settings,
+        payload: payload || {},
+        actor,
+        agent: context.agent || null,
+        sessionId: context.sessionId || null,
+        notifications: [],
+        warnings: [],
+      };
+      let result;
+      try {
+        result = await this.dispatch(action, c);
+        await store.saveState(state);
+      } catch (error) {
+        if (error instanceof HubError) throw error;
+        throw new HubError(error?.message || String(error), 'hub/action-failed', 500);
+      }
+      const notifyWarnings = await this.flushNotifications(c);
+      const warnings = [...c.warnings, ...notifyWarnings];
+      if (warnings.length > 0) {
+        if (result && typeof result === 'object' && !Array.isArray(result)) {
+          result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), ...warnings];
+        }
+      }
+      return result ?? {};
+    });
+  }
+
+  async dispatch(action, c) {
+    switch (action) {
+      // ---- modules ----
+      case 'module.create': return this.createModule(c);
+      case 'module.update': return this.updateModule(c);
+      case 'module.archive': return this.archiveModule(c);
+      case 'module.restore': return this.restoreModule(c);
+      // ---- requirements ----
+      case 'requirement.create': return this.createRequirement(c);
+      case 'requirement.update': return this.updateRequirement(c);
+      case 'requirement.confirm': return this.confirmRequirement(c);
+      case 'requirement.start': return this.startRequirement(c);
+      case 'requirement.complete': return this.completeRequirement(c);
+      case 'requirement.hold': return this.holdRequirement(c);
+      case 'requirement.resume': return this.resumeRequirement(c);
+      case 'requirement.cancel': return this.cancelRequirement(c);
+      case 'requirement.reopen': return this.reopenRequirement(c);
+      case 'requirement.archive': return this.archiveRequirement(c);
+      case 'requirement.restore': return this.restoreRequirement(c);
+      // ---- tasks ----
+      case 'task.create': return this.createTask(c);
+      case 'task.update': return this.updateTask(c);
+      case 'task.claim': return this.claimTask(c);
+      case 'task.assign': return this.assignTask(c);
+      case 'task.dispatch_session': return this.dispatchSessionTask(c);
+      case 'task.dispatch_subagent': return this.dispatchSubagentTask(c);
+      case 'task.attach': return this.attachTask(c);
+      case 'task.release': return this.releaseTask(c);
+      case 'task.block': return this.blockTask(c);
+      case 'task.unblock': return this.unblockTask(c);
+      case 'task.update_node': return this.updateTaskNode(c);
+      case 'task.submit': return this.submitTask(c);
+      case 'task.accept': return this.acceptTask(c);
+      case 'task.return': return this.returnTask(c);
+      case 'task.reopen': return this.reopenTask(c);
+      case 'task.cancel': return this.cancelTask(c);
+      case 'task.fail': return this.failTask(c);
+      case 'task.retry': return this.retryTask(c);
+      case 'task.archive': return this.archiveTask(c);
+      case 'task.restore': return this.restoreTask(c);
+      case 'task.cleanup': return this.cleanupTaskAction(c);
+      case 'task.checklist_add': return this.addChecklist(c);
+      case 'task.checklist_toggle': return this.toggleChecklist(c);
+      case 'task.checklist_remove': return this.removeChecklist(c);
+      // ---- memory ----
+      case 'memory.remember': return this.rememberMemory(c);
+      case 'memory.propose': return this.proposeMemory(c);
+      case 'memory.confirm': return this.confirmMemory(c);
+      case 'memory.edit': return this.editMemory(c);
+      case 'memory.supersede': return this.supersedeMemory(c);
+      case 'memory.archive': return this.archiveMemory(c);
+      case 'memory.restore': return this.restoreMemory(c);
+      // ---- settings ----
+      case 'settings.update': return this.updateSettings(c);
+      default:
+        throw new HubError(`未知操作：${action}`, 'hub/unknown-action', 400);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Read side
+  // ---------------------------------------------------------------------
+
+  buildInbox(state) {
+    const items = [];
+    for (const task of state.tasks) {
+      if (task.archivedAt) continue;
+      if (task.status === 'review') {
+        items.push({ kind: 'review', count: 1, taskId: task.id, title: task.title, label: '待验收结果' });
+      } else if (task.status === 'blocked') {
+        items.push({ kind: 'blocked', count: 1, taskId: task.id, title: task.title, label: '阻塞任务' });
+      } else if (task.status === 'failed') {
+        items.push({ kind: 'failed', count: 1, taskId: task.id, title: task.title, label: '失败任务' });
+      }
+    }
+    for (const mem of state.memories) {
+      if (mem.status === 'candidate') {
+        items.push({ kind: 'candidate', count: 1, memoryId: mem.id, title: mem.title, label: '待确认记忆' });
+      }
+    }
+    for (const req of state.requirements) {
+      if (req.archivedAt) continue;
+      if (req.status !== 'confirmed' && req.status !== 'active') continue;
+      const tasks = state.tasks.filter((t) => t.requirementId === req.id && !t.archivedAt);
+      if (tasks.length > 0 && tasks.every((t) => isClosedStatus(t.status))) {
+        items.push({ kind: 'closeable', count: 1, requirementId: req.id, title: req.title, label: '可收口需求' });
+      }
+    }
+    return { items, count: items.length };
+  }
+
+  async listSessions(ws) {
+    try {
+      const headers = await Promise.resolve(ws.getSessionHeaders ? ws.getSessionHeaders() : []);
+      const ordinary = headers.filter((h) => h && h.origin !== 'subagent');
+      const ids = ordinary.map((h) => h.id);
+      let titles = new Map();
+      try {
+        const sq = this.ctx.get?.('sessionQuery');
+        if (sq?.readTitleSnapshots && ids.length > 0) {
+          const rows = await sq.readTitleSnapshots(ids);
+          for (const row of rows) {
+            if (row?.status === 'fulfilled' && row.value?.title?.title) titles.set(row.sessionId, row.value.title.title);
+          }
+        }
+      } catch (error) {
+        this.warn(`read session titles failed: ${String(error)}`);
+      }
+      const archived = new Set(ws.archivedSessionIds || []);
+      return ordinary.map((h) => {
+        const agent = this.ctx.agents.get(h.id);
+        return {
+          id: h.id,
+          title: titles.get(h.id) || '',
+          cwd: h.cwd || '',
+          parentSessionId: h.parentSession || null,
+          origin: h.origin || null,
+          createdAt: h.createdAt || null,
+          live: Boolean(agent),
+          status: archived.has(h.id) ? 'archived' : agent ? agent.status : 'offline',
+        };
+      });
+    } catch (error) {
+      this.warn(`listSessions failed: ${String(error)}`);
+      return [];
+    }
+  }
+
+  async agentStatuses(ws, state, sessions) {
+    const archived = new Set(ws.archivedSessionIds || []);
+    const map = {};
+    const consider = (id) => {
+      if (!id) return;
+      if (archived.has(id)) { map[id] = 'archived'; return; }
+      const agent = this.ctx.agents.get(id);
+      map[id] = agent ? agent.status : 'offline';
+    };
+    for (const s of sessions) consider(s.id);
+    for (const t of state.tasks) consider(t.executor?.sessionId);
+    return map;
+  }
+
+  async getFullState(workspaceId) {
+    const ws = this.findWorkspace(workspaceId);
+    const state = await store.loadState(ws.id);
+    const settings = await store.loadSettings();
+    const sessions = await this.listSessions(ws);
+    const agentStatus = await this.agentStatuses(ws, state, sessions);
+    return {
+      ok: true,
+      workspaces: this.listWorkspaces(),
+      workspaceId: ws.id,
+      workspace: this.workspaceInfo(ws),
+      state: { ...state, events: state.events.slice(-800) },
+      sessions,
+      agentStatus,
+      settings,
+      inbox: this.buildInbox(state),
+      serverTime: nowIso(),
+    };
+  }
+
+  compactTask(state, task) {
+    const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
+    const current = task.nodes.find((n) => n.status === 'active') || task.nodes.find((n) => n.status === 'pending');
+    return {
+      id: task.id,
+      title: task.title,
+      description: task.description,
+      acceptance: task.acceptance,
+      type: task.type,
+      typeName: TASK_TYPES[task.type]?.label || task.type,
+      status: task.status,
+      statusName: TASK_STATUS_LABELS[task.status] || task.status,
+      priority: task.priority,
+      size: task.size,
+      tags: task.tags || [],
+      moduleId: task.moduleId || null,
+      moduleName: this.moduleName(state, task.moduleId),
+      requirementId: task.requirementId || null,
+      requirementTitle: req?.title || null,
+      executor: task.executor ? { ...task.executor } : null,
+      executorLabel: task.executor?.label || (task.executor?.sessionId ? `会话 ${shortId(task.executor.sessionId)}` : ''),
+      executorKind: task.executor?.kind || null,
+      attachedToTaskId: task.attachedToTaskId || null,
+      currentNode: current ? { key: current.key, name: current.name, status: current.status } : null,
+      nodeCount: task.nodes.length,
+      doneNodeCount: task.nodes.filter((n) => n.status === 'done').length,
+      blocked: task.blocked ? { ...task.blocked } : null,
+      failure: task.failure ? { ...task.failure } : null,
+      worktree: task.worktree ? { ...task.worktree } : null,
+      result: task.result ? { ...task.result } : null,
+      memoryRefs: { cited: [...(task.memoryRefs?.cited || [])], produced: [...(task.memoryRefs?.produced || [])] },
+      checklist: Array.isArray(task.checklist) ? task.checklist.map((i) => ({ ...i })) : [],
+      sourceSessionId: task.sourceSessionId || null,
+      sourceLabel: task.sourceLabel || null,
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
+      submittedAt: task.submittedAt || null,
+      completedAt: task.completedAt || null,
+      cancelledAt: task.cancelledAt || null,
+      archivedAt: task.archivedAt || null,
+    };
+  }
+
+  compactRequirement(state, req) {
+    const tasks = state.tasks.filter((t) => t.requirementId === req.id);
+    return {
+      id: req.id,
+      title: req.title,
+      description: req.description,
+      acceptance: req.acceptance,
+      status: req.status,
+      statusName: REQUIREMENT_STATUS_LABELS[req.status] || req.status,
+      priority: req.priority,
+      moduleId: req.moduleId || null,
+      moduleName: this.moduleName(state, req.moduleId),
+      targetDate: req.targetDate || null,
+      sourceSessionId: req.sourceSessionId || null,
+      sourceLabel: req.sourceLabel || null,
+      taskCount: tasks.length,
+      counts: {
+        unclaimed: tasks.filter((t) => t.status === 'unclaimed' && !t.archivedAt).length,
+        assigned: tasks.filter((t) => t.status === 'assigned' && !t.archivedAt).length,
+        in_progress: tasks.filter((t) => t.status === 'in_progress' && !t.archivedAt).length,
+        blocked: tasks.filter((t) => t.status === 'blocked' && !t.archivedAt).length,
+        review: tasks.filter((t) => t.status === 'review' && !t.archivedAt).length,
+        done: tasks.filter((t) => t.status === 'done').length,
+        cancelled: tasks.filter((t) => t.status === 'cancelled').length,
+        failed: tasks.filter((t) => t.status === 'failed').length,
+      },
+      modules: [...new Set(tasks.map((t) => t.moduleId).filter(Boolean))],
+      createdAt: req.createdAt,
+      updatedAt: req.updatedAt,
+      confirmedAt: req.confirmedAt || null,
+      startedAt: req.startedAt || null,
+      completedAt: req.completedAt || null,
+      cancelledAt: req.cancelledAt || null,
+      archivedAt: req.archivedAt || null,
+    };
+  }
+
+  compactProjectMemory(mem) {
+    return {
+      id: mem.id,
+      kind: mem.kind,
+      kindName: MEMORY_KINDS[mem.kind] || mem.kind,
+      title: mem.title,
+      content: mem.content,
+      status: mem.status,
+      statusName: MEMORY_STATUS_LABELS[mem.status] || mem.status,
+      scope: mem.scope,
+      moduleId: mem.moduleId || null,
+      sourceTaskId: mem.sourceTaskId || null,
+      sourceRequirementId: mem.sourceRequirementId || null,
+      sourceSessionId: mem.sourceSessionId || null,
+      tags: mem.tags || [],
+      supersedes: mem.supersedes || null,
+      supersededBy: mem.supersededBy || null,
+      needsReview: Boolean(mem.needsReview),
+      reviewReason: mem.reviewReason || null,
+      createdAt: mem.createdAt,
+      updatedAt: mem.updatedAt,
+      confirmedAt: mem.confirmedAt || null,
+      archivedAt: mem.archivedAt || null,
+    };
+  }
+
+  compactTaskMemory(tm) {
+    return {
+      id: tm.id,
+      taskId: tm.taskId,
+      title: tm.title,
+      content: tm.content,
+      details: tm.details || null,
+      createdAt: tm.createdAt,
+      updatedAt: tm.updatedAt,
+      finalizedAt: tm.finalizedAt || null,
+    };
+  }
+
+  eventView(ev) {
+    return {
+      ...ev,
+      typeName: ev.type === 'requirement' ? '需求' : ev.type === 'task' ? '任务' : ev.type === 'memory' ? '记忆' : ev.type === 'cleanup' ? '清理' : ev.type,
+    };
+  }
+
+  filterEvents(state, filters = {}) {
+    let items = [...state.events];
+    if (filters.level && filters.level !== 'all') items = items.filter((e) => e.level === filters.level);
+    if (filters.type) items = items.filter((e) => e.type === filters.type);
+    if (filters.task_id) items = items.filter((e) => e.taskId === String(filters.task_id).toUpperCase());
+    if (filters.requirement_id) items = items.filter((e) => e.requirementId === String(filters.requirement_id).toUpperCase());
+    if (filters.memory_id) items = items.filter((e) => e.memoryId === String(filters.memory_id).toUpperCase());
+    if (filters.module_id) items = items.filter((e) => e.moduleId === filters.module_id);
+    items.sort((a, b) => String(b.at).localeCompare(String(a.at)) || String(b.id).localeCompare(String(a.id)));
+    const limit = Math.min(Math.max(parseIntArg(filters.limit, 100), 1), 500);
+    return items.slice(0, limit).map((e) => this.eventView(e));
+  }
+
+  async board(agent, args = {}) {
+    const ws = await this.resolveWorkspaceForAgent(agent);
+    return this.boardForWorkspace(ws, args);
+  }
+
+  async boardForWorkspace(ws, args = {}) {
+    const state = await store.loadState(ws.id);
+    const view = str(args.view) || 'summary';
+    const id = str(args.id);
+    if (view === 'task') {
+      const task = this.requireTask(state, id);
+      const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
+      return {
+        workspace: this.workspaceInfo(ws),
+        task: { ...this.compactTask(state, task), nodes: clone(task.nodes), result: task.result ? clone(task.result) : null },
+        requirement: req ? this.compactRequirement(state, req) : null,
+        citedMemories: (task.memoryRefs?.cited || []).map((mid) => {
+          const m = state.memories.find((x) => x.id === mid);
+          return m ? { id: m.id, kind: m.kind, title: m.title, content: truncate(m.content, 900), status: m.status } : { id: mid };
+        }),
+        producedMemories: (task.memoryRefs?.produced || []).map((mid) => {
+          const m = state.memories.find((x) => x.id === mid);
+          return m ? { id: m.id, kind: m.kind, title: m.title, content: truncate(m.content, 900), status: m.status } : { id: mid };
+        }),
+        events: this.filterEvents({ ...state, events: state.events.filter((e) => e.taskId === task.id) }, { limit: 30 }),
+      };
+    }
+    if (view === 'requirement') {
+      const req = this.requireRequirement(state, id);
+      const tasks = state.tasks.filter((t) => t.requirementId === req.id);
+      return {
+        workspace: this.workspaceInfo(ws),
+        requirement: this.compactRequirement(state, req),
+        tasks: tasks.map((t) => this.compactTask(state, t)),
+        memories: state.memories
+          .filter((m) => (m.sourceRequirementId === req.id || tasks.some((t) => (t.memoryRefs?.cited || []).includes(m.id) || (t.memoryRefs?.produced || []).includes(m.id))))
+          .map((m) => this.compactProjectMemory(m)),
+        events: this.filterEvents({ ...state, events: state.events.filter((e) => e.requirementId === req.id) }, { limit: 30 }),
+      };
+    }
+    if (view === 'memory') {
+      const found = this.findMemory(state, id);
+      if (found.kind === 'task') {
+        const tm = found.memory;
+        const task = state.tasks.find((t) => t.id === tm.taskId);
+        return { workspace: this.workspaceInfo(ws), memory: this.compactTaskMemory(tm), task: task ? this.compactTask(state, task) : null };
+      }
+      const mem = found.memory;
+      const tasks = state.tasks.filter((t) => (t.memoryRefs?.cited || []).includes(mem.id) || (t.memoryRefs?.produced || []).includes(mem.id) || t.id === mem.sourceTaskId);
+      const reqIds = [...new Set(tasks.map((t) => t.requirementId).filter(Boolean))];
+      return {
+        workspace: this.workspaceInfo(ws),
+        memory: this.compactProjectMemory(mem),
+        sourceTask: mem.sourceTaskId ? state.tasks.find((t) => t.id === mem.sourceTaskId) || null : null,
+        citedByTasks: tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, requirementId: t.requirementId || null })),
+        relatedRequirements: state.requirements.filter((r) => reqIds.includes(r.id)).map((r) => ({ id: r.id, title: r.title, status: r.status })),
+        supersedes: mem.supersedes ? this.compactProjectMemory(this.findProjectMemory(state, mem.supersedes)) : null,
+        supersededBy: mem.supersededBy ? this.compactProjectMemory(this.findProjectMemory(state, mem.supersededBy)) : null,
+      };
+    }
+    if (view === 'events') {
+      return { workspace: this.workspaceInfo(ws), events: this.filterEvents(state, args) };
+    }
+    if (view === 'modules') {
+      return { workspace: this.workspaceInfo(ws), modules: clone(state.modules) };
+    }
+    const tasks = state.tasks.filter((t) => this.taskMatchesFilters(t, args));
+    const open = tasks.filter((t) => TASK_ACTIVE_STATUSES.includes(t.status));
+    const summary = {
+      workspace: this.workspaceInfo(ws),
+      settings: await store.loadSettings(),
+      modules: clone(state.modules),
+      counts: {
+        requirements: state.requirements.filter((r) => !r.archivedAt).length,
+        tasks: tasks.length,
+        openTasks: open.length,
+        unclaimed: tasks.filter((t) => t.status === 'unclaimed').length,
+        assigned: tasks.filter((t) => t.status === 'assigned').length,
+        in_progress: tasks.filter((t) => t.status === 'in_progress').length,
+        blocked: tasks.filter((t) => t.status === 'blocked').length,
+        review: tasks.filter((t) => t.status === 'review').length,
+        done: tasks.filter((t) => t.status === 'done').length,
+        candidates: state.memories.filter((m) => m.status === 'candidate').length,
+        activeMemories: state.memories.filter((m) => m.status === 'active').length,
+      },
+      inbox: this.buildInbox(state),
+      requirements: state.requirements.filter((r) => !r.archivedAt).map((r) => this.compactRequirement(state, r)),
+      tasks: tasks.map((t) => this.compactTask(state, t)),
+      memories: state.memories.filter((m) => m.status === 'active' || m.status === 'candidate').map((m) => this.compactProjectMemory(m)),
+      recentEvents: this.filterEvents(state, { level: 'key', limit: 12 }),
+    };
+    return summary;
+  }
+
+  taskMatchesFilters(task, filters = {}) {
+    if (filters.status && filters.status !== 'all' && task.status !== filters.status) return false;
+    if (filters.type && filters.type !== 'all' && task.type !== filters.type) return false;
+    if (filters.module_id && filters.module_id !== 'all' && task.moduleId !== filters.module_id) return false;
+    if (filters.requirement_id && filters.requirement_id !== 'all' && task.requirementId !== filters.requirement_id) return false;
+    if (filters.archived === false && task.archivedAt) return false;
+    if (!filters.include_archived && task.archivedAt) return false;
+    return true;
+  }
+
+  async searchHistory(workspaceId, query, options = {}) {
+    const ws = workspaceId ? this.findWorkspace(workspaceId) : null;
+    if (!ws) throw new HubError('缺少工作区', 'workspace/missing', 400);
+    const text = str(query);
+    if (!text) return { ok: true, items: [], hasMore: false, complete: true, available: true };
+    const search = this.ctx.get?.('sessionSearch');
+    if (!search?.search) return { ok: true, items: [], hasMore: false, complete: true, available: false };
+    const info = this.workspaceInfo(ws);
+    const limit = Math.min(Math.max(parseIntArg(options.limit, 20), 1), 50);
+    const state = await store.loadState(ws.id);
+    const searchFields = ['title', 'prompt', 'response', 'thinking', 'tool-call', 'tool-result'];
+    const fields = Array.isArray(options.fields) ? options.fields.filter((f) => searchFields.includes(f)) : [];
+    const range = {};
+    if (Number.isFinite(Number(options.from))) range.from = Number(options.from);
+    if (Number.isFinite(Number(options.to))) range.to = Number(options.to);
+    if (range.from === undefined && range.to === undefined) {
+      const spans = { '24h': 24 * 60 * 60 * 1000, '7d': 7 * 24 * 60 * 60 * 1000, '30d': 30 * 24 * 60 * 60 * 1000 };
+      const span = spans[str(options.time_range)];
+      if (span) range.from = Date.now() - span;
+    }
+    const archivedIds = [...new Set(ws.archivedSessionIds || [])];
+    const includeArchived = options.include_archived !== false && options.include_archived !== 'false';
+    const reqById = new Map(state.requirements.map((r) => [r.id, r]));
+    let includeSessionIds;
+    const moduleId = str(options.module_id);
+    if (moduleId && moduleId !== 'all') {
+      const ids = new Set();
+      for (const t of state.tasks) {
+        const req = t.requirementId ? reqById.get(t.requirementId) : null;
+        if (t.moduleId !== moduleId && (!req || req.moduleId !== moduleId)) continue;
+        if (t.executor?.sessionId) ids.add(t.executor.sessionId);
+        if (t.sourceSessionId) ids.add(t.sourceSessionId);
+      }
+      for (const r of state.requirements) {
+        if (r.moduleId === moduleId && r.sourceSessionId) ids.add(r.sourceSessionId);
+      }
+      for (const m of state.memories) {
+        if (m.moduleId === moduleId && m.sourceSessionId) ids.add(m.sourceSessionId);
+      }
+      includeSessionIds = [...ids];
+      if (includeSessionIds.length === 0) {
+        return { ok: true, available: true, complete: true, hasMore: false, items: [], filters: { module_id: moduleId } };
+      }
+    }
+    try {
+      const request = {
+        query: text,
+        scope: { kind: 'workspace', paths: [info.path] },
+        limit,
+        ...(fields.length > 0 ? { fields } : {}),
+        ...(includeSessionIds ? { includeSessionIds } : {}),
+        ...(!includeArchived && archivedIds.length > 0 ? { excludeSessionIds: archivedIds } : {}),
+        ...(Object.keys(range).length > 0 ? { eventTime: range } : {}),
+      };
+      const result = await search.search(
+        request,
+        { preferContentExcerpt: true },
+      );
+      const titles = new Map();
+      try {
+        const sq = this.ctx.get?.('sessionQuery');
+        const ids = [...new Set(result.items.map((i) => i.sessionId))];
+        if (sq?.readTitleSnapshots && ids.length > 0) {
+          const rows = await sq.readTitleSnapshots(ids);
+          for (const row of rows) {
+            if (row?.status === 'fulfilled' && row.value?.title?.title) titles.set(row.sessionId, row.value.title.title);
+          }
+        }
+      } catch {
+        /* best effort */
+      }
+      const relationsFor = (sessionId) => {
+        const relTasks = state.tasks.filter((t) => t.executor?.sessionId === sessionId || t.sourceSessionId === sessionId);
+        const relReqs = state.requirements.filter((r) => r.sourceSessionId === sessionId);
+        const memoryMap = new Map();
+        for (const m of state.memories) {
+          if (m.sourceSessionId === sessionId) {
+            memoryMap.set(m.id, { id: m.id, title: m.title, kind: m.kind, status: m.status, role: 'source', moduleId: m.moduleId || null });
+          }
+        }
+        for (const t of relTasks) {
+          for (const id of t.memoryRefs?.cited || []) {
+            const m = state.memories.find((x) => x.id === id);
+            if (m && !memoryMap.has(m.id)) memoryMap.set(m.id, { id: m.id, title: m.title, kind: m.kind, status: m.status, role: 'cited', moduleId: m.moduleId || null });
+          }
+          for (const id of t.memoryRefs?.produced || []) {
+            const m = state.memories.find((x) => x.id === id);
+            if (m && !memoryMap.has(m.id)) memoryMap.set(m.id, { id: m.id, title: m.title, kind: m.kind, status: m.status, role: 'produced', moduleId: m.moduleId || null });
+          }
+          for (const tm of state.taskMemories) {
+            if (tm.taskId === t.id) {
+              memoryMap.set(tm.id, { id: tm.id, title: `任务记忆 · ${t.id}`, kind: 'summary', status: 'final', role: 'task', moduleId: t.moduleId || null });
+            }
+          }
+        }
+        const moduleIds = new Set();
+        for (const t of relTasks) if (t.moduleId) moduleIds.add(t.moduleId);
+        for (const r of relReqs) if (r.moduleId) moduleIds.add(r.moduleId);
+        for (const m of memoryMap.values()) if (m.moduleId) moduleIds.add(m.moduleId);
+        const modules = [...moduleIds]
+          .map((id) => state.modules.find((m) => m.id === id))
+          .filter(Boolean)
+          .map((m) => ({ id: m.id, name: m.name }));
+        const memories = [...memoryMap.values()].slice(0, 8).map((m) => ({
+          id: m.id, title: m.title, kind: m.kind, status: m.status, role: m.role,
+        }));
+        return {
+          tasks: relTasks.slice(0, 8).map((t) => ({ id: t.id, title: t.title, status: t.status, type: t.type, requirementId: t.requirementId || null })),
+          requirements: relReqs.slice(0, 6).map((r) => ({ id: r.id, title: r.title, status: r.status })),
+          modules,
+          memories,
+        };
+      };
+      return {
+        ok: true,
+        available: true,
+        complete: result.complete,
+        hasMore: result.hasMore,
+        items: result.items.map((i) => ({
+          sessionId: i.sessionId,
+          title: titles.get(i.sessionId) || i.title || `会话 ${shortId(i.sessionId)}`,
+          cwd: i.cwd || '',
+          createdAt: i.createdAt || null,
+          parentSessionId: i.parentSession || null,
+          archived: archivedIds.includes(i.sessionId),
+          relations: relationsFor(i.sessionId),
+          match: {
+            field: i.match.field,
+            snippet: i.match.snippet,
+            highlights: i.match.highlights || [],
+            time: i.match.time,
+            seq: i.match.seq ?? null,
+          },
+        })),
+      };
+    } catch (error) {
+      this.warn(`session search failed: ${String(error)}`);
+      throw new HubError(`会话检索失败：${error?.message || error}`, 'history/search-failed', 500);
+    }
+  }
+}

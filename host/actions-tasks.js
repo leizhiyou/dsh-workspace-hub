@@ -1,0 +1,1099 @@
+import crypto from 'node:crypto';
+import * as store from './store.js';
+import {
+  TASK_TYPES,
+  TASK_TYPE_KEYS,
+  PRIORITIES,
+  SIZES,
+  TASK_STATUS_LABELS,
+  HubError,
+  nowIso,
+  isClosedStatus,
+} from './constants.js';
+
+function has(obj, key) {
+  return obj !== null && obj !== undefined && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function clean(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function asBool(value, fallback = false) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    if (['true', '1', 'yes', 'on'].includes(value.trim().toLowerCase())) return true;
+    if (['false', '0', 'no', 'off'].includes(value.trim().toLowerCase())) return false;
+  }
+  if (value === 1) return true;
+  return fallback;
+}
+
+function splitTags(value) {
+  if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter(Boolean);
+  if (typeof value === 'string') {
+    return value
+      .split(/[\n,，、;；]+/)
+      .map((v) => v.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function short(id) {
+  const s = String(id ?? '');
+  return (s.startsWith('session-') ? s.slice(8) : s).slice(0, 8);
+}
+
+function descList(tasks) {
+  return tasks.map((t) => `${t.id}（${TASK_STATUS_LABELS[t.status] || t.status}）`).join('、');
+}
+
+export function installTaskActions(HubService) {
+  Object.assign(HubService.prototype, {
+    // ---------------- create / update ----------------
+
+    async createTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const title = clean(p.title);
+      if (!title) throw new HubError('任务标题不能为空', 'task/title-required', 400);
+      const type = has(p, 'type') ? clean(p.type).toLowerCase() || 'feature' : 'feature';
+      if (!TASK_TYPES[type]) {
+        throw new HubError(`未知任务类型：${type}；可选：${TASK_TYPE_KEYS.join('、')}`, 'task/invalid-type', 400);
+      }
+      const priority = has(p, 'priority') ? clean(p.priority).toUpperCase() || 'P2' : 'P2';
+      if (!PRIORITIES.includes(priority)) throw new HubError(`优先级必须是 ${PRIORITIES.join(' / ')}`, 'task/invalid-priority', 400);
+      const size = has(p, 'size') ? clean(p.size).toUpperCase() : 'M';
+      if (size && !SIZES.includes(size)) throw new HubError(`大小必须是 ${SIZES.join(' / ')}`, 'task/invalid-size', 400);
+      let req = null;
+      let requirementId = null;
+      if (has(p, 'requirement_id') && clean(p.requirement_id)) {
+        req = this.requireRequirement(state, p.requirement_id);
+        if (!['confirmed', 'active'].includes(req.status)) {
+          throw new HubError(`需求 ${req.id} 当前是「${req.status}」，只有已确认或进行中的需求才能关联任务。`, 'task/requirement-state', 400);
+        }
+        requirementId = req.id;
+      }
+      let moduleId = null;
+      if (has(p, 'module_id') || has(p, 'module')) {
+        moduleId = this.resolveModuleId(state, has(p, 'module_id') ? p.module_id : p.module);
+      } else if (req?.moduleId) {
+        moduleId = req.moduleId;
+      }
+      const tags = has(p, 'tags') ? splitTags(p.tags) : [];
+      const checklistLines = this.parseChecklist(p.checklist ?? []);
+      const checklist = [];
+      for (const line of checklistLines.slice(0, 100)) checklist.push({ id: `c${checklist.length + 1}`, text: line, done: false });
+      const now = nowIso();
+      const fromAgent = Boolean(c.agent?.id || c.sessionId);
+      const task = {
+        id: store.nextId(state, 'T'),
+        title,
+        description: clean(p.description),
+        acceptance: clean(p.acceptance),
+        type,
+        priority,
+        size,
+        tags,
+        moduleId,
+        requirementId,
+        status: 'unclaimed',
+        nodes: this.newNodes(type),
+        checklist,
+        checklistSeq: checklist.length,
+        executor: null,
+        worktree: null,
+        attachedToTaskId: null,
+        result: null,
+        memoryRefs: { cited: [], produced: [] },
+        sourceSessionId: fromAgent ? (c.agent?.id || c.sessionId) : (clean(p.source_session_id) || null),
+        sourceLabel: fromAgent ? (c.actor?.label || null) : null,
+        blocked: null,
+        failure: null,
+        createdAt: now,
+        updatedAt: now,
+        startedAt: null,
+        submittedAt: null,
+        completedAt: null,
+        cancelledAt: null,
+        archivedAt: null,
+      };
+      state.tasks.push(task);
+      this.citeMemoriesForTask(state, task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'created',
+        level: 'key',
+        label: '任务 · 创建',
+        title: `${task.id} 新建任务：${task.title}`,
+        description: [TASK_TYPES[type].label, requirementId ? `需求 ${requirementId}` : ''].filter(Boolean).join(' · '),
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+        moduleId: task.moduleId || undefined,
+      });
+      return { task: this.compactTask(state, task) };
+    },
+
+    async updateTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复再编辑', 'task/archived', 400);
+      if (has(p, 'title')) {
+        const title = clean(p.title);
+        if (!title) throw new HubError('任务标题不能为空', 'task/title-required', 400);
+        task.title = title;
+      }
+      if (has(p, 'description')) task.description = clean(p.description);
+      if (has(p, 'acceptance')) task.acceptance = clean(p.acceptance);
+      if (has(p, 'priority')) {
+        const priority = clean(p.priority).toUpperCase();
+        if (!PRIORITIES.includes(priority)) throw new HubError(`优先级必须是 ${PRIORITIES.join(' / ')}`, 'task/invalid-priority', 400);
+        task.priority = priority;
+      }
+      if (has(p, 'size')) {
+        const size = clean(p.size).toUpperCase();
+        if (size && !SIZES.includes(size)) throw new HubError(`大小必须是 ${SIZES.join(' / ')}`, 'task/invalid-size', 400);
+        task.size = size || null;
+      }
+      if (has(p, 'type')) {
+        const type = clean(p.type).toLowerCase();
+        if (!TASK_TYPES[type]) throw new HubError(`未知任务类型：${type}`, 'task/invalid-type', 400);
+        if (task.type !== type) {
+          if (task.status !== 'unclaimed') {
+            throw new HubError('任务已经开始流转，不能改类型；请新建一个任务。', 'task/type-locked', 400);
+          }
+          task.type = type;
+          task.nodes = this.newNodes(type);
+        }
+      }
+      if (has(p, 'tags')) task.tags = splitTags(p.tags);
+      if (has(p, 'module_id') || has(p, 'module')) {
+        task.moduleId = this.resolveModuleId(state, has(p, 'module_id') ? p.module_id : p.module);
+      }
+      if (has(p, 'requirement_id') || has(p, 'requirement')) {
+        const raw = has(p, 'requirement_id') ? p.requirement_id : p.requirement;
+        if (raw === null || raw === undefined || clean(raw) === '') {
+          task.requirementId = null;
+        } else {
+          const req = this.requireRequirement(state, raw);
+          if (!['confirmed', 'active'].includes(req.status)) {
+            throw new HubError(`只能关联已确认或进行中的需求；${req.id} 当前是「${req.status}」。`, 'task/requirement-state', 400);
+          }
+          task.requirementId = req.id;
+          if (!has(p, 'module_id') && !has(p, 'module') && !task.moduleId && req.moduleId) task.moduleId = req.moduleId;
+        }
+      }
+      task.updatedAt = nowIso();
+      this.log(state, c, {
+        type: 'task',
+        action: 'updated',
+        level: 'detail',
+        label: '任务 · 更新',
+        title: `更新任务 ${task.id}：${task.title}`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+        moduleId: task.moduleId || undefined,
+      });
+      return { task: this.compactTask(state, task) };
+    },
+
+    // ---------------- claim / share ----------------
+
+    async claimTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const sessionId = c.agent?.id || clean(p.session_id) || c.sessionId;
+      if (!sessionId) throw new HubError('认领任务需要会话身份（session_id）', 'task/session-required', 400);
+      if (task.status === 'in_progress' && task.executor?.sessionId === sessionId) {
+        return { task: this.compactTask(state, task), already: true };
+      }
+      if (task.status !== 'unclaimed' && task.status !== 'assigned') {
+        throw new HubError(`任务 ${task.id} 当前是「${TASK_STATUS_LABELS[task.status]}」，不能被认领。`, 'task/invalid-state', 400);
+      }
+      if (task.executor?.sessionId && task.executor.sessionId !== sessionId) {
+        throw new HubError(`任务已分派给 ${task.executor.label || task.executor.sessionId}；请先改派或退回认领池。`, 'task/assigned-elsewhere', 400);
+      }
+      if (!c.agent || c.agent.id !== sessionId) await this.sessionInWorkspace(c, sessionId);
+      let label = clean(p.session_label) || task.executor?.label || '';
+      let executor;
+      if (task.executor && task.executor.sessionId === sessionId) {
+        executor = { ...task.executor, label: task.executor.label || label || `会话 ${short(sessionId)}` };
+      } else {
+        let subagent = false;
+        let parentSessionId;
+        let agentName;
+        if (c.agent && c.agent.id === sessionId && this.isSubagentAgent(c.agent)) {
+          subagent = true;
+          try {
+            const names = this.ctx.get?.('subagents')?.namesOf?.(c.agent);
+            agentName = names?.self;
+            parentSessionId = c.agent?.parentId;
+            if (!parentSessionId) {
+              const root = this.ctx.get?.('subagents')?.rootOf?.(c.agent);
+              parentSessionId = root?.id;
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+        executor = {
+          kind: subagent ? 'subagent' : 'session',
+          sessionId,
+          label: label || (subagent && agentName ? `子代理 ${agentName}` : c.actor?.kind === 'agent' ? c.actor.label : `会话 ${short(sessionId)}`),
+          createdByHub: false,
+          ...(subagent ? { agentName, parentSessionId } : {}),
+        };
+      }
+      const now = nowIso();
+      task.executor = executor;
+      task.status = 'in_progress';
+      task.startedAt = task.startedAt || now;
+      task.blocked = null;
+      task.updatedAt = now;
+      this.claimNodes(task);
+      this.citeMemoriesForTask(state, task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'claimed',
+        level: 'key',
+        label: '任务 · 接取',
+        title: `${task.id} 已接取：${task.title}`,
+        description: `执行者：${executor.label}`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      await this.activateRequirementIfConfirmed(state, c, task);
+      if (!c.agent || c.agent.id !== sessionId) {
+        this.queueNotify(c, sessionId, this.buildHandoff(state, task));
+      }
+      return { task: this.compactTask(state, task), executor };
+    },
+
+    async assignTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      if (['done', 'cancelled'].includes(task.status)) {
+        throw new HubError(`任务已处于「${TASK_STATUS_LABELS[task.status]}」；请先重新打开或重试。`, 'task/invalid-state', 400);
+      }
+      if (task.status === 'review') {
+        throw new HubError('任务正在待验收；请先退回修改或验收后再改派。', 'task/review', 400);
+      }
+      const sessionId = clean(p.session_id);
+      if (!sessionId) throw new HubError('指派需要指定目标会话（session_id）', 'task/session-required', 400);
+      if (c.agent?.id !== sessionId) await this.sessionInWorkspace(c, sessionId);
+      const label = clean(p.session_label) || (task.executor?.sessionId === sessionId ? task.executor.label : '') || `会话 ${short(sessionId)}`;
+      const now = nowIso();
+      if (task.executor?.sessionId === sessionId && task.status === 'in_progress') {
+        task.executor.label = task.executor.label || label;
+        task.updatedAt = now;
+        this.queueNotify(c, sessionId, this.buildHandoff(state, task));
+        return { task: this.compactTask(state, task), warnings: ['该会话已经在执行此任务；已发送提醒而不是重复改派。'] };
+      }
+      task.executor = { kind: 'session', sessionId, label, createdByHub: false };
+      task.attachedToTaskId = null;
+      task.blocked = null;
+      task.status = 'assigned';
+      task.updatedAt = now;
+      if (task.nodes[0] && task.nodes[0].status === 'pending') {
+        task.nodes[0].status = 'active';
+        task.nodes[0].startedAt = now;
+      }
+      this.citeMemoriesForTask(state, task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'assigned',
+        level: 'key',
+        label: '任务 · 指派',
+        title: `${task.id} 指派给 ${label}`,
+        description: `执行者：${label}`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      this.queueNotify(c, sessionId, this.buildHandoff(state, task));
+      return { task: this.compactTask(state, task) };
+    },
+
+    async dispatchSessionTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      if (task.status !== 'unclaimed' && task.status !== 'assigned') {
+        throw new HubError(`只有待认领或已分派的任务可以新建独立会话派发；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
+      }
+      const warnings = [];
+      const title = `${task.id} · ${task.title}`;
+      let created;
+      try {
+        created = await this.ctx.sessionController.create({ workspaceId: c.ws.id });
+      } catch (error) {
+        throw new HubError(`创建独立会话失败：${error?.message || error}`, 'task/session-create-failed', 400);
+      }
+      const sessionId = created.sessionId;
+      let agent = this.ctx.agents.get(sessionId);
+      if (!agent) {
+        try {
+          agent = await this.resolveAgentById(sessionId);
+        } catch (error) {
+          try {
+            await this.ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: false });
+          } catch {
+            /* best effort cleanup of the blank session */
+          }
+          throw new HubError(`会话已创建但无法获取 Agent：${error?.message || error}`, 'task/session-unavailable', 400);
+        }
+      }
+      let renamed = false;
+      try {
+        const sessionTitle = this.ctx.get?.('sessionTitle');
+        if (sessionTitle?.rename) {
+          sessionTitle.rename(agent.session, title);
+          renamed = true;
+        }
+      } catch {
+        /* ignore */
+      }
+      if (!renamed) {
+        try {
+          await this.ctx.sessionController.rename({ sessionId, title });
+        } catch {
+          /* title is cosmetic */
+        }
+      }
+      let worktree = null;
+      if (asBool(p.worktree, false)) {
+        if (task.worktree && !task.worktree.cleanedAt) {
+          warnings.push(`任务已有保留的 worktree（${task.worktree.path}），未新建 worktree；请在新执行会话中使用既有绑定，或在重派前手动清理`);
+        } else {
+          try {
+            worktree = await this.createTaskWorktree(c.ws, task, agent);
+            if (!worktree.path) {
+              warnings.push('worktree 服务没有返回目录；任务会话仍创建成功');
+              worktree = null;
+            }
+          } catch (error) {
+            warnings.push(`worktree 创建失败：${error?.message || error}；已改为在工作区目录执行`);
+          }
+        }
+      }
+      const now = nowIso();
+      task.executor = { kind: 'session', sessionId, label: title, createdByHub: true, archived: false };
+      if (worktree) task.worktree = worktree;
+      task.attachedToTaskId = null;
+      task.blocked = null;
+      task.status = 'assigned';
+      task.updatedAt = now;
+      if (task.nodes[0] && task.nodes[0].status === 'pending') {
+        task.nodes[0].status = 'active';
+        task.nodes[0].startedAt = now;
+      }
+      this.citeMemoriesForTask(state, task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'dispatched',
+        level: 'key',
+        label: '任务 · 派发',
+        title: `${task.id} 派发到独立会话`,
+        description: `会话 ${title}${worktree ? ` · worktree ${worktree.branch}` : ''}`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      this.queueNotify(c, sessionId, this.buildHandoff(state, task));
+      return { task: this.compactTask(state, task), sessionId, worktree, warnings };
+    },
+
+    async dispatchSubagentTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      if (task.status !== 'unclaimed' && task.status !== 'assigned') {
+        throw new HubError(`只有待认领或已分派的任务可以派给子代理；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
+      }
+      const subagents = this.ctx.get?.('subagents');
+      if (!subagents?.startActivation) throw new HubError('子代理服务未启用，无法派给子代理。', 'task/subagent-unavailable', 400);
+      let parent = c.agent || null;
+      const parentId = clean(p.parent_session);
+      if (parentId && (!c.agent || parentId !== c.agent.id)) {
+        if (c.agent?.id !== parentId) await this.sessionInWorkspace(c, parentId);
+        parent = await this.resolveAgentById(parentId);
+      }
+      if (!parent) throw new HubError('派给子代理需要指定一个活跃的父会话（parent_session）。', 'task/parent-required', 400);
+      const name = this.sanitizeAgentName(p.name, task);
+      const handoff = this.buildHandoff(state, task);
+      let activation;
+      try {
+        activation = await subagents.startActivation({
+          provider: 'spawn',
+          label: `${task.id} · ${task.title}`,
+          name,
+          prompt: [{ type: 'text', text: handoff }],
+          parent,
+          signal: new AbortController().signal,
+          delivery: 'parent',
+        });
+      } catch (error) {
+        throw new HubError(`派给子代理失败：${error?.message || error}`, 'task/subagent-failed', 400);
+      }
+      const childId = activation?.childId || activation?.id;
+      if (!childId) throw new HubError('子代理已启动但未返回会话标识', 'task/subagent-failed', 500);
+      const now = nowIso();
+      task.executor = {
+        kind: 'subagent',
+        sessionId: childId,
+        parentSessionId: parent.id,
+        agentName: activation.name || name,
+        label: `子代理 ${activation.name || name}`,
+        createdByHub: true,
+      };
+      task.attachedToTaskId = null;
+      task.blocked = null;
+      task.status = 'in_progress';
+      task.startedAt = task.startedAt || now;
+      task.updatedAt = now;
+      this.claimNodes(task);
+      this.citeMemoriesForTask(state, task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'dispatched',
+        level: 'key',
+        label: '任务 · 派发',
+        title: `${task.id} 派发给子代理 ${task.executor.agentName}`,
+        description: `父会话 ${short(parent.id)} · 子代理已启动，视为已接取`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      await this.activateRequirementIfConfirmed(state, c, task);
+      return { task: this.compactTask(state, task), childId, name: task.executor.agentName };
+    },
+
+    async attachTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      const host = this.requireTask(state, p.host_task_id);
+      if (task.id === host.id) throw new HubError('任务不能并入自己', 'task/attach-self', 400);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      if (!['unclaimed', 'assigned'].includes(task.status)) {
+        throw new HubError('只有待认领或已分派的任务可以并入活跃任务。', 'task/invalid-state', 400);
+      }
+      if (task.worktree && !task.worktree.cleanedAt) throw new HubError('该任务已绑定自己的 worktree，不能并入其它任务。', 'task/attach-worktree', 400);
+      if (host.archivedAt || !['assigned', 'in_progress', 'blocked', 'review'].includes(host.status)) {
+        throw new HubError('只能并入已分派/进行中/阻塞/待验收中的活跃任务。', 'task/host-not-active', 400);
+      }
+      if (host.executor?.kind !== 'session' || !host.executor?.sessionId) {
+        throw new HubError('宿主任务必须有一个独立会话（当前宿主执行者不是独立会话）。', 'task/host-no-session', 400);
+      }
+      await this.sessionInWorkspace(c, host.executor.sessionId);
+      const now = nowIso();
+      task.executor = { ...host.executor, archived: false };
+      if (host.worktree) task.worktree = JSON.parse(JSON.stringify(host.worktree));
+      task.attachedToTaskId = host.id;
+      task.blocked = null;
+      task.status = 'assigned';
+      task.updatedAt = now;
+      if (task.nodes[0] && task.nodes[0].status === 'pending') {
+        task.nodes[0].status = 'active';
+        task.nodes[0].startedAt = now;
+      }
+      this.citeMemoriesForTask(state, task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'attached',
+        level: 'key',
+        label: '任务 · 并入',
+        title: `${task.id} 并入 ${host.id} 的会话`,
+        description: `宿主任务：${host.id} ${host.title}`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      this.queueNotify(
+        c,
+        host.executor.sessionId,
+        this.buildHandoff(state, task, { extra: `本任务并入你正在处理的 ${host.id}「${host.title}」所在会话；请分别认领、推进并提交结果。` }),
+      );
+      return { task: this.compactTask(state, task), hostTaskId: host.id };
+    },
+
+    async releaseTask(c) {
+      const state = c.state;
+      const task = this.requireTask(state, c.payload.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      if (task.status !== 'assigned') {
+        throw new HubError(`只有已分派·待接取的任务可以退回认领池；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
+      }
+      task.executor = null;
+      task.attachedToTaskId = null;
+      task.blocked = null;
+      task.status = 'unclaimed';
+      this.resetNodes(task, 'unclaimed');
+      task.updatedAt = nowIso();
+      this.log(state, c, {
+        type: 'task',
+        action: 'released',
+        level: 'key',
+        label: '任务 · 退回池',
+        title: `${task.id} 退回认领池`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task) };
+    },
+
+    async blockTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (!['assigned', 'in_progress'].includes(task.status)) {
+        throw new HubError(`只有已分派或进行中的任务可以标记阻塞；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
+      }
+      const reason = clean(p.reason);
+      if (!reason) throw new HubError('标记阻塞需要填写原因', 'task/block-reason-required', 400);
+      const now = nowIso();
+      task.blocked = { reason, since: now, previousStatus: task.status };
+      task.status = 'blocked';
+      task.updatedAt = now;
+      this.log(state, c, {
+        type: 'task',
+        action: 'blocked',
+        level: 'key',
+        label: '任务 · 阻塞',
+        title: `${task.id} 阻塞：${reason}`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task) };
+    },
+
+    async unblockTask(c) {
+      const task = this.requireTask(c.state, c.payload.id);
+      if (task.status !== 'blocked') throw new HubError('任务没有处于阻塞状态', 'task/invalid-state', 400);
+      const now = nowIso();
+      task.status = task.blocked?.previousStatus || 'in_progress';
+      task.blocked = null;
+      task.updatedAt = now;
+      this.log(c.state, c, {
+        type: 'task',
+        action: 'unblocked',
+        level: 'key',
+        label: '任务 · 解除阻塞',
+        title: `${task.id} 解除阻塞`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(c.state, task) };
+    },
+
+    // ---------------- node / submit / accept ----------------
+
+    async updateTaskNode(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      this.assertExecutor(c, task, '推进节点');
+      if (task.status !== 'in_progress') {
+        throw new HubError(`只有进行中的任务可以推进节点；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
+      }
+      const node = this.findNode(task, p.node);
+      const index = task.nodes.indexOf(node);
+      if (index === 0) throw new HubError('「认领」节点由接取自动完成，不需要手动推进。', 'task/node-fixed', 400);
+      if (index === task.nodes.length - 1) throw new HubError('「验收」节点由提交结果和验收自动推进，不能手动设置。', 'task/node-fixed', 400);
+      this.progressNodeTo(task, index);
+      if (has(p, 'note')) node.note = clean(p.note);
+      task.updatedAt = nowIso();
+      this.log(state, c, {
+        type: 'task',
+        action: 'node',
+        level: 'detail',
+        label: '任务 · 节点',
+        title: `${task.id} 到达节点「${node.name}」`,
+        description: node.note || '',
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      await this.activateRequirementIfConfirmed(state, c, task);
+      return { task: this.compactTask(state, task), node: { ...node } };
+    },
+
+    async submitTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      this.assertExecutor(c, task, '提交结果');
+      if (task.status !== 'in_progress') {
+        throw new HubError(`任务当前是「${TASK_STATUS_LABELS[task.status]}」，请先接取并进入进行中再提交结果。`, 'task/invalid-state', 400);
+      }
+      const summary = clean(p.result_summary ?? p.summary);
+      if (!summary) throw new HubError('提交结果需要填写摘要（result_summary）', 'task/result-required', 400);
+      const now = nowIso();
+      const result = {
+        summary,
+        changes: clean(p.result_changes),
+        tests: clean(p.result_tests),
+        risks: clean(p.result_risks),
+        nextSteps: clean(p.result_next),
+        submittedAt: now,
+        submittedBySessionId: c.agent?.id || c.sessionId || task.executor?.sessionId || null,
+        submittedByLabel: c.actor?.label || task.executor?.label || null,
+      };
+      if (task.result) {
+        task.submissions = Array.isArray(task.submissions) ? task.submissions : [];
+        task.submissions.push(task.result);
+        if (task.submissions.length > 20) task.submissions = task.submissions.slice(-20);
+      }
+      task.result = result;
+      task.status = 'review';
+      task.submittedAt = now;
+      task.blocked = null;
+      task.updatedAt = now;
+      this.submitNodes(task);
+      const taskMemory = this.finalizeTaskMemory(state, task, result);
+      const candidates = this.parseCandidates(p.memory_candidates ?? p.memoryCandidates);
+      const newMemories = [];
+      for (const item of candidates.slice(0, 12)) {
+        const scope = item.scope === 'module' && task.moduleId ? 'module' : 'workspace';
+        let mem = state.memories.find(
+          (m) =>
+            m.sourceTaskId === task.id &&
+            m.title === item.title &&
+            m.content === item.content &&
+            (m.status === 'candidate' || m.status === 'active'),
+        );
+        if (!mem) {
+          mem = this.newProjectMemory(state, {
+            kind: item.kind,
+            title: item.title,
+            content: item.content,
+            scope,
+            moduleId: scope === 'module' ? task.moduleId : null,
+            status: 'candidate',
+            sourceTaskId: task.id,
+            sourceRequirementId: task.requirementId || null,
+            sourceSessionId: task.executor?.sessionId || null,
+            tags: ['任务产出'],
+          });
+        }
+        if (!newMemories.some((m) => m.id === mem.id)) newMemories.push(mem);
+        task.memoryRefs = task.memoryRefs || { cited: [], produced: [] };
+        task.memoryRefs.produced = [...new Set([...(task.memoryRefs.produced || []), mem.id])];
+      }
+      this.log(state, c, {
+        type: 'task',
+        action: 'submitted',
+        level: 'key',
+        label: '任务 · 提交结果',
+        title: `${task.id} 提交了结果，进入待验收`,
+        description: summary,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      for (const mem of newMemories) {
+        this.log(state, c, {
+          type: 'memory',
+          action: 'candidate',
+          level: 'key',
+          label: '记忆 · 候选',
+          title: `${task.id} 产出候选记忆 ${mem.id}：${mem.title}`,
+          description: mem.content.slice(0, 400),
+          memoryId: mem.id,
+          taskId: task.id,
+          requirementId: task.requirementId || undefined,
+        });
+      }
+      await this.activateRequirementIfConfirmed(state, c, task);
+      const notice = `[任务中心] ${task.id}「${task.title}」提交了结果，等待验收。摘要：${summary.slice(0, 1000)}`;
+      const skip = [task.executor?.sessionId];
+      const card = {
+        type: 'task-result',
+        workspaceId: state.workspaceId || c.ws.id,
+        taskId: task.id,
+        title: task.title,
+        requirementId: task.requirementId || null,
+        status: 'review',
+        summary,
+        changes: result.changes,
+        tests: result.tests,
+        risks: result.risks,
+        nextSteps: result.nextSteps,
+        submittedAt: now,
+        submittedByLabel: result.submittedByLabel,
+      };
+      const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
+      const targets = [];
+      if (task.sourceSessionId) targets.push(task.sourceSessionId);
+      if (req?.sourceSessionId && req.sourceSessionId !== task.sourceSessionId) targets.push(req.sourceSessionId);
+      for (const target of targets) {
+        this.queueNotify(c, target, notice, { skip, meta: card });
+      }
+      return {
+        task: this.compactTask(state, task),
+        taskMemory: this.compactTaskMemory(taskMemory),
+        candidates: newMemories.map((m) => this.compactProjectMemory(m)),
+      };
+    },
+
+    async acceptTask(c) {
+      const state = c.state;
+      const task = this.requireTask(state, c.payload.id);
+      if (task.status !== 'review') {
+        throw new HubError(`只有待验收的任务可以验收；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
+      }
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const blocking = state.tasks.filter((t) => t.attachedToTaskId === task.id && !isClosedStatus(t.status));
+      if (blocking.length > 0) {
+        throw new HubError(
+          `还有并入任务未处理：${descList(blocking)}；请先完成、转出或取消这些并入任务，再验收宿主任务。`,
+          'task/attached-open',
+          400,
+        );
+      }
+      const now = nowIso();
+      task.status = 'done';
+      task.completedAt = now;
+      task.blocked = null;
+      task.updatedAt = now;
+      this.completeNodes(task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'accepted',
+        level: 'key',
+        label: '任务 · 验收通过',
+        title: `${task.id} 验收通过：${task.title}`,
+        description: task.result?.summary || '',
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      const notice = `[任务中心] ${task.id}「${task.title}」已验收通过并归集。摘要：${(task.result?.summary || '').slice(0, 800)}`;
+      const skip = [task.executor?.sessionId];
+      const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
+      const targets = [];
+      if (task.sourceSessionId) targets.push(task.sourceSessionId);
+      if (req?.sourceSessionId && req.sourceSessionId !== task.sourceSessionId) targets.push(req.sourceSessionId);
+      for (const target of targets) this.queueNotify(c, target, notice, { skip });
+      let cleanup = { notes: [], warnings: [] };
+      if (c.settings.autoCleanup) {
+        cleanup = await this.cleanupTask(c, task, 'task.accept');
+        for (const w of cleanup.warnings) c.warnings.push(w);
+      }
+      return { task: this.compactTask(state, task), cleanup };
+    },
+
+    async returnTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.status !== 'review') {
+        throw new HubError(`只有待验收的任务可以退回修改；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
+      }
+      const reason = clean(p.reason) || '需要修改';
+      const now = nowIso();
+      task.status = 'in_progress';
+      task.completedAt = null;
+      task.updatedAt = now;
+      this.returnNodes(task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'returned',
+        level: 'key',
+        label: '任务 · 退回修改',
+        title: `${task.id} 退回修改：${reason}`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      const notice = `[任务中心] ${task.id}「${task.title}」被退回修改：${reason}。请调整后重新提交结果。`;
+      if (task.executor?.kind === 'session' && task.executor.sessionId) {
+        this.queueNotify(c, task.executor.sessionId, notice);
+      } else if (task.executor?.kind === 'subagent' && task.executor.parentSessionId) {
+        this.queueNotify(c, task.executor.parentSessionId, notice);
+      }
+      return { task: this.compactTask(state, task) };
+    },
+
+    async reopenTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复再重新打开', 'task/archived', 400);
+      if (!['done', 'cancelled', 'failed'].includes(task.status)) {
+        throw new HubError(`任务当前是「${TASK_STATUS_LABELS[task.status]}」，不需要重新打开。`, 'task/invalid-state', 400);
+      }
+      const reason = clean(p.reason);
+      const now = nowIso();
+      const linkedReq = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
+      if (linkedReq) {
+        if (linkedReq.archivedAt) {
+          throw new HubError(`需求 ${linkedReq.id} 已归档，请先恢复需求再重开任务。`, 'requirement/archived', 400);
+        }
+        if (linkedReq.status === 'cancelled') {
+          throw new HubError(`需求 ${linkedReq.id} 已取消，请先重新打开需求，再重开任务。`, 'requirement/reopen-required', 400);
+        }
+        if (linkedReq.status === 'done') {
+          linkedReq.status = 'active';
+          linkedReq.completedAt = null;
+          linkedReq.updatedAt = now;
+          this.log(state, c, {
+            type: 'requirement',
+            action: 'reopened',
+            level: 'key',
+            label: '需求 · 自动重开',
+            title: `${linkedReq.id} 因任务 ${task.id} 重开而恢复进行中`,
+            requirementId: linkedReq.id,
+            taskId: task.id,
+          });
+        }
+      }
+      if (task.status === 'done') {
+        task.status = 'in_progress';
+        task.completedAt = null;
+        task.updatedAt = now;
+        this.submitNodes(task);
+        await this.restoreTaskSession(c, task);
+        this.log(state, c, {
+          type: 'task',
+          action: 'reopened',
+          level: 'key',
+          label: '任务 · 重开',
+          title: `${task.id} 重新打开：${task.title}`,
+          description: reason,
+          taskId: task.id,
+          requirementId: task.requirementId || undefined,
+        });
+        if (task.executor?.kind === 'session' && task.executor.sessionId) {
+          this.queueNotify(c, task.executor.sessionId, `[任务中心] ${task.id}「${task.title}」已被重新打开，请继续处理后重新提交结果。${reason ? `原因：${reason}` : ''}`);
+        }
+        return { task: this.compactTask(state, task) };
+      }
+      task.status = 'unclaimed';
+      task.executor = null;
+      task.attachedToTaskId = null;
+      task.blocked = null;
+      task.failure = null;
+      task.cancelledAt = null;
+      task.result = null;
+      task.submittedAt = null;
+      task.completedAt = null;
+      task.updatedAt = now;
+      this.resetNodes(task, 'unclaimed');
+      this.log(state, c, {
+        type: 'task',
+        action: 'reopened',
+        level: 'key',
+        label: '任务 · 重开',
+        title: `${task.id} 重新打开，回到待认领`,
+        description: reason,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task) };
+    },
+
+    // ---------------- cancel / fail / retry / archive ----------------
+
+    async cancelTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      if (task.status === 'done' || task.status === 'cancelled') {
+        throw new HubError(`任务已经是「${TASK_STATUS_LABELS[task.status]}」，不能再取消。`, 'task/invalid-state', 400);
+      }
+      if (!asBool(p.confirm, false)) throw new HubError('取消任务需要确认（confirm=true）', 'task/confirm-required', 400);
+      const blocking = state.tasks.filter((t) => t.attachedToTaskId === task.id && !isClosedStatus(t.status));
+      if (blocking.length > 0) {
+        throw new HubError(`还有并入任务未处理：${descList(blocking)}；请先完成、转出或取消它们。`, 'task/attached-open', 400);
+      }
+      const reason = clean(p.reason);
+      const now = nowIso();
+      task.status = 'cancelled';
+      task.cancelledAt = now;
+      task.blocked = null;
+      task.updatedAt = now;
+      if (asBool(p.stop_session, false)) await this.stopExecutor(c, task);
+      this.markMemoriesForReview(state, (m) => m.sourceTaskId === task.id, '来源任务已取消');
+      this.log(state, c, {
+        type: 'task',
+        action: 'cancelled',
+        level: 'key',
+        label: '任务 · 取消',
+        title: `${task.id} 已取消：${task.title}`,
+        description: reason,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task) };
+    },
+
+    async failTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (['done', 'cancelled', 'failed'].includes(task.status)) {
+        throw new HubError(`任务已处于「${TASK_STATUS_LABELS[task.status]}」`, 'task/invalid-state', 400);
+      }
+      const reason = clean(p.reason) || '执行失败';
+      const now = nowIso();
+      task.status = 'failed';
+      task.failure = { reason, at: now };
+      task.blocked = null;
+      task.updatedAt = now;
+      this.log(state, c, {
+        type: 'task',
+        action: 'failed',
+        level: 'key',
+        label: '任务 · 失败',
+        title: `${task.id} 执行失败：${reason}`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      const notice = `[任务中心] ${task.id}「${task.title}」执行失败：${reason}。可重试、重新派发或取消。`;
+      this.queueNotify(c, task.sourceSessionId, notice);
+      return { task: this.compactTask(state, task) };
+    },
+
+    async retryTask(c) {
+      const state = c.state;
+      const task = this.requireTask(state, c.payload.id);
+      if (task.status !== 'failed') throw new HubError('只有失败的任务可以重试', 'task/invalid-state', 400);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const now = nowIso();
+      task.status = 'unclaimed';
+      task.failure = null;
+      task.executor = null;
+      task.attachedToTaskId = null;
+      task.blocked = null;
+      task.updatedAt = now;
+      this.resetNodes(task, 'unclaimed');
+      this.log(state, c, {
+        type: 'task',
+        action: 'retried',
+        level: 'key',
+        label: '任务 · 重试',
+        title: `${task.id} 重试，回到待认领`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task) };
+    },
+
+    async archiveTask(c) {
+      const state = c.state;
+      const task = this.requireTask(state, c.payload.id);
+      if (task.archivedAt) return { task: this.compactTask(state, task) };
+      if (!['done', 'cancelled', 'failed'].includes(task.status)) {
+        throw new HubError('只有已完成、已取消或失败的任务可以归档', 'task/invalid-state', 400);
+      }
+      task.archivedAt = nowIso();
+      task.updatedAt = task.archivedAt;
+      this.log(state, c, {
+        type: 'task',
+        action: 'archived',
+        level: 'key',
+        label: '任务 · 归档',
+        title: `${task.id} 已归档：${task.title}`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task) };
+    },
+
+    async restoreTask(c) {
+      const state = c.state;
+      const task = this.requireTask(state, c.payload.id);
+      if (!task.archivedAt) return { task: this.compactTask(state, task) };
+      task.archivedAt = null;
+      task.updatedAt = nowIso();
+      this.log(state, c, {
+        type: 'task',
+        action: 'restored',
+        level: 'detail',
+        label: '任务 · 恢复',
+        title: `${task.id} 已恢复：${task.title}`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task) };
+    },
+
+    async cleanupTaskAction(c) {
+      const task = this.requireTask(c.state, c.payload.id);
+      if (!['done', 'cancelled', 'failed'].includes(task.status)) {
+        throw new HubError('只有已完成、已取消或失败的任务可以手动清理安全项；取消/失败的任务不会自动清理。', 'task/invalid-state', 400);
+      }
+      const cleanup = await this.cleanupTask(c, task, 'manual');
+      for (const warning of cleanup.warnings) c.warnings.push(warning);
+      return { task: this.compactTask(c.state, task), cleanup };
+    },
+
+    // ---------------- checklist ----------------
+
+    async addChecklist(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const text = clean(p.text);
+      if (!text) throw new HubError('检查项内容不能为空', 'task/checklist-required', 400);
+      if (!Array.isArray(task.checklist)) task.checklist = [];
+      if (task.checklist.length >= 100) throw new HubError('检查项不能超过 100 条', 'task/checklist-limit', 400);
+      task.checklistSeq = Number(task.checklistSeq) || task.checklist.length;
+      const item = { id: `c${++task.checklistSeq}`, text, done: false };
+      task.checklist.push(item);
+      task.updatedAt = nowIso();
+      this.log(state, c, {
+        type: 'task',
+        action: 'checklist',
+        level: 'detail',
+        label: '任务 · 检查项',
+        title: `${task.id} 添加检查项「${text}」`,
+        taskId: task.id,
+      });
+      return { task: this.compactTask(state, task), item };
+    },
+
+    async toggleChecklist(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const item = (task.checklist || []).find((entry) => entry.id === clean(p.item_id));
+      if (!item) throw new HubError(`找不到检查项：${p.item_id}`, 'task/checklist-item-not-found', 404);
+      item.done = !item.done;
+      task.updatedAt = nowIso();
+      this.log(state, c, {
+        type: 'task',
+        action: 'checklist',
+        level: 'detail',
+        label: '任务 · 检查项',
+        title: `${task.id} ${item.done ? '勾选' : '取消勾选'}检查项「${item.text}」`,
+        taskId: task.id,
+      });
+      return { task: this.compactTask(state, task), item };
+    },
+
+    async removeChecklist(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const index = (task.checklist || []).findIndex((entry) => entry.id === clean(p.item_id));
+      if (index < 0) throw new HubError(`找不到检查项：${p.item_id}`, 'task/checklist-item-not-found', 404);
+      const [removed] = task.checklist.splice(index, 1);
+      task.updatedAt = nowIso();
+      this.log(state, c, {
+        type: 'task',
+        action: 'checklist',
+        level: 'detail',
+        label: '任务 · 检查项',
+        title: `${task.id} 移除检查项「${removed.text}」`,
+        taskId: task.id,
+      });
+      return { task: this.compactTask(state, task) };
+    },
+  });
+}

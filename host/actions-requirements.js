@@ -1,0 +1,487 @@
+import * as store from './store.js';
+import {
+  TASK_STATUS_LABELS,
+  PRIORITIES,
+  MEMORY_KINDS,
+  HubError,
+  nowIso,
+  isClosedStatus,
+} from './constants.js';
+
+function clean(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function splitPaths(value) {
+  if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter(Boolean);
+  if (typeof value === 'string') {
+    return value
+      .split(/\r?\n/)
+      .map((v) => v.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+export function installRequirementActions(HubService) {
+  Object.assign(HubService.prototype, {
+    findModule(state, id) {
+      const key = String(id ?? '').trim();
+      if (!key) return undefined;
+      return state.modules.find((m) => m.id === key.toUpperCase()) || state.modules.find((m) => m.name === key);
+    },
+
+    requireModule(state, id) {
+      const module = this.findModule(state, id);
+      if (!module) throw new HubError(`找不到模块：${id}`, 'module/not-found', 404);
+      return module;
+    },
+
+    async createModule(c) {
+      const state = c.state;
+      const payload = c.payload;
+      const name = clean(payload.name);
+      if (!name) throw new HubError('模块名称不能为空', 'module/name-required', 400);
+      if (state.modules.some((m) => !m.archivedAt && m.name.toLowerCase() === name.toLowerCase())) {
+        throw new HubError(`模块已存在：${name}`, 'module/duplicate', 400);
+      }
+      const now = nowIso();
+      const module = {
+        id: store.nextId(state, 'M'),
+        name,
+        paths: splitPaths(payload.paths ?? payload.path ?? ''),
+        description: clean(payload.description),
+        order: state.modules.length,
+        archivedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.modules.push(module);
+      this.log(state, c, {
+        type: 'cleanup',
+        action: 'module-created',
+        level: 'detail',
+        label: '模块 · 新建',
+        title: `新建模块 ${module.id} ${name}`,
+      });
+      return { module };
+    },
+
+    async updateModule(c) {
+      const state = c.state;
+      const payload = c.payload;
+      const module = this.requireModule(state, payload.id);
+      if (has(payload, 'name')) {
+        const name = clean(payload.name);
+        if (!name) throw new HubError('模块名称不能为空', 'module/name-required', 400);
+        if (state.modules.some((m) => m.id !== module.id && !m.archivedAt && m.name.toLowerCase() === name.toLowerCase())) {
+          throw new HubError(`模块已存在：${name}`, 'module/duplicate', 400);
+        }
+        module.name = name;
+      }
+      if (has(payload, 'paths') || has(payload, 'path')) module.paths = splitPaths(payload.paths ?? payload.path ?? '');
+      if (has(payload, 'description')) module.description = clean(payload.description);
+      module.updatedAt = nowIso();
+      this.log(state, c, {
+        type: 'cleanup',
+        action: 'module-updated',
+        level: 'detail',
+        label: '模块 · 更新',
+        title: `更新模块 ${module.id} ${module.name}`,
+      });
+      return { module };
+    },
+
+    async archiveModule(c) {
+      const module = this.requireModule(c.state, c.payload.id);
+      if (module.archivedAt) return { module };
+      module.archivedAt = nowIso();
+      module.updatedAt = module.archivedAt;
+      this.log(c.state, c, {
+        type: 'cleanup',
+        action: 'module-archived',
+        level: 'detail',
+        label: '模块 · 归档',
+        title: `归档模块 ${module.id} ${module.name}`,
+      });
+      return { module };
+    },
+
+    async restoreModule(c) {
+      const module = this.requireModule(c.state, c.payload.id);
+      if (!module.archivedAt) return { module };
+      module.archivedAt = null;
+      module.updatedAt = nowIso();
+      this.log(c.state, c, {
+        type: 'cleanup',
+        action: 'module-restored',
+        level: 'detail',
+        label: '模块 · 恢复',
+        title: `恢复模块 ${module.id} ${module.name}`,
+      });
+      return { module };
+    },
+
+    // ---------------- requirements ----------------
+
+    async createRequirement(c) {
+      const state = c.state;
+      const payload = c.payload;
+      const title = clean(payload.title);
+      if (!title) throw new HubError('需求标题不能为空', 'requirement/title-required', 400);
+      const priority = has(payload, 'priority') ? clean(payload.priority).toUpperCase() || 'P2' : 'P2';
+      if (!PRIORITIES.includes(priority)) throw new HubError(`优先级必须是 ${PRIORITIES.join(' / ')}`, 'requirement/invalid-priority', 400);
+      let moduleId = null;
+      if (has(payload, 'module_id') || has(payload, 'module')) {
+        moduleId = this.resolveModuleId(state, has(payload, 'module_id') ? payload.module_id : payload.module);
+      }
+      const now = nowIso();
+      const fromAgent = Boolean(c.agent?.id || c.sessionId);
+      const sourceSessionId = fromAgent ? (c.agent?.id || c.sessionId) : (clean(payload.source_session_id) || null);
+      const req = {
+        id: store.nextId(state, 'R'),
+        title,
+        description: clean(payload.description),
+        acceptance: clean(payload.acceptance),
+        status: 'draft',
+        priority,
+        moduleId,
+        targetDate: clean(payload.target_date) || null,
+        sourceSessionId,
+        sourceLabel: fromAgent ? (c.actor?.label || null) : null,
+        createdAt: now,
+        updatedAt: now,
+        confirmedAt: null,
+        startedAt: null,
+        completedAt: null,
+        cancelledAt: null,
+        heldAt: null,
+        previousStatus: null,
+        archivedAt: null,
+      };
+      state.requirements.push(req);
+      this.log(state, c, {
+        type: 'requirement',
+        action: 'created',
+        level: 'key',
+        label: '需求 · 创建',
+        title: `${req.id} 新建需求：${req.title}`,
+        description: req.description || '',
+        requirementId: req.id,
+        moduleId: req.moduleId || undefined,
+      });
+      return { requirement: this.compactRequirement(state, req) };
+    },
+
+    async updateRequirement(c) {
+      const state = c.state;
+      const payload = c.payload;
+      const req = this.requireRequirement(state, payload.id);
+      if (req.archivedAt) throw new HubError('需求已归档，请先恢复再编辑', 'requirement/archived', 400);
+      if (has(payload, 'title')) {
+        const title = clean(payload.title);
+        if (!title) throw new HubError('需求标题不能为空', 'requirement/title-required', 400);
+        req.title = title;
+      }
+      if (has(payload, 'description')) req.description = clean(payload.description);
+      if (has(payload, 'acceptance')) req.acceptance = clean(payload.acceptance);
+      if (has(payload, 'priority')) {
+        const priority = clean(payload.priority).toUpperCase();
+        if (!PRIORITIES.includes(priority)) throw new HubError(`优先级必须是 ${PRIORITIES.join(' / ')}`, 'requirement/invalid-priority', 400);
+        req.priority = priority;
+      }
+      if (has(payload, 'module_id') || has(payload, 'module')) {
+        req.moduleId = this.resolveModuleId(state, has(payload, 'module_id') ? payload.module_id : payload.module);
+      }
+      if (has(payload, 'target_date')) req.targetDate = clean(payload.target_date) || null;
+      req.updatedAt = nowIso();
+      this.log(state, c, {
+        type: 'requirement',
+        action: 'updated',
+        level: 'detail',
+        label: '需求 · 更新',
+        title: `更新需求 ${req.id}：${req.title}`,
+        requirementId: req.id,
+      });
+      return { requirement: this.compactRequirement(state, req) };
+    },
+
+    async confirmRequirement(c) {
+      const req = this.requireRequirement(c.state, c.payload.id);
+      if (req.archivedAt) throw new HubError('需求已归档，请先恢复', 'requirement/archived', 400);
+      if (req.status === 'confirmed') return { requirement: this.compactRequirement(c.state, req) };
+      if (req.status !== 'draft') throw new HubError(`需求当前是「${this.reqStatus(req)}」，不能确认`, 'requirement/invalid-state', 400);
+      req.status = 'confirmed';
+      req.confirmedAt = nowIso();
+      req.updatedAt = req.confirmedAt;
+      this.log(c.state, c, {
+        type: 'requirement',
+        action: 'confirmed',
+        level: 'key',
+        label: '需求 · 确认',
+        title: `${req.id} 已确认：${req.title}`,
+        description: '可以开始拆任务、派发与排期',
+        requirementId: req.id,
+      });
+      return { requirement: this.compactRequirement(c.state, req) };
+    },
+
+    reqStatus(req) {
+      return req.status;
+    },
+
+    async startRequirement(c) {
+      const req = this.requireRequirement(c.state, c.payload.id);
+      if (req.archivedAt) throw new HubError('需求已归档，请先恢复', 'requirement/archived', 400);
+      if (req.status === 'draft') throw new HubError('需求还是草案，请先「确认」再开始', 'requirement/draft', 400);
+      if (req.status === 'active') return { requirement: this.compactRequirement(c.state, req) };
+      if (req.status !== 'confirmed') throw new HubError(`需求当前是「${req.status}」，不能开始`, 'requirement/invalid-state', 400);
+      const now = nowIso();
+      req.status = 'active';
+      req.startedAt = req.startedAt || now;
+      req.updatedAt = now;
+      this.log(c.state, c, {
+        type: 'requirement',
+        action: 'started',
+        level: 'key',
+        label: '需求 · 开始',
+        title: `${req.id} 开始推进：${req.title}`,
+        requirementId: req.id,
+      });
+      return { requirement: this.compactRequirement(c.state, req) };
+    },
+
+    async completeRequirement(c) {
+      const state = c.state;
+      const req = this.requireRequirement(state, c.payload.id);
+      if (req.archivedAt) throw new HubError('需求已归档，请先恢复', 'requirement/archived', 400);
+      if (req.status === 'draft') throw new HubError('草案需求不能直接完成，请先确认并开始', 'requirement/draft', 400);
+      if (req.status === 'on_hold') throw new HubError('需求处于搁置，请先恢复再收口', 'requirement/on-hold', 400);
+      if (req.status === 'done' || req.status === 'cancelled') throw new HubError(`需求已经是「${req.status}」`, 'requirement/invalid-state', 400);
+      const tasks = state.tasks.filter((t) => t.requirementId === req.id);
+      const open = tasks.filter((t) => !isClosedStatus(t.status));
+      if (open.length > 0) {
+        throw new HubError(
+          `还有 ${open.length} 个任务未处理：${open.map((t) => `${t.id} ${TASK_STATUS_LABELS[t.status]}`).join('、')}；请先完成或取消。`,
+          'requirement/open-tasks',
+          400,
+        );
+      }
+      const now = nowIso();
+      const doneTasks = tasks.filter((t) => t.status === 'done');
+      const cancelledTasks = tasks.filter((t) => t.status === 'cancelled');
+      req.status = 'done';
+      req.completedAt = now;
+      req.updatedAt = now;
+      this.log(state, c, {
+        type: 'requirement',
+        action: 'completed',
+        level: 'key',
+        label: '需求 · 收口',
+        title: `${req.id} 完成需求：${req.title}`,
+        description: `完成 ${doneTasks.length} 个任务，取消 ${cancelledTasks.length} 个`,
+        requirementId: req.id,
+      });
+      const parts = tasks.map((t) => `${t.id} ${t.title}：${t.result?.summary || (t.status === 'cancelled' ? '已取消' : '已完成')}`);
+      const content = [
+        `需求「${req.title}」已收口。`,
+        `任务：共 ${tasks.length} 个，完成 ${doneTasks.length} 个，取消 ${cancelledTasks.length} 个。`,
+        parts.length > 0 ? `结果摘要：\n${parts.join('\n')}` : '没有关联任务。',
+        req.acceptance ? `验收标准：${req.acceptance}` : '',
+      ].filter(Boolean).join('\n');
+      const summaryTitle = `需求 ${req.id} 总结：${req.title}`;
+      let mem = state.memories.find(
+        (m) =>
+          m.sourceRequirementId === req.id &&
+          m.title === summaryTitle &&
+          m.content === content &&
+          (m.status === 'candidate' || m.status === 'active'),
+      );
+      if (!mem) {
+        mem = this.newProjectMemory(state, {
+          kind: 'summary',
+          title: summaryTitle,
+          content,
+          scope: 'workspace',
+          moduleId: req.moduleId || null,
+          status: 'candidate',
+          sourceRequirementId: req.id,
+          sourceSessionId: req.sourceSessionId || null,
+          tags: ['需求总结'],
+        });
+      }
+      this.log(state, c, {
+        type: 'memory',
+        action: 'candidate',
+        level: 'key',
+        label: '记忆 · 候选',
+        title: `需求 ${req.id} 收口，生成候选总结 ${mem.id}`,
+        description: mem.title,
+        memoryId: mem.id,
+        requirementId: req.id,
+      });
+      this.queueNotify(c, req.sourceSessionId, `[任务中心] 需求 ${req.id}「${req.title}」已收口，并生成候选总结 ${mem.id}（待你在记忆页确认）。`);
+      let cleanup = { notes: [], warnings: [] };
+      if (c.settings.autoCleanup) {
+        cleanup = await this.cleanupTasksForRequirement(c, req, doneTasks, 'requirement.complete');
+      }
+      return {
+        requirement: this.compactRequirement(state, req),
+        memory: this.compactProjectMemory(mem),
+        cleanup,
+      };
+    },
+
+    async holdRequirement(c) {
+      const state = c.state;
+      const req = this.requireRequirement(state, c.payload.id);
+      if (req.archivedAt) throw new HubError('需求已归档，请先恢复', 'requirement/archived', 400);
+      if (req.status !== 'confirmed' && req.status !== 'active') {
+        throw new HubError(`需求当前是「${req.status}」，不能搁置`, 'requirement/invalid-state', 400);
+      }
+      const activeTasks = state.tasks.filter(
+        (t) => t.requirementId === req.id && ['assigned', 'in_progress', 'blocked', 'review', 'failed'].includes(t.status),
+      );
+      if (activeTasks.length > 0) {
+        throw new HubError(
+          `还有进行中的任务：${activeTasks.map((t) => `${t.id} ${TASK_STATUS_LABELS[t.status]}`).join('、')}；请先处理或取消它们再搁置。`,
+          'requirement/active-tasks',
+          400,
+        );
+      }
+      const now = nowIso();
+      req.previousStatus = req.status;
+      req.status = 'on_hold';
+      req.heldAt = now;
+      req.updatedAt = now;
+      this.log(state, c, {
+        type: 'requirement',
+        action: 'held',
+        level: 'key',
+        label: '需求 · 搁置',
+        title: `${req.id} 已搁置：${req.title}`,
+        requirementId: req.id,
+      });
+      return { requirement: this.compactRequirement(state, req) };
+    },
+
+    async resumeRequirement(c) {
+      const req = this.requireRequirement(c.state, c.payload.id);
+      if (req.archivedAt) throw new HubError('需求已归档，请先恢复', 'requirement/archived', 400);
+      if (req.status !== 'on_hold') throw new HubError('需求没有处于搁置状态', 'requirement/invalid-state', 400);
+      const now = nowIso();
+      req.status = req.previousStatus === 'active' ? 'active' : 'confirmed';
+      req.previousStatus = null;
+      req.heldAt = null;
+      req.updatedAt = now;
+      this.log(c.state, c, {
+        type: 'requirement',
+        action: 'resumed',
+        level: 'key',
+        label: '需求 · 恢复',
+        title: `${req.id} 恢复推进：${req.title}`,
+        requirementId: req.id,
+      });
+      return { requirement: this.compactRequirement(c.state, req) };
+    },
+
+    async cancelRequirement(c) {
+      const state = c.state;
+      const payload = c.payload;
+      const req = this.requireRequirement(state, payload.id);
+      if (req.archivedAt) throw new HubError('需求已归档，请先恢复', 'requirement/archived', 400);
+      if (req.status === 'cancelled') throw new HubError('需求已经取消', 'requirement/already-cancelled', 400);
+      if (req.status === 'done') throw new HubError('已完成的需求不能取消；如需调整请先重新打开', 'requirement/invalid-state', 400);
+      const tasks = state.tasks.filter((t) => t.requirementId === req.id);
+      const open = tasks.filter((t) => !isClosedStatus(t.status));
+      if (open.length > 0) {
+        throw new HubError(
+          `还有 ${open.length} 个任务未处理：${open.map((t) => `${t.id} ${TASK_STATUS_LABELS[t.status]}`).join('、')}；请先完成或取消这些任务。`,
+          'requirement/open-tasks',
+          400,
+        );
+      }
+      const now = nowIso();
+      req.status = 'cancelled';
+      req.cancelledAt = now;
+      req.updatedAt = now;
+      this.log(state, c, {
+        type: 'requirement',
+        action: 'cancelled',
+        level: 'key',
+        label: '需求 · 取消',
+        title: `${req.id} 已取消：${req.title}`,
+        description: clean(payload.reason),
+        requirementId: req.id,
+      });
+      const taskIds = new Set(tasks.map((t) => t.id));
+      this.markMemoriesForReview(state, (m) => m.sourceRequirementId === req.id || taskIds.has(m.sourceTaskId), '来源需求已取消');
+      this.queueNotify(c, req.sourceSessionId, `[任务中心] 需求 ${req.id}「${req.title}」已取消。`);
+      let cleanup = { notes: [], warnings: [] };
+      if (c.settings.autoCleanup) {
+        cleanup = await this.cleanupTasksForRequirement(c, req, tasks.filter((t) => t.status === 'done'), 'requirement.cancel');
+      }
+      return { requirement: this.compactRequirement(state, req), cleanup };
+    },
+
+    async reopenRequirement(c) {
+      const req = this.requireRequirement(c.state, c.payload.id);
+      if (req.archivedAt) throw new HubError('需求已归档，请先恢复再重新打开', 'requirement/archived', 400);
+      if (req.status !== 'done' && req.status !== 'cancelled') throw new HubError(`需求当前是「${req.status}」，不需要重新打开`, 'requirement/invalid-state', 400);
+      const now = nowIso();
+      req.status = 'active';
+      req.completedAt = null;
+      req.cancelledAt = null;
+      req.updatedAt = now;
+      this.log(c.state, c, {
+        type: 'requirement',
+        action: 'reopened',
+        level: 'key',
+        label: '需求 · 重开',
+        title: `${req.id} 重新打开：${req.title}`,
+        description: clean(c.payload.reason),
+        requirementId: req.id,
+      });
+      return { requirement: this.compactRequirement(c.state, req) };
+    },
+
+    async archiveRequirement(c) {
+      const req = this.requireRequirement(c.state, c.payload.id);
+      if (req.archivedAt) return { requirement: this.compactRequirement(c.state, req) };
+      if (req.status !== 'done' && req.status !== 'cancelled') {
+        throw new HubError('只有已完成或已取消的需求可以归档', 'requirement/invalid-state', 400);
+      }
+      req.archivedAt = nowIso();
+      req.updatedAt = req.archivedAt;
+      this.log(c.state, c, {
+        type: 'requirement',
+        action: 'archived',
+        level: 'key',
+        label: '需求 · 归档',
+        title: `${req.id} 已归档：${req.title}`,
+        requirementId: req.id,
+      });
+      return { requirement: this.compactRequirement(c.state, req) };
+    },
+
+    async restoreRequirement(c) {
+      const req = this.requireRequirement(c.state, c.payload.id);
+      if (!req.archivedAt) return { requirement: this.compactRequirement(c.state, req) };
+      req.archivedAt = null;
+      req.updatedAt = nowIso();
+      this.log(c.state, c, {
+        type: 'requirement',
+        action: 'restored',
+        level: 'detail',
+        label: '需求 · 恢复',
+        title: `${req.id} 已恢复：${req.title}`,
+        requirementId: req.id,
+      });
+      return { requirement: this.compactRequirement(c.state, req) };
+    },
+  });
+}
+
+function has(obj, key) {
+  return obj !== null && obj !== undefined && Object.prototype.hasOwnProperty.call(obj, key);
+}

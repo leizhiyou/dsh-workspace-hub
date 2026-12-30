@@ -1,0 +1,7 @@
+# 工作区任务中心（Workspace Hub）bundle
+# 行 id 必须与包名一致且全局唯一。
+- insert:
+    - id: workspace-hub
+      name: '@local/dsh-workspace-hub'
+    - id: workspace-hub-worktree
+      name: '@deepseek-ai/dsh-experimental-worktree'
