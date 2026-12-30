@@ -308,6 +308,65 @@ window.__ModuleLoader__.load({
       .wh-act-time { color: var(--wh-muted); font-size: 9.5px; }
       .wh-act-title { color: var(--wh-text); word-break: break-word; }
 
+      /* ===== acceptance guide (task-owned steps) ===== */
+      .wh-acc-head-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+      .wh-acc-hint { font-size: 10.5px; color: var(--wh-muted); line-height: 1.55; margin: 0 0 6px; }
+      .wh-acc-card { background: var(--wh-panel); border: 1px solid var(--wh-line); border-radius: 11px; padding: 9px 10px 10px; }
+      .wh-acc-step { display: grid; grid-template-columns: 20px 20px minmax(0, 1fr); gap: 7px; align-items: flex-start; padding: 8px 9px; border: 1px solid var(--wh-line); border-radius: 9px; background: var(--wh-panel); margin-top: 6px; }
+      .wh-acc-step:first-of-type { margin-top: 0; }
+      .wh-acc-step.done { background: color-mix(in srgb, var(--wh-green-soft) 55%, var(--wh-panel)); border-color: color-mix(in srgb, var(--wh-green) 24%, var(--wh-line)); }
+      .wh-acc-step.readonly { background: var(--wh-soft); cursor: default; }
+      .wh-acc-step.readonly.done { background: color-mix(in srgb, var(--wh-green-soft) 55%, var(--wh-panel)); }
+      .wh-acc-check { width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; border: 1.5px solid var(--wh-border); background: var(--wh-panel); display: inline-flex; align-items: center; justify-content: center; padding: 0; font-size: 10px; font-weight: 700; color: transparent; cursor: pointer; line-height: 1; flex: none; }
+      .wh-acc-check:hover { border-color: var(--wh-green); }
+      .wh-acc-check.on { background: var(--wh-green); border-color: var(--wh-green); color: #fff; }
+      .wh-acc-check:disabled { cursor: default; opacity: .55; }
+      .wh-acc-check:disabled.on, .wh-acc-check.readonly { opacity: 1; cursor: default; }
+      .wh-acc-no { font-family: var(--wh-mono); font-size: 10px; color: var(--wh-muted); text-align: right; padding-top: 2px; }
+      .wh-acc-main { min-width: 0; }
+      .wh-acc-action { font-size: 12px; font-weight: 600; color: var(--wh-text); line-height: 1.55; word-break: break-word; }
+      .wh-acc-step.done .wh-acc-action { color: var(--wh-text2); }
+      .wh-acc-expect { margin-top: 2px; display: flex; align-items: flex-start; gap: 5px; font-size: 11.5px; line-height: 1.55; color: var(--wh-text2); word-break: break-word; }
+      .wh-acc-expect-tag { flex: none; font-size: 9.5px; font-weight: 600; color: var(--wh-green-text); background: var(--wh-green-soft); border-radius: 4px; padding: 1px 5px; margin-top: 2px; white-space: nowrap; }
+      .wh-acc-step-note { margin-top: 4px; font-size: 10.5px; line-height: 1.5; color: var(--wh-amber-text); background: var(--wh-amber-soft); border-radius: 6px; padding: 3px 7px; display: inline-block; }
+      .wh-acc-note { margin-top: 7px; font-size: 11px; line-height: 1.55; color: var(--wh-text2); background: var(--wh-soft); border: 1px dashed var(--wh-line); border-radius: 8px; padding: 6px 8px; white-space: pre-wrap; word-break: break-word; }
+      .wh-acc-empty { border: 1px dashed var(--wh-border); border-radius: 10px; padding: 11px 12px; color: var(--wh-muted); font-size: 11.5px; line-height: 1.6; background: var(--wh-soft); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+      .wh-acc-lock { font-size: 10.5px; color: var(--wh-muted); display: inline-flex; align-items: center; gap: 4px; }
+      .wh-acc-callout { border-radius: 9px; padding: 8px 10px; margin: 8px 0; font-size: 11.5px; line-height: 1.55; color: var(--wh-text); }
+      .wh-acc-callout.warn { background: var(--wh-amber-soft); border: 1px solid color-mix(in srgb, var(--wh-amber) 28%, var(--wh-line)); }
+      .wh-acc-callout.ok { background: var(--wh-green-soft); border: 1px solid color-mix(in srgb, var(--wh-green) 26%, var(--wh-line)); }
+      .wh-acc-callout b { font-weight: 600; }
+      .wh-acc-callout.warn b { color: var(--wh-amber-text); }
+      .wh-acc-callout.ok b { color: var(--wh-green-text); }
+      .wh-acc-callout ul { margin: 4px 0 3px; padding-left: 17px; display: flex; flex-direction: column; gap: 2px; }
+      .wh-acc-callout .wnote { color: var(--wh-text2); font-size: 11px; margin-top: 3px; }
+      .wh-acc-callout.none { background: var(--wh-soft); border: 1px solid var(--wh-line); color: var(--wh-text2); }
+      .wh-acc-aside-num { display: flex; align-items: baseline; gap: 5px; margin: 2px 0 5px; }
+      .wh-acc-aside-num b { font-size: 21px; line-height: 1.1; font-weight: 700; color: var(--wh-text); }
+      .wh-acc-aside-num span { font-size: 10.5px; color: var(--wh-muted); }
+      .wh-acc-bar { height: 5px; border-radius: 99px; background: var(--wh-line); overflow: hidden; margin-bottom: 7px; }
+      .wh-acc-bar > i { display: block; height: 100%; border-radius: 99px; background: var(--wh-accent); }
+      .wh-acc-bar.ok > i { background: var(--wh-green); }
+      .wh-acc-mini { display: inline-flex; align-items: center; gap: 3px; font-size: 10px; color: var(--wh-muted); white-space: nowrap; }
+      .wh-acc-mini b { font-weight: 600; color: var(--wh-text2); }
+      .wh-acc-mini.ok { color: var(--wh-green-text); }
+      .wh-acc-mini.ok b { color: var(--wh-green-text); }
+      .wh-acc-edit-intro { background: var(--wh-accent-soft); border: 1px solid color-mix(in srgb, var(--wh-accent) 25%, var(--wh-line)); border-radius: 9px; padding: 7px 9px; font-size: 11px; line-height: 1.55; color: var(--wh-text2); margin: 2px 0 9px; }
+      .wh-acc-edit-row { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 7px; border: 1px solid var(--wh-line); background: var(--wh-soft); border-radius: 10px; padding: 8px 9px; margin-bottom: 7px; }
+      .wh-acc-edit-no { font-family: var(--wh-mono); font-size: 10px; color: var(--wh-muted); text-align: right; padding-top: 18px; }
+      .wh-acc-edit-fields { display: grid; gap: 5px; min-width: 0; }
+      .wh-acc-edit-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 7px; }
+      .wh-acc-edit-field { min-width: 0; }
+      .wh-acc-edit-field label { display: block; font-size: 10px; color: var(--wh-muted); margin-bottom: 2px; }
+      .wh-acc-edit-field .wh-input { height: 29px; font-size: 11.5px; padding: 0 7px; background: var(--wh-panel); }
+      .wh-acc-edit-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 1px; }
+      .wh-acc-edit-remove { border: none; background: transparent; color: var(--wh-muted); font-size: 10.5px; padding: 0; cursor: pointer; }
+      .wh-acc-edit-remove:hover { color: var(--wh-red-text); }
+      .wh-acc-edit-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 7px; flex-wrap: wrap; }
+      .wh-acc-add-step { border: 1px dashed var(--wh-border); background: transparent; color: var(--wh-accent-text); font-size: 11px; font-weight: 600; border-radius: 7px; padding: 5px 9px; cursor: pointer; }
+      .wh-acc-add-step:hover { background: var(--wh-accent-soft); border-color: var(--wh-accent); }
+      .wh-acc-edit-note-label { font-size: 10px; color: var(--wh-muted); }
+
       /* ===== forms ===== */
       .wh-input { width: 100%; height: 32px; border: 1px solid var(--wh-border); border-radius: 8px; background: var(--wh-bg); color: var(--wh-text); padding: 0 9px; font-size: 12px; outline: none; }
       .wh-input:focus { border-color: color-mix(in srgb, var(--wh-accent) 60%, var(--wh-border)); box-shadow: 0 0 0 2px var(--wh-accent-soft); }
@@ -618,6 +677,63 @@ window.__ModuleLoader__.load({
       .wh-tab-empty { padding: 16px 8px; text-align: center; color: var(--wh-muted); font-size: 11px; line-height: 1.6; }
       .wh-tab-error { padding: 8px 9px; border-radius: 8px; background: var(--wh-red-soft); color: var(--wh-red-text); font-size: 11px; line-height: 1.5; }
       .wh-tab-loading { padding: 24px 8px; text-align: center; color: var(--wh-muted); font-size: 11.5px; }
+
+      /* ===== requirement acceptance manual ===== */
+      .wh-req-subtabs { display: flex; align-items: stretch; gap: 22px; border-bottom: 1px solid var(--wh-line); padding: 0 22px; flex-shrink: 0; }
+      .wh-req-subtab { border: none; background: transparent; border-bottom: 2px solid transparent; padding: 8px 0 9px; font-size: 12px; color: var(--wh-muted); cursor: pointer; }
+      .wh-req-subtab:hover { color: var(--wh-text); }
+      .wh-req-subtab.on { color: var(--wh-text); font-weight: 650; border-bottom-color: var(--wh-text); }
+      .wh-acc-manual { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 22px 16px; }
+      .wh-manual-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin: 4px 0 10px; }
+      .wh-manual-head h3 { margin: 0 0 3px; font-size: 14px; font-weight: 650; color: var(--wh-text); }
+      .wh-manual-head p { margin: 0; font-size: 11px; color: var(--wh-muted); line-height: 1.55; }
+      .wh-manual-progress { display: flex; align-items: center; gap: 9px; padding-top: 2px; }
+      .wh-manual-progress .nums { text-align: right; font-size: 10.5px; color: var(--wh-muted); white-space: nowrap; }
+      .wh-manual-progress .nums b { font-size: 16px; font-weight: 700; color: var(--wh-text); letter-spacing: -.2px; }
+      .wh-manual-progress .wh-acc-bar { width: 100px; margin: 0; }
+      .wh-manual-layout { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+      .wh-manual-left { flex: 0 1 320px; min-width: 240px; display: flex; flex-direction: column; gap: 10px; }
+      .wh-manual-right { flex: 1 1 360px; min-width: 0; }
+      .wh-manual-card { background: var(--wh-panel); border: 1px solid var(--wh-line); border-radius: 11px; padding: 10px 11px; min-width: 0; }
+      .wh-manual-guide-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 11px; font-weight: 650; color: var(--wh-text); }
+      .wh-manual-gtag { font-size: 9.5px; font-weight: 600; color: var(--wh-accent-text); background: var(--wh-accent-soft); border-radius: 4px; padding: 1px 5px; white-space: nowrap; }
+      .wh-manual-guide-input { width: 100%; min-height: 92px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--wh-text2); font: inherit; font-size: 11.5px; line-height: 1.65; padding: 4px 5px; margin: 0; resize: vertical; display: block; }
+      .wh-manual-guide-input:hover { border-color: var(--wh-line); background: var(--wh-soft); }
+      .wh-manual-guide-input:focus { outline: none; border-color: color-mix(in srgb, var(--wh-accent) 55%, var(--wh-border)); background: var(--wh-panel); box-shadow: 0 0 0 2px var(--wh-accent-soft); }
+      .wh-manual-guide-input:disabled { opacity: .7; }
+      .wh-manual-guide-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+      .wh-manual-guide-foot .wh-muted { font-size: 10px; line-height: 1.5; }
+      .wh-manual-order-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 1px 2px 6px; font-size: 11px; font-weight: 650; color: var(--wh-text); }
+      .wh-manual-order-head span { font-size: 10px; font-weight: 500; color: var(--wh-muted); }
+      .wh-manual-order-item { display: flex; align-items: flex-start; gap: 8px; padding: 7px 6px; border: 1px solid transparent; border-radius: 9px; cursor: pointer; min-width: 0; }
+      .wh-manual-order-item:hover { background: var(--wh-soft); }
+      .wh-manual-order-item.on { background: var(--wh-accent-soft); border-color: color-mix(in srgb, var(--wh-accent) 34%, var(--wh-line)); }
+      .wh-manual-order-item:focus-visible { outline: 2px solid color-mix(in srgb, var(--wh-accent) 55%, transparent); outline-offset: 1px; }
+      .wh-manual-order-no { width: 20px; height: 20px; flex: none; border-radius: 50%; border: 1px solid var(--wh-line); background: var(--wh-panel); color: var(--wh-muted); font-family: var(--wh-mono); font-size: 10px; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
+      .wh-manual-order-item.on .wh-manual-order-no { background: var(--wh-accent); border-color: var(--wh-accent); color: #fff; font-weight: 700; }
+      .wh-manual-order-main { flex: 1; min-width: 0; }
+      .wh-manual-order-title { display: block; font-size: 11.5px; font-weight: 600; color: var(--wh-text); line-height: 1.5; word-break: break-word; }
+      .wh-manual-order-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 3px; }
+      .wh-manual-order-meta .wh-chip { height: 19px; padding: 0 6px; font-size: 10px; }
+      .wh-manual-order-progress { margin-left: auto; font-size: 10px; color: var(--wh-muted); white-space: nowrap; }
+      .wh-manual-order-progress.ok { color: var(--wh-green-text); font-weight: 600; }
+      .wh-manual-order-moves { display: inline-flex; flex-direction: column; gap: 2px; flex: none; }
+      .wh-acc-move { width: 19px; height: 19px; padding: 0; border: 1px solid var(--wh-line); border-radius: 5px; background: var(--wh-panel); color: var(--wh-muted); font-size: 9px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+      .wh-acc-move:hover:not(:disabled) { border-color: var(--wh-border); color: var(--wh-text); }
+      .wh-acc-move:disabled { opacity: .35; cursor: default; }
+      .wh-manual-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
+      .wh-manual-detail-title { margin: 0 0 5px; font-size: 13px; font-weight: 650; color: var(--wh-text); line-height: 1.5; word-break: break-word; }
+      .wh-manual-detail-title .wh-mono { font-family: var(--wh-mono); font-size: 11px; font-weight: 500; color: var(--wh-muted); margin-right: 3px; }
+      .wh-manual-detail-chips { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+      .wh-manual-detail-hint { display: flex; align-items: center; gap: 5px; font-size: 10.5px; line-height: 1.5; color: var(--wh-muted); margin: 6px 0 8px; }
+      .wh-manual-detail-note { margin-top: 7px; font-size: 10.5px; line-height: 1.55; color: var(--wh-text2); background: var(--wh-soft); border: 1px solid var(--wh-line); border-radius: 8px; padding: 6px 8px; white-space: pre-wrap; word-break: break-word; }
+      .wh-manual-detail-note b { color: var(--wh-amber-text); font-weight: 600; }
+      .wh-manual-detail-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 9px; flex-wrap: wrap; }
+      .wh-manual-detail-foot .wh-muted { font-size: 10.5px; line-height: 1.5; flex: 1 1 180px; }
+      .wh-manual-empty { border: 1px dashed var(--wh-border); border-radius: 11px; padding: 22px 16px; text-align: center; color: var(--wh-muted); font-size: 11.5px; line-height: 1.7; background: var(--wh-panel); }
+      @media (max-width: 1120px) {
+        .wh-manual-left { flex-basis: 100%; max-width: none; min-width: 0; }
+      }
 
       /* ===== responsive ===== */
       @media (max-width: 1240px) {
@@ -1116,6 +1232,24 @@ window.__ModuleLoader__.load({
       if (items.length === 0) return null;
       return h('div', { className: 'wh-banner warn', style: { margin: '0 0 8px', whiteSpace: 'normal' } },
         '检查项还有 ' + items.length + ' 项未勾选：' + items.map((item) => item.text).join('、') + '。仍可验收，但请确认这些检查项已无必要。',
+      );
+    }
+    function acceptanceStepsOf(task) {
+      return asArray(task && task.acceptanceSteps);
+    }
+    function AcceptanceStepsNote({ task }) {
+      const steps = acceptanceStepsOf(task);
+      if (steps.length === 0) {
+        return h('div', { className: 'wh-acc-callout none' }, '本任务未填写验收步骤；可依据验收标准核查。');
+      }
+      const open = steps.filter((s) => !s.done);
+      if (open.length === 0) {
+        return h('div', { className: 'wh-acc-callout ok' }, h('b', {}, '验收步骤 ' + steps.length + ' / ' + steps.length + ' 已全部确认。'), ' 步骤与勾选状态将保留在任务中作为验收记录。');
+      }
+      return h('div', { className: 'wh-acc-callout warn' },
+        h('b', {}, '验收步骤确认：' + (steps.length - open.length) + ' / ' + steps.length + '，还有 ' + open.length + ' 项未确认'),
+        h('ul', {}, open.map((s) => h('li', { key: s.id }, s.action))),
+        h('div', { className: 'wnote' }, '仍可验收，但请确认这些步骤已无必要。'),
       );
     }
     const SEARCH_FIELD_CHOICES = [
@@ -1740,6 +1874,84 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wh-form-note span2' },
             '新缺陷默认进入待认领池，类型固定为「缺陷」，标签自动加 regression' + (inherited.length ? '；继承 ' + inherited.join(' / ') : '；不关联需求') + '。',
           ),
+        ),
+        error ? h('div', { className: 'wh-form-err' }, error) : null,
+      );
+    }
+
+    function AcceptanceStepsModal({ task, act, onClose }) {
+      const initialRows = acceptanceStepsOf(task).map((s) => ({ action: s.action || '', expect: s.expect || '', note: s.note || '' }));
+      const [rows, setRows] = React.useState(initialRows.length ? initialRows : [{ action: '', expect: '', note: '' }]);
+      const [note, setNote] = React.useState(task.acceptanceNote || '');
+      const [working, setWorking] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const workingRef = React.useRef(false);
+      const setRow = (index, key, value) => setRows((current) => current.map((row, i) => (i === index ? { ...row, [key]: value } : row)));
+      const addRow = () => setRows((current) => [...current, { action: '', expect: '', note: '' }]);
+      const removeRow = (index) => setRows((current) => (current.length <= 1 ? [{ action: '', expect: '', note: '' }] : current.filter((_, i) => i !== index)));
+      const submit = async () => {
+        if (workingRef.current) return;
+        const cleaned = rows
+          .map((row) => ({ action: row.action.trim(), expect: row.expect.trim(), note: row.note.trim() }))
+          .filter((row) => row.action || row.expect || row.note);
+        if (cleaned.some((row) => !row.action || !row.expect)) {
+          setError('每一步都需要填写「操作」和「应看到」；如果该行不需要，请移除或清空它。');
+          return;
+        }
+        if (cleaned.length > 50) {
+          setError('验收步骤不能超过 50 条。');
+          return;
+        }
+        workingRef.current = true;
+        setWorking(true);
+        setError('');
+        try {
+          const res = await act('task.set_acceptance', { id: task.id, acceptance_steps: cleaned, acceptance_note: note.trim() }, '验收步骤已保存');
+          if (res) onClose();
+        } catch (e) {
+          setError(errText(e));
+        } finally {
+          workingRef.current = false;
+          setWorking(false);
+        }
+      };
+      return h(
+        Dialog,
+        {
+          title: '编辑验收步骤 · ' + task.id,
+          subtitle: task.title,
+          onClose,
+          width: 760,
+          footer: [
+            h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: onClose, disabled: working }, '取消'),
+            h('button', { key: 'ok', type: 'button', className: 'wh-btn primary', onClick: submit, disabled: working }, working ? '保存中…' : '保存验收步骤'),
+          ],
+        },
+        h('div', { className: 'wh-acc-edit-intro' }, '验收步骤由任务创建者在创建时填写，执行者在提交前可补充。每步包含「操作」与「应看到」；验收人核对后勾选。任务提交后锁定，如需修改须由验收人退回。'),
+        rows.map((row, i) => h('div', { key: i, className: 'wh-acc-edit-row' },
+          h('div', { className: 'wh-acc-edit-no' }, String(i + 1).padStart(2, '0')),
+          h('div', { className: 'wh-acc-edit-fields' },
+            h('div', { className: 'wh-acc-edit-field' },
+              h('label', {}, '操作'),
+              h('input', { className: 'wh-input', value: row.action, placeholder: '验收人做什么…', 'data-autofocus': i === 0 ? true : undefined, onChange: (e) => setRow(i, 'action', e.target.value) }),
+            ),
+            h('div', { className: 'wh-acc-edit-field' },
+              h('label', {}, '应看到（预期结果）'),
+              h('input', { className: 'wh-input', value: row.expect, placeholder: '看到什么算通过…', onChange: (e) => setRow(i, 'expect', e.target.value) }),
+            ),
+            h('div', { className: 'wh-acc-edit-foot' },
+              h('span', { className: 'wh-acc-edit-note-label' }, '注意（可选）'),
+              h('button', { type: 'button', className: 'wh-acc-edit-remove', onClick: () => removeRow(i) }, '移除此步'),
+            ),
+            h('input', { className: 'wh-input', value: row.note, placeholder: '例如：验证后取消演示任务；某项不在本任务范围', onChange: (e) => setRow(i, 'note', e.target.value) }),
+          ),
+        )),
+        h('div', { className: 'wh-acc-edit-actions' },
+          h('button', { type: 'button', className: 'wh-acc-add-step', onClick: addRow }, '＋ 添加步骤'),
+          h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '空白行会被忽略；最多 50 步'),
+        ),
+        h(Field, { label: '验收注意事项（可选）', hint: '任务级提醒，例如已知限制、清理要求；显示在验收步骤下方。' },
+          h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: note, placeholder: '例如：FTS 未启用，不在本任务范围；验证后取消演示缺陷…', onChange: (e) => setNote(e.target.value) }),
         ),
         error ? h('div', { className: 'wh-form-err' }, error) : null,
       );
@@ -2575,6 +2787,9 @@ window.__ModuleLoader__.load({
       const nextNode = nodes.find((n) => n.status !== 'done') || null;
       const canAdvance = task.status === 'in_progress' && !!nextNode && !FIXED_NODES[nextNode.key];
       const checklistDone = checklist.filter((i) => i.done).length;
+      const acceptanceSteps = acceptanceStepsOf(task);
+      const acceptanceDone = acceptanceSteps.filter((s) => s.done).length;
+      const acceptanceEditable = !task.archivedAt && !['review', 'done'].includes(task.status);
       const ex = task.executor || null;
       const execSessionId = ex && ex.sessionId ? ex.sessionId : null;
       const sessStatus = execSessionId ? sessionStatusOf(sessions, agentStatus, execSessionId) : null;
@@ -2626,6 +2841,53 @@ window.__ModuleLoader__.load({
         task.acceptance
           ? h('div', { className: 'wh-check-list' }, splitLines(task.acceptance).map((line, i) => h('div', { key: i, className: 'wh-check-item' }, h('span', { className: 'wh-check-box static' }), h('span', { className: 'wh-check-text' }, line))))
           : h('div', { className: 'wh-text' }, h('span', { className: 'wh-muted' }, '未填写验收标准。')),
+      ));
+      sections.push(h('section', { key: 'acceptance-steps', className: 'wh-sec' },
+        h('div', { className: 'wh-sec-head' },
+          h('h3', { className: 'wh-sec-title' }, '验收步骤'),
+          acceptanceSteps.length ? h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, acceptanceDone + ' / ' + acceptanceSteps.length + ' 已确认') : null,
+          h('span', { className: 'wh-acc-head-actions' },
+            acceptanceEditable
+              ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => setDlg({ type: 'acceptance' }) }, acceptanceSteps.length ? '编辑验收步骤' : '填写验收步骤')
+              : null,
+          ),
+        ),
+        acceptanceSteps.length
+          ? h('div', { className: 'wh-acc-card' },
+              h('div', { className: 'wh-acc-hint' }, '验收人按步骤核对；步骤与勾选状态保存在任务数据中，随任务备份与导出。'),
+              acceptanceSteps.map((s, i) => h('div', { key: s.id, className: 'wh-acc-step' + (s.done ? ' done' : '') },
+                h('button', {
+                  type: 'button',
+                  role: 'checkbox',
+                  'aria-checked': s.done ? 'true' : 'false',
+                  'aria-label': '验收步骤 ' + (i + 1) + '：' + s.action,
+                  className: 'wh-acc-check' + (s.done ? ' on' : ''),
+                  disabled: busy || task.status !== 'review',
+                  title: task.status === 'review'
+                    ? (s.done ? '取消确认此步骤' : '确认此步骤')
+                    : (task.status === 'done' ? '已完成验收，步骤勾选保留为记录' : '仅待验收任务可确认验收步骤'),
+                  onClick: () => act('task.toggle_acceptance_step', { id: task.id, step_id: s.id }, s.done ? '已取消确认验收步骤' : '已确认验收步骤'),
+                }, s.done ? '✓' : ''),
+                h('span', { className: 'wh-acc-no' }, String(i + 1).padStart(2, '0')),
+                h('div', { className: 'wh-acc-main' },
+                  h('div', { className: 'wh-acc-action' }, s.action),
+                  h('div', { className: 'wh-acc-expect' }, h('span', { className: 'wh-acc-expect-tag' }, '应看到'), h('span', {}, s.expect)),
+                  s.note ? h('div', { className: 'wh-acc-step-note' }, s.note) : null,
+                ),
+              )),
+              task.acceptanceNote ? h('div', { className: 'wh-acc-note' }, '注意：' + task.acceptanceNote) : null,
+            )
+          : h('div', { className: 'wh-acc-empty' },
+              h('span', {}, acceptanceEditable
+                ? '尚未填写验收步骤。把验收人要做的操作和应看到的结果写成步骤，验收时逐项确认。'
+                : '本任务未填写验收步骤；可依据验收标准核查，如需补充请先退回修改。'),
+              acceptanceEditable ? h('button', { type: 'button', className: 'wh-btn sm', disabled: busy, onClick: () => setDlg({ type: 'acceptance' }) }, '填写验收步骤') : null,
+            ),
+        acceptanceSteps.length && !acceptanceEditable && !task.archivedAt
+          ? h('div', { style: { marginTop: '6px' } },
+              h('span', { className: 'wh-acc-lock' }, task.status === 'done' ? '已验收：验收步骤与勾选状态保留为记录。' : '提交后验收步骤已锁定；退回修改后可调整，已确认勾选会清空。'),
+            )
+          : null,
       ));
       sections.push(h('section', { key: 'checklist', className: 'wh-sec' },
         h('div', { className: 'wh-sec-head' },
@@ -2700,6 +2962,29 @@ window.__ModuleLoader__.load({
       }
 
       const aside = h('aside', { className: 'wh-detail-aside' },
+        h('div', { className: 'wh-aside-card' },
+          h('div', { className: 'wh-sec-head' },
+            h('h3', { className: 'wh-sec-title' }, '验收进度'),
+            h('span', { className: 'wh-muted', style: { marginLeft: 'auto', fontSize: '10.5px' } }, acceptanceSteps.length ? Math.round((acceptanceDone / acceptanceSteps.length) * 100) + '%' : '—'),
+          ),
+          acceptanceSteps.length
+            ? [
+                h('div', { key: 'num', className: 'wh-acc-aside-num' }, h('b', {}, String(acceptanceDone)), h('span', {}, '/ ' + acceptanceSteps.length + ' 步已确认')),
+                h('div', { key: 'bar', className: 'wh-acc-bar' + (acceptanceDone === acceptanceSteps.length ? ' ok' : '') },
+                  h('i', { style: { width: Math.round((acceptanceDone / acceptanceSteps.length) * 100) + '%' } }),
+                ),
+                h('div', { key: 'note', className: 'wh-muted', style: { fontSize: '10.5px', lineHeight: 1.55 } },
+                  task.status === 'review'
+                    ? (acceptanceDone === acceptanceSteps.length ? '全部步骤已确认，可以验收。' : '在验收步骤区逐项确认；未确认项会在验收弹窗中提示。')
+                    : task.status === 'done'
+                      ? '验收已完成，勾选状态保留为记录。'
+                      : acceptanceEditable
+                        ? '提交前可编辑或补充验收步骤。'
+                        : '验收步骤已锁定。',
+                ),
+              ]
+            : h('div', { className: 'wh-muted', style: { fontSize: '10.5px', lineHeight: 1.55 } }, '尚未填写验收步骤。'),
+        ),
         h('div', { className: 'wh-aside-card' },
           h('div', { className: 'wh-sec-head' },
             h('h3', { className: 'wh-sec-title' }, '关联记忆'),
@@ -2797,6 +3082,8 @@ window.__ModuleLoader__.load({
               if (id && openTask) openTask(id);
             },
           });
+        } else if (dlg.type === 'acceptance') {
+          dialog = h(AcceptanceStepsModal, { task, act, onClose: closeDlg });
         } else if (dlg.type === 'assign') {
           dialog = h(AssignModal, { task, sessions, agentStatus, act, onClose: closeDlg });
         } else if (dlg.type === 'dispatch-session') {
@@ -2814,9 +3101,11 @@ window.__ModuleLoader__.load({
           },
             h('div', { className: 'wh-dialog-text' }, '确认验收任务「' + task.title + '」？'),
             task.result && task.result.summary ? h('div', { className: 'wh-quote' }, task.result.summary) : null,
+            h(AcceptanceStepsNote, { task }),
             h(IncompleteChecklistNote, { task }),
             h('ul', { className: 'wh-bullets' },
               h('li', {}, '任务变为「已完成」，验收节点完成；结果归集到需求（如已关联）并通知发起会话。'),
+              h('li', {}, '验收步骤与勾选状态保留在任务中，作为验收记录。'),
               h('li', {}, '生成候选项目记忆，进入记忆页「待确认」；任务记忆自动定稿。'),
               h('li', {}, '按清理规则处理安全项：已合并且干净的 worktree、任务专属会话；保留项会在收件箱提示。'),
               h('li', {}, '若仍有未完成的并入任务，需要先完成、转出或取消它们。'),
@@ -2825,13 +3114,13 @@ window.__ModuleLoader__.load({
         } else if (dlg.type === 'return') {
           dialog = h(ReasonDialog, {
             title: '退回修改 · ' + task.id, label: '退回原因', placeholder: '哪些地方需要修改？', confirmLabel: '退回修改',
-            intro: '退回后任务回到「进行中」，验收节点回到进行中；上次结果与提交记录保留。', onClose: closeDlg,
+            intro: '退回后任务回到「进行中」，验收节点回到进行中；上次结果与提交记录保留；已确认的验收步骤勾选将清空。', onClose: closeDlg,
             onSubmit: async (v) => !!(await act('task.return', { id: task.id, reason: v.reason }, '已退回修改')),
           });
         } else if (dlg.type === 'reopen') {
           dialog = h(ReasonDialog, {
             title: '重新打开任务 · ' + task.id, label: '重开原因', placeholder: '为什么需要重新打开？', confirmLabel: '重新打开',
-            intro: task.status === 'cancelled' ? '重新打开后任务回到「待认领」池。' : '重新打开后任务回到「进行中」，并自动尝试恢复原执行会话与 worktree；恢复失败会提示新建。',
+            intro: task.status === 'cancelled' ? '重新打开后任务回到「待认领」池；验收步骤的已确认勾选将清空。' : '重新打开后任务回到「进行中」，并自动尝试恢复原执行会话与 worktree；恢复失败会提示新建；验收步骤的已确认勾选将清空。',
             onClose: closeDlg,
             onSubmit: async (v) => !!(await act('task.reopen', { id: task.id, reason: v.reason }, '任务已重新打开')),
           });
@@ -3083,6 +3372,8 @@ window.__ModuleLoader__.load({
         const ss = sessStatus ? SESSION_STATUS[sessStatus] : null;
         const branch = t.worktree && t.worktree.branch;
         const execTone = t.attachedToTaskId ? 'amber' : (ex && ex.kind === 'subagent' ? 'purple' : 'accent');
+        const accSteps = acceptanceStepsOf(t);
+        const accDone = accSteps.filter((s) => s.done).length;
         return h('div', {
           key: t.id,
           className: 'wh-trow child' + (selectedTaskId === t.id ? ' selected' : '') + (t.archivedAt ? ' archived' : '') + (t.status === 'unclaimed' && !t.archivedAt ? ' unclaimed' : ''),
@@ -3102,6 +3393,7 @@ window.__ModuleLoader__.load({
             ss ? h('span', { className: 'wh-trow-sess' }, h(Dot, { tone: ss.dot }), ss.short) : null,
             branch ? h('span', { className: 'wh-chip mono', title: '分支 ' + branch }, branch) : null,
             t.priority === 'P0' || t.priority === 'P1' ? h(PriorityTag, { value: t.priority }) : null,
+            accSteps.length ? h('span', { className: 'wh-acc-mini' + (accDone === accSteps.length ? ' ok' : ''), title: '验收步骤 ' + accDone + ' / ' + accSteps.length + ' 已确认' }, h('span', {}, '验收 '), h('b', {}, accDone + '/' + accSteps.length)) : null,
             h('span', { className: 'wh-trow-time' }, fmtDateTime(t.updatedAt)),
           ),
         );
@@ -3286,8 +3578,18 @@ window.__ModuleLoader__.load({
     function RequirementDetail(props) {
       const { req, state, modules, sessions, agentStatus, act, busy, openTask, openMemory, openMemoryTab, openSession, onEdit, onLink, onPlan } = props;
       const [dlg, setDlg] = React.useState(null);
+      const [subView, setSubView] = React.useState('overview');
+      const [accTaskId, setAccTaskId] = React.useState(null);
+      const [guideDraft, setGuideDraft] = React.useState(req && typeof req.acceptanceGuide === 'string' ? req.acceptanceGuide : '');
       const reqId = req ? req.id : null;
-      React.useEffect(() => { setDlg(null); }, [reqId]);
+      React.useEffect(() => {
+        setDlg(null);
+        setSubView('overview');
+        setAccTaskId(null);
+      }, [reqId]);
+      React.useEffect(() => {
+        setGuideDraft(req && typeof req.acceptanceGuide === 'string' ? req.acceptanceGuide : '');
+      }, [reqId, req && req.acceptanceGuide]);
       if (!req) {
         return h('div', { className: 'wh-detail' },
           h(Empty, { title: '选择需求查看详情', hint: '在左侧选择一个需求，查看目标、验收标准、任务进度与关联记忆。' }),
@@ -3343,6 +3645,38 @@ window.__ModuleLoader__.load({
       // activity: events for this requirement or its tasks
       const taskIds = allTasks.map((t) => t.id);
       const events = asArray(state.events).filter((e) => e.requirementId === req.id || (e.taskId && taskIds.indexOf(e.taskId) >= 0)).slice().sort(sortByAtDesc).slice(0, 12);
+
+      // acceptance manual: order comes from the requirement, steps come from each task
+      const accOrderRank = new Map(asArray(req.acceptanceOrder).map((id, i) => [id, i]));
+      const guideTasks = reqTasks.slice().sort((a, b) => {
+        const ia = allTasks.indexOf(a);
+        const ib = allTasks.indexOf(b);
+        const ra = accOrderRank.has(a.id) ? accOrderRank.get(a.id) : Number.MAX_SAFE_INTEGER;
+        const rb = accOrderRank.has(b.id) ? accOrderRank.get(b.id) : Number.MAX_SAFE_INTEGER;
+        return ra - rb || ia - ib;
+      });
+      const accTotal = guideTasks.reduce((n, t) => n + acceptanceStepsOf(t).length, 0);
+      const accDone = guideTasks.reduce((n, t) => n + acceptanceStepsOf(t).filter((s) => s.done).length, 0);
+      const selectedAccTask = guideTasks.find((t) => t.id === accTaskId) || guideTasks[0] || null;
+      const selectedAccSteps = selectedAccTask ? acceptanceStepsOf(selectedAccTask) : [];
+      const selectedAccDone = selectedAccSteps.filter((s) => s.done).length;
+      const selectedAccStatus = selectedAccTask ? (TASK_STATUS[selectedAccTask.status] || TASK_STATUS.unclaimed) : TASK_STATUS.unclaimed;
+      const guideDirty = guideDraft.trim() !== String(req.acceptanceGuide || '').trim();
+      const saveGuide = async () => {
+        if (busy || !guideDirty) return;
+        await act('requirement.update', { id: req.id, acceptance_guide: guideDraft.trim() }, '验收说明已保存');
+      };
+      const moveAccTask = async (taskId, delta) => {
+        if (busy || archived) return;
+        const ids = guideTasks.map((t) => t.id);
+        const index = ids.indexOf(taskId);
+        const target = index + delta;
+        if (index < 0 || target < 0 || target >= ids.length) return;
+        const next = ids.slice();
+        next[index] = ids[target];
+        next[target] = ids[index];
+        await act('requirement.update', { id: req.id, acceptance_order: next }, delta < 0 ? '验收顺序已上移' : '验收顺序已下移');
+      };
 
       // banner
       let banner = null;
@@ -3469,6 +3803,115 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const acceptanceManual = h('div', { className: 'wh-acc-manual' },
+        h('div', { className: 'wh-manual-head' },
+          h('div', {},
+            h('h3', {}, '验收手册'),
+            h('p', {}, '需求级说明与顺序由需求维护；每个任务的验收步骤与勾选保存在对应任务上。'),
+          ),
+          guideTasks.length > 0 ? h('div', { className: 'wh-manual-progress' },
+            h('div', { className: 'nums' }, h('b', {}, accDone + ' / ' + accTotal), ' 步已确认'),
+            h('div', { className: 'wh-acc-bar', 'aria-hidden': 'true' }, h('i', { style: { width: accTotal ? Math.round((accDone / accTotal) * 100) + '%' : '0%' } })),
+          ) : null,
+        ),
+        guideTasks.length === 0
+          ? h('div', { className: 'wh-manual-empty' }, '该需求下还没有任务。创建或关联任务后，每个任务的验收步骤会汇总到这里。')
+          : h('div', { className: 'wh-manual-layout' },
+              h('div', { className: 'wh-manual-left' },
+                h('div', { className: 'wh-manual-card' },
+                  h('div', { className: 'wh-manual-guide-head' }, h('span', {}, '整体验收顺序与说明'), h('span', { className: 'wh-manual-gtag' }, '需求数据')),
+                  h('textarea', {
+                    className: 'wh-manual-guide-input', rows: 4, value: guideDraft, disabled: archived || busy,
+                    placeholder: '例如：按 T-01 → T-02 顺序验收；演示数据验证后取消……', 'aria-label': '需求级验收说明',
+                    onChange: (e) => setGuideDraft(e.target.value),
+                  }),
+                  h('div', { className: 'wh-manual-guide-foot' },
+                    h('span', { className: 'wh-muted' }, archived ? '需求已归档，只读。' : (guideDirty ? '有未保存的修改' : '可直接编辑；内容随需求保存。')),
+                    archived ? null : h('button', { type: 'button', className: 'wh-btn xs', disabled: busy || !guideDirty, onClick: saveGuide }, '保存说明'),
+                  ),
+                ),
+                h('div', { className: 'wh-manual-card' },
+                  h('div', { className: 'wh-manual-order-head' }, '验收顺序', h('span', {}, guideTasks.length + ' 个任务')),
+                  guideTasks.map((t, i) => {
+                    const steps = acceptanceStepsOf(t);
+                    const stepDone = steps.filter((s) => s.done).length;
+                    const ts = TASK_STATUS[t.status] || TASK_STATUS.unclaimed;
+                    const selected = !!selectedAccTask && selectedAccTask.id === t.id;
+                    return h('div', {
+                      key: t.id,
+                      className: 'wh-manual-order-item' + (selected ? ' on' : ''),
+                      role: 'button', tabIndex: 0, 'aria-pressed': selected,
+                      'aria-label': '查看 ' + t.id + ' ' + t.title + ' 的验收步骤',
+                      onClick: () => setAccTaskId(t.id),
+                      onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setAccTaskId(t.id); } },
+                    },
+                      h('span', { className: 'wh-manual-order-no' }, String(i + 1)),
+                      h('div', { className: 'wh-manual-order-main' },
+                        h('span', { className: 'wh-manual-order-title' }, t.id + ' ' + t.title),
+                        h('div', { className: 'wh-manual-order-meta' },
+                          h('span', { className: 'wh-status ' + (TONE_CLASS[ts.tone] || 'is-muted') }, ts.label),
+                          h('span', { className: 'wh-chip' }, steps.length + ' 步'),
+                          h('span', { className: 'wh-manual-order-progress' + (steps.length > 0 && stepDone === steps.length ? ' ok' : '') }, stepDone + '/' + steps.length + ' 已确认'),
+                        ),
+                      ),
+                      archived ? null : h('div', { className: 'wh-manual-order-moves' },
+                        h('button', {
+                          type: 'button', className: 'wh-acc-move', title: '上移', 'aria-label': '上移 ' + t.id,
+                          disabled: busy || i === 0,
+                          onClick: (e) => { e.stopPropagation(); moveAccTask(t.id, -1); },
+                          onKeyDown: (e) => e.stopPropagation(),
+                        }, '↑'),
+                        h('button', {
+                          type: 'button', className: 'wh-acc-move', title: '下移', 'aria-label': '下移 ' + t.id,
+                          disabled: busy || i === guideTasks.length - 1,
+                          onClick: (e) => { e.stopPropagation(); moveAccTask(t.id, 1); },
+                          onKeyDown: (e) => e.stopPropagation(),
+                        }, '↓'),
+                      ),
+                    );
+                  }),
+                ),
+              ),
+              h('div', { className: 'wh-manual-right' },
+                h('div', { className: 'wh-manual-card' },
+                  h('div', { className: 'wh-manual-detail-head' },
+                    h('div', {},
+                      h('h4', { className: 'wh-manual-detail-title' },
+                        h('span', { className: 'wh-mono' }, selectedAccTask.id), selectedAccTask.title,
+                      ),
+                      h('div', { className: 'wh-manual-detail-chips' },
+                        h('span', { className: 'wh-status ' + (TONE_CLASS[selectedAccStatus.tone] || 'is-muted') }, selectedAccStatus.label),
+                        h(TypeTag, { type: selectedAccTask.type }),
+                        h('span', { className: 'wh-chip' }, selectedAccSteps.length + ' 个验收步骤'),
+                      ),
+                    ),
+                    h('div', { className: 'wh-manual-progress' },
+                      h('div', { className: 'nums' }, h('b', {}, selectedAccDone + ' / ' + selectedAccSteps.length), ' 已确认'),
+                      h('div', { className: 'wh-acc-bar', 'aria-hidden': 'true' }, h('i', { style: { width: selectedAccSteps.length ? Math.round((selectedAccDone / selectedAccSteps.length) * 100) + '%' : '0%' } })),
+                    ),
+                  ),
+                  h('div', { className: 'wh-manual-detail-hint' }, h('span', { 'aria-hidden': 'true' }, '⌑'), h('span', {}, '以下为该任务的验收步骤（只读总览）；勾选与验收请在所属任务中完成。')),
+                  selectedAccSteps.length
+                    ? selectedAccSteps.map((s, i) => h('div', { key: s.id, className: 'wh-acc-step readonly' + (s.done ? ' done' : '') },
+                        h('span', { className: 'wh-acc-check readonly' + (s.done ? ' on' : ''), 'aria-hidden': 'true' }, s.done ? '✓' : ''),
+                        h('span', { className: 'wh-acc-no' }, String(i + 1).padStart(2, '0')),
+                        h('div', { className: 'wh-acc-main' },
+                          h('div', { className: 'wh-acc-action' }, s.action),
+                          h('div', { className: 'wh-acc-expect' }, h('span', { className: 'wh-acc-expect-tag' }, '应看到'), h('span', {}, s.expect)),
+                          s.note ? h('div', { className: 'wh-acc-step-note' }, s.note) : null,
+                        ),
+                      ))
+                    : h('div', { className: 'wh-acc-empty' }, '该任务尚未填写验收步骤；可在提交前由执行者补充，或退回后在任务详情中填写。'),
+                  selectedAccTask.acceptanceNote ? h('div', { className: 'wh-manual-detail-note' }, h('b', {}, '注意：'), selectedAccTask.acceptanceNote) : null,
+                  h('div', { className: 'wh-manual-detail-foot' },
+                    h('span', { className: 'wh-muted' }, '步骤保存在 ' + selectedAccTask.id + '；修改验收步骤需在任务详情中退回或在提交前编辑。'),
+                    h('button', { type: 'button', className: 'wh-btn sm primary', onClick: () => openTask(selectedAccTask.id) }, '打开任务验收 →'),
+                  ),
+                ),
+              ),
+            ),
+      );
+
       return h(React.Fragment, null,
         h('div', { className: 'wh-detail' },
           h('div', { className: 'wh-detail-head' },
@@ -3505,7 +3948,11 @@ window.__ModuleLoader__.load({
               : (req.sourceLabel || h('span', { className: 'wh-muted' }, '—'))),
             metaCell('最近更新', h('span', { title: fullTimeAttr(req.updatedAt) }, fmtDateTime(req.updatedAt) + (req.createdAt ? '（创建于 ' + fmtDateTime(req.createdAt) + '）' : ''))),
           ),
-          h('div', { className: 'wh-detail-cols' },
+          h('div', { className: 'wh-req-subtabs', role: 'tablist', 'aria-label': '需求视图' },
+            h('button', { type: 'button', role: 'tab', 'aria-selected': subView === 'overview', className: 'wh-req-subtab' + (subView === 'overview' ? ' on' : ''), onClick: () => setSubView('overview') }, '概览'),
+            h('button', { type: 'button', role: 'tab', 'aria-selected': subView === 'acceptance', className: 'wh-req-subtab' + (subView === 'acceptance' ? ' on' : ''), onClick: () => setSubView('acceptance') }, '验收'),
+          ),
+          h('div', { className: 'wh-detail-cols', style: subView === 'overview' ? undefined : { display: 'none' } },
             h('div', { className: 'wh-detail-main' },
               h('section', { className: 'wh-sec' },
                 h('h3', { className: 'wh-sec-title' }, '目标 / 背景'),
@@ -3589,6 +4036,7 @@ window.__ModuleLoader__.load({
               ),
             ),
           ),
+          subView === 'acceptance' ? acceptanceManual : null,
           h('div', { className: 'wh-detail-foot' },
             h('div', { className: 'wh-foot-hint' }, hint),
             h('div', { className: 'wh-foot-actions' }, actions),
@@ -6224,6 +6672,8 @@ window.__ModuleLoader__.load({
         const exStatus = exSid ? sessionStatusOf(sessions, agentStatus, exSid) : null;
         const isAttached = !!t.attachedToTaskId;
         const execChipTone = isAttached ? 'amber' : (ex && ex.kind === 'subagent' ? 'purple' : 'accent');
+        const accSteps = acceptanceStepsOf(t);
+        const accDone = accSteps.filter((s) => s.done).length;
         return h('div', { key: t.id, className: 'wh-tcard' + (t.status === 'review' ? ' pending' : '') },
           h('div', { className: 'wh-tcard-top' },
             h(Dot, { tone: ts.dot }),
@@ -6239,6 +6689,7 @@ window.__ModuleLoader__.load({
             exStatus ? h(SessionState, { status: exStatus, compact: true }) : null,
             branch ? h('span', { className: 'wh-chip mono', title: '分支 ' + branch }, branch) : (nodes.length ? h('span', { className: 'wh-chip' }, '共享 checkout') : null),
             nodes.length ? h('span', { className: 'wh-chip' }, '节点 ' + doneNodes + '/' + nodes.length) : null,
+            accSteps.length ? h('span', { className: 'wh-acc-mini' + (accDone === accSteps.length ? ' ok' : ''), title: '验收步骤 ' + accDone + ' / ' + accSteps.length + ' 已确认' }, h('span', {}, '验收 '), h('b', {}, accDone + '/' + accSteps.length)) : null,
             h('span', { style: { marginLeft: 'auto' } }, fmtDateTime(t.updatedAt)),
           ),
           result && result.summary ? h('p', { className: 'wh-tcard-body' }, result.summary) : null,

@@ -2,9 +2,10 @@
 
 按工作区管理 **需求 / 任务 / 模块 / 记忆 / 事件时间线**，并把任务派发给独立会话、子代理或并入已有任务会话的本地 DSH 插件。
 
-> GitHub：<https://github.com/leizhiyou/dsh-workspace-hub> · License：MIT · 当前版本：v0.2.0
+> GitHub：<https://github.com/leizhiyou/dsh-workspace-hub> · License：MIT · 当前版本：v0.3.0
 
-v0.2 在 v1 基础上完成第二版方案：SQLite 分层持久化、缺陷回归联动、Host 路由建议与 `hub_route` 工具、worktree 真实复用、历史定位消息、需求收口总结模板、自定义时间范围与深色/无障碍打磨。
+- **v0.3**：新增**验收指引**——任务级验收步骤、注意事项与验收勾选；需求级整体验收说明、顺序与「验收」聚合页；全部作为任务中心业务数据保存在 `hub.sqlite`。插件仓库只保留通用功能说明，不保存某个项目的验收手册。
+- **v0.2**：SQLite 分层持久化、缺陷回归联动、Host 路由建议与 `hub_route` 工具、worktree 真实复用、历史定位消息、需求收口总结模板、自定义时间范围与深色/无障碍打磨。
 
 ## 入口
 
@@ -12,14 +13,22 @@ v0.2 在 v1 基础上完成第二版方案：SQLite 分层持久化、缺陷回�
 - **会话右侧栏「任务」页签**：本会话发起的 / 负责的任务、可认领池、需求上下文、并入任务，待验收卡片可直接验收或退回。
 - **对话内「任务结果」卡片**：当任务由某个会话发起并提交结果时，该会话的对话里会出现结果摘要和「查看结果 / 验收并归集 / 在任务中心查看」。
 - **输入框上方「需求上下文」条**：当前会话关联需求时，显示需求标题与任务进度，点击打开右侧任务面板。
-- **Agent 工具**：`hub_board`、`hub_requirement`、`hub_task`、`hub_memory`、`hub_module`、`hub_timeline`、`hub_history`、`hub_route`。
+- **任务详情「验收步骤」**：每步包含「操作」「应看到（预期结果）」「注意（可选）」；验收人逐项勾选，任务头部/侧栏/列表显示进度。提交后锁定，退回或重开清空已确认勾选。
+- **需求详情「验收」页签**：需求级验收说明可直接编辑保存；任务按验收顺序排列，可上移/下移；选择任务查看只读步骤总览，点击「打开任务验收 →」跳到任务中勾选与验收。
+- **Agent 工具**：`hub_board`、`hub_requirement`、`hub_task`、`hub_memory`、`hub_module`、`hub_timeline`、`hub_history`、`hub_route`。`hub_task` 新增 `set_acceptance` / `toggle_acceptance_step` 动作与 `acceptance_steps` / `acceptance_note` 字段；`hub_requirement` 新增 `acceptance_guide` / `acceptance_order` 字段。
 - **设置弹窗**：显示当前 SQLite 文件位置与 schema 版本，提供「备份数据库」「导出当前工作区 JSON」。
 
 ## 功能概览
 
+- **验收指引（v0.3）**：验收内容归属于任务中心数据，而不是插件仓库。
+  - 任务数据：`acceptanceSteps[]`（`action` 操作、`expect` 预期结果、`note` 注意事项、`done` 是否已确认、`doneAt`、`doneBy`）与 `acceptanceNote`；创建/编辑任务或执行中可编辑（`task.set_acceptance`），提交待验收后锁定；验收人在 `review` 状态用 `task.toggle_acceptance_step` 逐项勾选；退回修改或重开任务时清空勾选。
+  - 需求数据：`acceptanceGuide`（整体验收顺序与说明）与 `acceptanceOrder`（任务验收顺序，可调整，缺失任务自动追加）；需求详情的「验收」页签将两者与各任务的验收步骤聚合为验收手册，步骤为只读总览，勾选与验收仍在所属任务完成。
+  - 验收弹窗显示步骤进度：已全部确认时绿色提示；仍有未确认项时黄色列出未确认步骤并提示“仍可验收，但请确认这些步骤已无必要”（当前不硬性阻止验收）。
+  - 验收步骤与勾选状态在验收完成后保留为记录；验收步骤、说明、顺序、勾选都随任务/需求备份、导出与恢复。
+  - 任务中心仍没有独立用户/角色权限模型；这里的“锁定”按任务状态实现（`review` / `done` 只读，退回或重开后清空），不是按具体人拦截。
 - **SQLite 分层持久化**：Hub 的业务对象（模块、需求、任务、记忆、任务记忆、事件、工作区版本与计数）写入 `hub.sqlite`；DSH 的会话/工作区/worktree 实物/文件仍由 DSH 管理，`settings.json` 保留为配置文件。带 WAL、`synchronous=FULL`、单事务增量写入、3000 条事件上限；`node:sqlite` 备份与按工作区 JSON 导出。首次启动自动备份并迁移 v1 JSON 数据，校验失败会回滚并保留原文件。
 - **需求**：草案 → 已确认 → 进行中 → 已完成；支持搁置/恢复、取消/重开、归档/恢复、关联/移出任务、完成前收口检查；取消产生的候选记忆标「待复核」。收口总结模板分「目标达成情况 / 关键决策 / 遗留项」三部分，汇总已完成任务摘要、已取消任务、验收标准、决策型项目记忆、风险/后续项、未清理 worktree 与待复核候选记忆。
-- **任务**：6 种类型（功能/缺陷/调研/重构/文档/杂务），P0–P3、S/M/L、标签、检查项；状态机覆盖待认领、已分派·待接取、进行中、阻塞、待验收、已完成、失败、已取消；归档是独立标记。
+- **任务**：6 种类型（功能/缺陷/调研/重构/文档/杂务），P0–P3、S/M/L、标签、检查项；状态机覆盖待认领、已分派·待接取、进行中、阻塞、待验收、已完成、失败、已取消；归档是独立标记。`checklist` 仍是执行期子任务勾选，与验收步骤分离。
 - **缺陷回归联动**：已完成的任务可「报告回归…」，生成一个固定为「缺陷」、带 `regression` 标签的独立任务，通过 `relatedTo` 指向原任务；新任务默认继承原任务的需求、模块与优先级，描述带回归模板，原任务历史完整保留。原任务会显示「关联的回归缺陷」并提供跳转；需求若已收口会自动重新激活。同一原任务可关联多个回归缺陷。
 - **路由建议**：Host 为未派发任务计算路由建议（独立会话 + worktree / 子代理 / 并入已有活跃任务 / 待认领池），返回推荐项、理由与候选宿主；任务详情、看板与 `hub_route`（只读工具）共用同一套结果。`hub_route` 可评估已有任务，也可评估尚未创建的草稿。只给建议，不自动派发。
 - **派发与认领**：新建独立会话（可勾选创建 worktree/分支）、派给子代理、指派给已有会话、并入活跃任务（宿主可处于已分派/进行中/阻塞/待验收）；待认领池可由当前会话在右侧面板一键认领。任务已有保留中的 worktree 时，派发会进入并复用该 worktree，而不是另建分支；认领/指派也会让目标会话进入既有 worktree；复用失败会明确报错（`task/worktree-reuse-failed`），派发失败会清理刚创建的空白会话。新建 worktree 的分支名与目录名冲突时会自动追加序号。
@@ -48,39 +57,46 @@ git clone https://github.com/leizhiyou/dsh-workspace-hub.git
 
 - **业务数据库**：`%DSH_HOME%\workspace-hub\hub.sqlite`（运行时有 `-wal` / `-shm`）；未设置 `DSH_HOME` 时为 `~/.dsh/workspace-hub/...`。
   - 表：`hub_meta`、`workspaces`、`modules`、`requirements`、`tasks`、`memories`、`task_memories`、`events`。
-  - 每行业务数据以 `data_json` 保存完整实体，并冗余 `status / type / module_id / requirement_id / related_to / executor_session_id / updated_at / archived_at` 等查询列与索引；`hub_meta` 记录 `schema_version` 与旧数据迁移时间。
-  - 状态载荷版本（`state.version`）仍为 1；SQLite schema 版本为 2。
+  - 每行业务数据以 `data_json` 保存完整实体（v0.3 的 `acceptanceSteps` / `acceptanceNote` / `acceptanceGuide` / `acceptanceOrder` 即保存在对应实体的 `data_json` 中），并冗余 `status / type / module_id / requirement_id / related_to / executor_session_id / updated_at / archived_at` 等查询列与索引；`hub_meta` 记录 `schema_version` 与旧数据迁移时间。
+  - 状态载荷版本（`state.version`）仍为 1；SQLite schema 版本为 2（v0.3 未改表结构，无需数据库迁移）。
 - **设置**：`%DSH_HOME%\workspace-hub\settings.json`（自动清理开关），不进数据库。
 - **备份与导出**：
   - UI 或 `POST /backup`：`%DSH_HOME%\workspace-hub\backups\hub-<时间戳>-<随机>.sqlite`（`node:sqlite` 在线备份 API，可在 WAL 运行中安全备份）。
-  - UI 或 `POST /export`：`%DSH_HOME%\workspace-hub\exports\workspace-<工作区哈希>-<时间戳>-<随机>.json`（当前工作区完整状态）。
+  - UI 或 `POST /export`：`%DSH_HOME%\workspace-hub\exports\workspace-<工作区哈希>-<时间戳>-<随机>.json`（当前工作区完整状态，包含验收指引与勾选状态）。
   - v1 旧 JSON 首次迁移前会自动复制到 `backups\legacy-json-<时间戳>/`（含 `workspaces/*.json` 与当时的 `settings.json`）。
 - **不在数据库里的内容**：DSH 会话与消息、工作区注册表、worktree 实体与 Git 仓库、附件/文件、模型配置，以及 Hub 自己的备份与导出文件。插件不会把业务数据写进被管理的代码仓库，卸载时也不会自动删除这些数据文件。
 - **写入与并发**：每个工作区一个串行写锁；SQLite `WAL` + `synchronous=FULL` + `busy_timeout=5000`；保存时按快照做增量 UPSERT/删除并追加事件，单事务提交。旧 JSON 迁移先写临时备份，事务导入后逐实体与计数器/修订校验，全部一致才提交并移走旧 JSON。
+- **归属边界**：具体项目/需求的验收步骤、注意事项、验收顺序与勾选只属于对应需求/任务记录（`hub.sqlite`）；插件仓库只放代码、通用文档和可复跑的测试。不要把某个项目的验收手册写入插件仓库。
 
 ## 项目结构
 
 - `host/`：Host 服务、动作、HTTP 路由、Agent 工具、SQLite 存储。
-- `client.js`：纯 `React.createElement` 的全局页 / 右侧任务页签 / 对话结果卡片 / 输入框需求条 / 各类弹窗。
+- `client.js`：纯 `React.createElement` 的全局页 / 右侧任务页签 / 对话结果卡片 / 输入框需求条 / 各类弹窗与验收指南界面。
+- `tests/acceptance.test.mjs`：验收指引 Host 回归测试（临时隔离 `DSH_HOME`，不读写真实数据）。
 - `cordis.patch.yml`：bundle 产出的插件行与 worktree 依赖行。
 - `locale/`、`icon.svg`：插件页元数据。
-- `docs/DETAIL.md`：数据模型、状态机、HTTP 接口、工具与扩展点说明。
-- `docs/ACCEPTANCE.md`：v0.2 人工验收手册，逐项给出核查步骤、预期结果、清理方式与已知限制。
+- `docs/DETAIL.md`：数据模型、状态机、HTTP 接口、工具、验收指引与扩展点说明。
 
 ## 验证说明
 
-人工验收请按 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) 操作；T-01 ~ T-06 的任务详情里也附有可勾选的验收清单（检查项）。
+- **验收指引 Host 回归（可复跑）**
 
-- **Host 自动化（临时隔离 `DSH_HOME`）**
-  - SQLite 存储：31/31 通过。覆盖真实 v1 JSON fixture 迁移、备份与校验、文件移走、计数/修订/事件顺序、增量保存与删除、新工作区、JSON 导出、在线备份 `integrity_check`、3000 事件裁剪、坏 JSON 迁移失败保留原文件且不写入半截数据。
-  - v2 功能：36/36 通过。覆盖需求收口三栏模板（含风险/下一步与决策记忆）、缺陷回归（继承、标签、需求自动激活、持久化、事件、非 done/归档源拒绝、多次回归）、路由建议与单推荐、`hub_route`、`hub_task report_regression`、worktree 复用（进入既有、不新建、缺失报错并回滚会话）、分支名冲突避让、搜索 `from/to`。
-- **真实 DSH worktree 服务**：在临时 Git 仓库中用真实 `sessionController.create({cwd})` 创建两个会话，实际调用 `worktrees.create → enter → exit`：分支基于基线提交、目录文件可见、第二个会话成功进入同一 worktree 目录并共享写入，之后退出且临时目录/会话清理。Hub 派发路径与 worktree 服务的接线由 Host 测试用 mock 覆盖；认领/指派复用同一个 `enterTaskWorktree`，但没有单独的 mock 用例。当前开发工作区不是 Git 仓库，因此没有在 UI 中完整点击一次 `dispatch_session(worktree=true)` 的成功路径。
-- **实机界面**：浅色主题完成 v1 全流程（建任务、派发独立会话、自动接取/提交/验收/归档、路由建议、右侧任务页签）。v2 在深色主题下逐页检查任务列表与详情、需求详情、记忆空态、历史时间线、历史搜索与自定义时间控件、设置/备份/导出弹窗、新建任务弹窗，并恢复为「跟随系统」。设置里的「备份数据库」「导出当前工作区 JSON」实际点击成功，文件与内容已核验；把该 UI 备份文件复制到隔离的 `DSH_HOME` 后成功加载（1 个需求、6 个任务、9 条事件），验证了备份可用于恢复。
-- **未做的实机点击**：缺陷回归弹窗未用真实已完成任务在 UI 上完整点一遍（后端与工具测试覆盖）；「定位消息」的滚动/高亮未用真实命中条目验证（选择器与降级路径已静态检查）；自定义日期选择器只确认控件与响应式展示，未在 UI 中键入日期跑完整查询（后端 `from/to` 已有测试）。
+```powershell
+# 需要 Node 24+（DSH 自带运行时同样可用）
+node tests/acceptance.test.mjs
+```
+
+  56/56 通过。覆盖：需求/任务创建时验收字段与默认值；未提交时编辑验收步骤与注意事项（`task.update`、`task.set_acceptance`）；格式、条数与空字段校验；提交后锁定（`task/acceptance-locked`）；待验收时勾选/取消验收步骤及 `doneAt` / `doneBy`；退回修改清空勾选；验收保留勾选、未勾选步骤保持未确认；重开（done→in_progress、failed→unclaimed）清空勾选；需求验收说明与顺序保存/调整/缺失任务补全/非法顺序拒绝；SQLite 持久化、事件记录、JSON 导出包含验收字段；`hub_task` / `hub_requirement` 新工具字段与动作说明。
+
+- **历史验证（v0.2 发布时执行）**：SQLite 存储 31/31、v2 功能 36/36 在隔离 `DSH_HOME` 的临时脚本中通过（SQLite 迁移/备份/恢复、收口三栏模板、缺陷回归、路由与 `hub_route`、worktree 复用、搜索 `from/to` 等）；这些 v0.2 专项脚本未入库。真实 DSH worktree 服务用 `sessionController.create({cwd})` + `worktrees.create → enter → exit` 在临时 Git 仓库验证成功（详情见 `docs/DETAIL.md` 与提交历史）。
+- **实机界面（v0.3）**：已在运行中的 DSH Desktop 实际检查任务详情的验收步骤渲染、勾选/取消、侧栏与任务列表的进度同步，以及需求详情的「验收」页签、整体说明与顺序展示、只读步骤总览和入口按钮；实机勾选后的确认状态正常持久化。未执行验收或退回，真实任务仍为待验收。
+- **未做的实机点击（v0.3）**：验收步骤编辑弹窗、验收说明保存、验收顺序调整、退回清空勾选、已完成任务记录展示未做 UI 实测，由 Host 测试和代码检查覆盖。v0.2 未补齐的实机项（缺陷回归弹窗、定位消息、深色下会话内卡片/需求条等）仍见上节与任务结果。
 - 深色/浅色切换由 DSH 外观设置控制；插件样式基于 token 与 `color-mix`，日期输入等原生控件使用宿主主题。
 
 ## 已知限制
 
+- **验收指引**：验收步骤需由人在任务详情或工具中填写，插件不会自动生成；已有任务未填写时只显示验收标准。验收时未确认的步骤只做黄色强提示，不阻止验收（如需“必须全部勾选/不适用才能验收”需另改规则）。验收步骤在提交后按任务状态锁定，退回/重开清空勾选；不存在按用户身份的权限控制。
+- 需求「验收」页的步骤为只读总览，勾选在所属任务中完成；验收说明与顺序保存后立即生效。归档任务不进入验收顺序/手册。
 - 仍为手动认领/指派/派发，不含自动接取、负载均衡或「邀请空闲会话接取」。
 - 需求/任务删除未提供（与设计一致）：使用取消/归档/替代并保留历史。
 - 由 Hub 页面新建的任务如果没有从会话右侧面板进入（没有会话来源），不会出现在某个会话的「本会话发起」分组，也不会触发结果通知卡片；从右侧任务页签点击「＋ 新建任务」进入时会以该会话为来源。

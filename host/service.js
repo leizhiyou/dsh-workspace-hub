@@ -444,6 +444,8 @@ export class HubService {
       case 'task.checklist_add': return this.addChecklist(c);
       case 'task.checklist_toggle': return this.toggleChecklist(c);
       case 'task.checklist_remove': return this.removeChecklist(c);
+      case 'task.set_acceptance': return this.setAcceptance(c);
+      case 'task.toggle_acceptance_step': return this.toggleAcceptanceStep(c);
       // ---- memory ----
       case 'memory.remember': return this.rememberMemory(c);
       case 'memory.propose': return this.proposeMemory(c);
@@ -559,7 +561,15 @@ export class HubService {
       workspaces: this.listWorkspaces(),
       workspaceId: ws.id,
       workspace: this.workspaceInfo(ws),
-      state: { ...state, routing, events: state.events.slice(-800) },
+      state: {
+        ...state,
+        routing,
+        requirements: state.requirements.map((r) => ({
+          ...r,
+          acceptanceOrder: this.requirementTaskOrder(state, r).map((t) => t.id),
+        })),
+        events: state.events.slice(-800),
+      },
       sessions,
       agentStatus,
       settings,
@@ -683,6 +693,8 @@ export class HubService {
       result: task.result ? { ...task.result } : null,
       memoryRefs: { cited: [...(task.memoryRefs?.cited || [])], produced: [...(task.memoryRefs?.produced || [])] },
       checklist: Array.isArray(task.checklist) ? task.checklist.map((i) => ({ ...i })) : [],
+      acceptanceSteps: Array.isArray(task.acceptanceSteps) ? task.acceptanceSteps.map((s) => ({ ...s })) : [],
+      acceptanceNote: task.acceptanceNote || '',
       sourceSessionId: task.sourceSessionId || null,
       sourceLabel: task.sourceLabel || null,
       createdAt: task.createdAt,
@@ -694,6 +706,20 @@ export class HubService {
     };
   }
 
+  requirementTaskOrder(state, req) {
+    const tasks = state.tasks
+      .map((task, index) => ({ task, index }))
+      .filter(({ task }) => task.requirementId === req.id && !task.archivedAt);
+    const rank = new Map((Array.isArray(req.acceptanceOrder) ? req.acceptanceOrder : []).map((id, i) => [String(id), i]));
+    return tasks
+      .sort((a, b) => {
+        const ra = rank.has(a.task.id) ? rank.get(a.task.id) : Number.MAX_SAFE_INTEGER;
+        const rb = rank.has(b.task.id) ? rank.get(b.task.id) : Number.MAX_SAFE_INTEGER;
+        return ra - rb || a.index - b.index;
+      })
+      .map(({ task }) => task);
+  }
+
   compactRequirement(state, req) {
     const tasks = state.tasks.filter((t) => t.requirementId === req.id);
     return {
@@ -701,6 +727,8 @@ export class HubService {
       title: req.title,
       description: req.description,
       acceptance: req.acceptance,
+      acceptanceGuide: req.acceptanceGuide || '',
+      acceptanceOrder: this.requirementTaskOrder(state, req).map((t) => t.id),
       status: req.status,
       statusName: REQUIREMENT_STATUS_LABELS[req.status] || req.status,
       priority: req.priority,

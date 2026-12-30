@@ -51,7 +51,7 @@ export function installHttpRoute(ctx, service) {
         if (req.method === 'GET' && sub === '/state') {
           const workspaceId = url.searchParams.get('workspaceId');
           if (!workspaceId) {
-            return sendJson(res, 200, { ok: true, version: '0.2.0', workspaces: service.listWorkspaces() });
+      return sendJson(res, 200, { ok: true, version: '0.3.0', workspaces: service.listWorkspaces() });
           }
           const full = await service.getFullState(workspaceId);
           return sendJson(res, 200, full);

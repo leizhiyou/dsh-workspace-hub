@@ -77,13 +77,15 @@ export function registerTools(ctx, service) {
     makeTool({
       name: 'hub_requirement',
       description:
-        'Create or change a requirement. Actions: create (title required; optional description, acceptance, priority P0-P3, module_id, target_date), update (id + fields), confirm (draft -> confirmed), start (confirmed -> active), complete (manual close; all tasks must be done/cancelled), hold, resume, cancel (id; confirm required for UI, agents only when user explicitly asks), reopen (id, reason), archive, restore. Requirements can exist before tasks; draft requirements cannot take tasks.',
+        'Create or change a requirement. Actions: create (title required; optional description, acceptance, acceptance_guide, priority P0-P3, module_id, target_date), update (id + fields, including acceptance_order), confirm (draft -> confirmed), start (confirmed -> active), complete (manual close; all tasks must be done/cancelled), hold, resume, cancel (id; confirm required for UI, agents only when user explicitly asks), reopen (id, reason), archive, restore. Requirements can exist before tasks; draft requirements cannot take tasks. acceptance_guide is the requirement-level acceptance manual (overall order, prerequisites, cleanup); acceptance_order lists task ids in review order (all ids must belong to this requirement; missing tasks are appended).',
       properties: {
         action: prop('string', 'create | update | confirm | start | complete | hold | resume | cancel | reopen | archive | restore'),
         id: prop('string', 'Requirement id (R-01 …).'),
         title: prop('string', 'Requirement title.'),
         description: prop('string', 'Goal / background.'),
         acceptance: prop('string', 'Acceptance criteria.'),
+        acceptance_guide: prop('string', 'Requirement-level acceptance guide: overall order, prerequisites and cross-task notes. Empty string clears it.'),
+        acceptance_order: { type: 'array', items: { type: 'string' }, description: 'Ordered task ids for the acceptance manual (for example ["T-01","T-02"]). All ids must belong to this requirement and be unarchived; missing tasks are appended.' },
         priority: prop('string', 'P0 | P1 | P2 | P3.'),
         module_id: prop('string', 'Default module id (M-01) or empty to clear.'),
         target_date: prop('string', 'Optional target date (YYYY-MM-DD or free text); empty to clear.'),
@@ -94,7 +96,7 @@ export function registerTools(ctx, service) {
       async execute(args, exec) {
         const agent = agentOf(exec);
         const action = clean(args.action);
-        const payload = compactPayload(args, ['id', 'title', 'description', 'acceptance', 'priority', 'module_id', 'target_date', 'reason']);
+        const payload = compactPayload(args, ['id', 'title', 'description', 'acceptance', 'acceptance_guide', 'acceptance_order', 'priority', 'module_id', 'target_date', 'reason']);
         if (action === 'cancel') payload.confirm = true;
         const result = await run(agent, `requirement.${action}`, payload);
         return result;
@@ -107,13 +109,16 @@ export function registerTools(ctx, service) {
     makeTool({
       name: 'hub_task',
       description:
-        'Create, dispatch and advance tasks in the workspace task center. Workflow: create task(s) (optionally under a confirmed requirement) -> assign to a session, dispatch_session (new independent session, optional worktree), dispatch_subagent (needs parent_session or current session as parent), attach to an active task, or leave in the claim pool -> executor claims (action=claim) -> update_node -> submit -> accept (user/main session) or return. Actions: create, update, claim, assign, dispatch_session, dispatch_subagent, attach, release, block, unblock, update_node, submit, accept, return, reopen, cancel, fail, retry, archive, restore, cleanup, checklist_add, checklist_toggle, checklist_remove, report_regression. report_regression is for a done task: use task_id of the original task and optional title, description, priority, size, tags, module_id to create a linked bug whose relatedTo points at the original task (the original task history is preserved). Cancel requires confirm=true. Agents should only accept, close, archive or report a regression when the user explicitly asks.',
+        'Create, dispatch and advance tasks in the workspace task center. Workflow: create task(s) (optionally under a confirmed requirement) -> assign to a session, dispatch_session (new independent session, optional worktree), dispatch_subagent (needs parent_session or current session as parent), attach to an active task, or leave in the claim pool -> executor claims (action=claim) -> update_node -> submit -> accept (user/main session) or return. Actions: create, update, claim, assign, dispatch_session, dispatch_subagent, attach, release, block, unblock, update_node, submit, accept, return, reopen, cancel, fail, retry, archive, restore, cleanup, checklist_add, checklist_toggle, checklist_remove, report_regression, set_acceptance, toggle_acceptance_step. Acceptance steps live on the task (acceptance_steps: [{action, expect, note?}] plus acceptance_note); they are editable before submission (not in review/done), locked after submit, and a reviewer ticks them during review with toggle_acceptance_step (step_id). report_regression is for a done task: use task_id of the original task and optional title, description, priority, size, tags, module_id to create a linked bug whose relatedTo points at the original task (the original task history is preserved). Cancel requires confirm=true. Agents should only accept, close, archive or report a regression when the user explicitly asks.',
       properties: {
         action: prop('string', 'One of the actions listed in the description.'),
         task_id: prop('string', 'Task id (T-01 …) for update/claim/assign/… operations.'),
         title: prop('string', 'Title (create/update).'),
         description: prop('string', 'Description / background.'),
         acceptance: prop('string', 'Acceptance criteria.'),
+        acceptance_steps: { type: 'array', items: { type: 'object', properties: { action: { type: 'string' }, expect: { type: 'string' }, note: { type: 'string' } }, required: ['action', 'expect'] }, description: 'For create/update/set_acceptance: ordered task acceptance steps. Each step needs action (what the reviewer does) and expect (what they should see); note is optional. Sending it replaces the full list. Locked in review/done.' },
+        acceptance_note: prop('string', 'For create/update/set_acceptance: optional task-level acceptance note (cleanup, known limits). Empty string clears it.'),
+        step_id: prop('string', 'For toggle_acceptance_step: acceptance step id (s1 …) to tick or untick during review.'),
         type: prop('string', 'feature | bug | research | refactor | docs | chore (create; changing type only while unclaimed).'),
         priority: prop('string', 'P0 | P1 | P2 | P3.'),
         size: prop('string', 'S | M | L (routing hint).'),
@@ -145,7 +150,7 @@ export function registerTools(ctx, service) {
         const agent = agentOf(exec);
         const action = clean(args.action);
         const payload = compactPayload(args, [
-          'task_id', 'title', 'description', 'acceptance', 'type', 'priority', 'size', 'tags', 'module_id',
+          'task_id', 'title', 'description', 'acceptance', 'acceptance_steps', 'acceptance_note', 'step_id', 'type', 'priority', 'size', 'tags', 'module_id',
           'requirement_id', 'session_id', 'session_label', 'worktree', 'parent_session', 'name', 'host_task_id',
           'reason', 'node', 'note', 'result_summary', 'result_changes', 'result_tests', 'result_risks',
           'result_next', 'memory_candidates', 'confirm', 'stop_session', 'text', 'item_id',

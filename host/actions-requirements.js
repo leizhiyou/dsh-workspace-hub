@@ -23,6 +23,29 @@ function splitPaths(value) {
   return [];
 }
 
+function parseAcceptanceOrderInput(value) {
+  let raw = value;
+  if (typeof raw === 'string') {
+    if (!raw.trim()) return [];
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      throw new HubError('验收顺序需要是任务编号数组（如 ["T-01","T-02"]）。', 'requirement/acceptance-order-invalid', 400);
+    }
+  }
+  if (!Array.isArray(raw)) {
+    throw new HubError('验收顺序需要是任务编号数组（如 ["T-01","T-02"]）。', 'requirement/acceptance-order-invalid', 400);
+  }
+  const out = [];
+  for (const entry of raw) {
+    const id = clean(typeof entry === 'string' ? entry : '').toUpperCase();
+    if (!id) throw new HubError('验收顺序中包含空白或无效的任务编号。', 'requirement/acceptance-order-invalid', 400);
+    if (out.includes(id)) throw new HubError(`验收顺序中任务 ${id} 重复。`, 'requirement/acceptance-order-invalid', 400);
+    out.push(id);
+  }
+  return out;
+}
+
 export function installRequirementActions(HubService) {
   Object.assign(HubService.prototype, {
     findModule(state, id) {
@@ -143,6 +166,8 @@ export function installRequirementActions(HubService) {
         title,
         description: clean(payload.description),
         acceptance: clean(payload.acceptance),
+        acceptanceGuide: clean(payload.acceptance_guide).slice(0, 20000),
+        acceptanceOrder: [],
         status: 'draft',
         priority,
         moduleId,
@@ -185,6 +210,18 @@ export function installRequirementActions(HubService) {
       }
       if (has(payload, 'description')) req.description = clean(payload.description);
       if (has(payload, 'acceptance')) req.acceptance = clean(payload.acceptance);
+      if (has(payload, 'acceptance_guide')) req.acceptanceGuide = clean(payload.acceptance_guide).slice(0, 20000);
+      if (has(payload, 'acceptance_order')) {
+        const order = parseAcceptanceOrderInput(payload.acceptance_order);
+        const reqTaskIds = new Set(state.tasks.filter((t) => t.requirementId === req.id && !t.archivedAt).map((t) => t.id));
+        for (const id of order) {
+          if (!reqTaskIds.has(id)) {
+            throw new HubError(`验收顺序中包含不属于需求 ${req.id} 的任务：${id}`, 'requirement/acceptance-order-invalid', 400);
+          }
+        }
+        const remaining = this.requirementTaskOrder(state, req).map((t) => t.id).filter((id) => !order.includes(id));
+        req.acceptanceOrder = [...order, ...remaining];
+      }
       if (has(payload, 'priority')) {
         const priority = clean(payload.priority).toUpperCase();
         if (!PRIORITIES.includes(priority)) throw new HubError(`优先级必须是 ${PRIORITIES.join(' / ')}`, 'requirement/invalid-priority', 400);

@@ -50,6 +50,62 @@ function descList(tasks) {
   return tasks.map((t) => `${t.id}（${TASK_STATUS_LABELS[t.status] || t.status}）`).join('、');
 }
 
+function cleanAcceptanceNote(value) {
+  return clean(value).slice(0, 4000);
+}
+
+function parseAcceptanceStepsInput(value) {
+  let raw = value;
+  if (raw === undefined || raw === null) return [];
+  if (typeof raw === 'string') {
+    if (!raw.trim()) return [];
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      throw new HubError('验收步骤需要是数组（每项包含 action、expect，可选 note）。', 'task/acceptance-invalid', 400);
+    }
+  }
+  if (!Array.isArray(raw)) {
+    throw new HubError('验收步骤需要是数组（每项包含 action、expect，可选 note）。', 'task/acceptance-invalid', 400);
+  }
+  if (raw.length > 50) throw new HubError('验收步骤不能超过 50 条', 'task/acceptance-invalid', 400);
+  const out = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new HubError(`第 ${i + 1} 个验收步骤格式不正确`, 'task/acceptance-invalid', 400);
+    }
+    const action = clean(item.action ?? item.text ?? '').slice(0, 4000);
+    const expect = clean(item.expect ?? item.expected ?? '').slice(0, 4000);
+    const note = clean(item.note ?? '').slice(0, 2000);
+    if (!action) throw new HubError(`第 ${i + 1} 个验收步骤缺少「操作」内容。`, 'task/acceptance-invalid', 400);
+    if (!expect) throw new HubError(`第 ${i + 1} 个验收步骤缺少「应看到」内容。`, 'task/acceptance-invalid', 400);
+    out.push({ action, expect, note });
+  }
+  return out;
+}
+
+function buildAcceptanceSteps(value) {
+  return parseAcceptanceStepsInput(value).map((step, index) => ({
+    id: `s${index + 1}`,
+    action: step.action,
+    expect: step.expect,
+    note: step.note,
+    done: false,
+    doneAt: null,
+    doneBy: null,
+  }));
+}
+
+function clearAcceptanceTicks(task) {
+  if (!Array.isArray(task.acceptanceSteps)) return;
+  for (const step of task.acceptanceSteps) {
+    step.done = false;
+    step.doneAt = null;
+    step.doneBy = null;
+  }
+}
+
 export function installTaskActions(HubService) {
   Object.assign(HubService.prototype, {
     // ---------------- create / update ----------------
@@ -86,6 +142,8 @@ export function installTaskActions(HubService) {
       const checklistLines = this.parseChecklist(p.checklist ?? []);
       const checklist = [];
       for (const line of checklistLines.slice(0, 100)) checklist.push({ id: `c${checklist.length + 1}`, text: line, done: false });
+      const acceptanceSteps = has(p, 'acceptance_steps') ? buildAcceptanceSteps(p.acceptance_steps) : [];
+      const acceptanceNote = has(p, 'acceptance_note') ? cleanAcceptanceNote(p.acceptance_note) : '';
       const now = nowIso();
       const fromAgent = Boolean(c.agent?.id || c.sessionId);
       const task = {
@@ -104,6 +162,8 @@ export function installTaskActions(HubService) {
         nodes: this.newNodes(type),
         checklist,
         checklistSeq: checklist.length,
+        acceptanceSteps,
+        acceptanceNote,
         executor: null,
         worktree: null,
         attachedToTaskId: null,
@@ -205,6 +265,8 @@ export function installTaskActions(HubService) {
         nodes: this.newNodes('bug'),
         checklist,
         checklistSeq: checklist.length,
+        acceptanceSteps: [],
+        acceptanceNote: '',
         executor: null,
         worktree: null,
         attachedToTaskId: null,
@@ -284,6 +346,13 @@ export function installTaskActions(HubService) {
         }
       }
       if (has(p, 'tags')) task.tags = splitTags(p.tags);
+      if (has(p, 'acceptance_steps') || has(p, 'acceptance_note')) {
+        if (['review', 'done'].includes(task.status)) {
+          throw new HubError('验收步骤在任务提交后已锁定；请先退回修改或重新打开任务后再编辑。', 'task/acceptance-locked', 400);
+        }
+        if (has(p, 'acceptance_steps')) task.acceptanceSteps = buildAcceptanceSteps(p.acceptance_steps);
+        if (has(p, 'acceptance_note')) task.acceptanceNote = cleanAcceptanceNote(p.acceptance_note);
+      }
       if (has(p, 'module_id') || has(p, 'module')) {
         task.moduleId = this.resolveModuleId(state, has(p, 'module_id') ? p.module_id : p.module);
       }
@@ -932,6 +1001,7 @@ export function installTaskActions(HubService) {
       }
       const reason = clean(p.reason) || '需要修改';
       const now = nowIso();
+      clearAcceptanceTicks(task);
       task.status = 'in_progress';
       task.completedAt = null;
       task.updatedAt = now;
@@ -964,6 +1034,7 @@ export function installTaskActions(HubService) {
       }
       const reason = clean(p.reason);
       const now = nowIso();
+      clearAcceptanceTicks(task);
       const linkedReq = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
       if (linkedReq) {
         if (linkedReq.archivedAt) {
@@ -1167,6 +1238,67 @@ export function installTaskActions(HubService) {
       const cleanup = await this.cleanupTask(c, task, 'manual');
       for (const warning of cleanup.warnings) c.warnings.push(warning);
       return { task: this.compactTask(c.state, task), cleanup };
+    },
+
+    // ---------------- acceptance steps ----------------
+
+    async setAcceptance(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复再编辑', 'task/archived', 400);
+      if (['review', 'done'].includes(task.status)) {
+        throw new HubError('验收步骤在任务提交后已锁定；请先退回修改或重新打开任务后再编辑。', 'task/acceptance-locked', 400);
+      }
+      if (!has(p, 'acceptance_steps') && !has(p, 'acceptance_note')) {
+        throw new HubError('缺少验收步骤或验收注意事项', 'task/acceptance-empty', 400);
+      }
+      if (has(p, 'acceptance_steps')) task.acceptanceSteps = buildAcceptanceSteps(p.acceptance_steps);
+      if (has(p, 'acceptance_note')) task.acceptanceNote = cleanAcceptanceNote(p.acceptance_note);
+      const now = nowIso();
+      task.updatedAt = now;
+      const steps = Array.isArray(task.acceptanceSteps) ? task.acceptanceSteps : [];
+      this.log(state, c, {
+        type: 'task',
+        action: 'acceptance_updated',
+        level: 'detail',
+        label: '任务 · 验收步骤',
+        title: `更新 ${task.id} 验收步骤：${steps.length} 步`,
+        description: steps.map((s) => `${s.action} → ${s.expect}`).join('；').slice(0, 800),
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task) };
+    },
+
+    async toggleAcceptanceStep(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复再操作', 'task/archived', 400);
+      if (task.status !== 'review') {
+        throw new HubError(`只有待验收的任务可以确认验收步骤；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
+      }
+      const steps = Array.isArray(task.acceptanceSteps) ? task.acceptanceSteps : [];
+      const stepId = clean(p.step_id ?? p.stepId ?? '');
+      const step = steps.find((s) => s.id === stepId);
+      if (!step) throw new HubError('找不到验收步骤', 'task/acceptance-step-not-found', 404);
+      const now = nowIso();
+      step.done = !step.done;
+      step.doneAt = step.done ? now : null;
+      step.doneBy = step.done ? (c.actor?.label || '你') : null;
+      task.updatedAt = now;
+      const index = steps.indexOf(step);
+      this.log(state, c, {
+        type: 'task',
+        action: 'acceptance_step',
+        level: 'detail',
+        label: '任务 · 验收步骤',
+        title: `${task.id} ${step.done ? '确认' : '取消确认'}验收步骤 ${index + 1}：${step.action.slice(0, 100)}`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task), step: { ...step } };
     },
 
     // ---------------- checklist ----------------

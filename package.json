@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-workspace-hub",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "工作区任务中心：需求、任务、记忆、时间线与会话编排（SQLite 持久化）",
+  "description": "工作区任务中心：需求、任务、验收指引、记忆、时间线与会话编排（SQLite 持久化）",
   "license": "MIT",
   "author": "leizhiyou",
   "homepage": "https://github.com/leizhiyou/dsh-workspace-hub#readme",
@@ -31,12 +31,16 @@
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
+  "scripts": {
+    "test": "node tests/acceptance.test.mjs"
+  },
   "files": [
     "host",
     "client.js",
     "cordis.patch.yml",
     "locale",
     "docs",
+    "tests",
     "icon.svg",
     "README.md"
   ],
