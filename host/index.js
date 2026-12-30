@@ -33,7 +33,7 @@ export function apply(ctx, config) {
         order: 240,
         text: [
           '工作区任务中心已启用：需求（R-xx）、任务（T-xx）、模块（M-xx）、记忆（W-xx / TM-xx）与事件时间线。',
-          '用户提到拆需求、拆任务、派发/认领/验收、并入任务、记忆、进度或时间线时：先调用 hub_board 读取当前状态，再用 hub_requirement / hub_task / hub_memory / hub_module / hub_timeline / hub_history 操作。不要编造对象编号。',
+          '用户提到拆需求、拆任务、派发/认领/验收、并入任务、记忆、进度或时间线时：先调用 hub_board 读取当前状态，再用 hub_requirement / hub_task / hub_memory / hub_module / hub_timeline / hub_history 操作；需要派发建议时用 hub_route（只读建议，不自动派发）。不要编造对象编号。',
           '任务流转：创建后先派发（独立会话 / 子代理 / 待认领 / 并入）；执行者先 claim，再 update_node，完成后 submit；accept、return、complete 需求、archive 属于收口动作，只在用户明确要求或你作为发起会话被要求验收时执行。取消任务必须带 confirm=true。',
           '记忆：用户说「记住…」用 hub_memory action=remember；任务产出可沉淀的约定/决策用 hub_memory action=propose；候选需要用户确认，不要擅自替用户确认。',
         ].join('\n'),

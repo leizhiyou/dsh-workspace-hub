@@ -1,4 +1,5 @@
 import { ROUTE, HubError } from './constants.js';
+import * as store from './store.js';
 
 function sendJson(res, status, value) {
   if (res.destroyed || res.writableEnded) return;
@@ -87,6 +88,23 @@ export function installHttpRoute(ctx, service) {
             include_archived: body.include_archived,
           });
           return sendJson(res, 200, value);
+        }
+        if (req.method === 'POST' && sub === '/backup') {
+          requireUiHeader(req);
+          await readBody(req);
+          const info = await store.backupDatabase();
+          return sendJson(res, 200, { ok: true, backup: info });
+        }
+        if (req.method === 'POST' && sub === '/export') {
+          requireUiHeader(req);
+          const body = parseJson(await readBody(req));
+          const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : '';
+          if (!workspaceId) throw new HubError('缺少 workspaceId', 'http/workspace-required', 400);
+          if (!service.listWorkspaces().some((w) => w.id === workspaceId)) {
+            throw new HubError('工作区不存在', 'http/workspace-not-found', 404);
+          }
+          const info = await store.exportWorkspaceJson(workspaceId);
+          return sendJson(res, 200, { ok: true, export: info });
         }
         return sendJson(res, 404, { ok: false, error: '未找到接口' });
       } catch (error) {

@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -295,6 +296,10 @@ export function installSharedActions(HubService) {
       );
       if (task.description) lines.push(`目标 / 背景：${String(task.description).slice(0, 1500)}`);
       if (task.acceptance) lines.push(`验收标准：${String(task.acceptance).slice(0, 1500)}`);
+      if (task.relatedTo) {
+        const src = state.tasks.find((t) => t.id === task.relatedTo);
+        lines.push(`回归来源：原任务 ${task.relatedTo}${src ? `「${src.title}」` : ''}；原任务完整历史保留，本任务为独立关联缺陷。`);
+      }
       if (task.worktree && !task.worktree.cleanedAt) lines.push(`工作目录：${task.worktree.path}（分支 ${task.worktree.branch}）`);
       if (task.attachedToTaskId) lines.push(`本任务并入 ${task.attachedToTaskId} 所在会话，请与宿主任务一起处理，但分别提交结果。`);
       if (task.checklist?.length) {
@@ -421,7 +426,24 @@ export function installSharedActions(HubService) {
       } catch {
         /* not a git repo; let the worktree service report */
       }
-      const name = String(task.id).toLowerCase().replace(/[^a-z0-9-]/g, '-');
+      const baseName = String(task.id).toLowerCase().replace(/[^a-z0-9-]/g, '-') || 'task';
+      let name = baseName;
+      if (repositoryRoot) {
+        for (let i = 1; i <= 50; i += 1) {
+          const candidate = i === 1 ? baseName : `${baseName}-${i}`;
+          let branchExists = false;
+          try {
+            await this.git(['show-ref', '--verify', '--quiet', `refs/heads/${candidate}`], repositoryRoot);
+            branchExists = true;
+          } catch {
+            branchExists = false;
+          }
+          if (!branchExists) {
+            name = candidate;
+            break;
+          }
+        }
+      }
       const created = await worktrees.create(agent, { name }, new AbortController().signal);
       const now = nowIso();
       return {
@@ -432,6 +454,25 @@ export function installSharedActions(HubService) {
         baseBranch: baseBranch || 'HEAD',
         createdAt: now,
         cleanedAt: null,
+      };
+    },
+
+    async enterTaskWorktree(task, agent) {
+      const wt = task.worktree;
+      if (!wt || wt.cleanedAt || !wt.path) return null;
+      try {
+        await fs.access(wt.path);
+      } catch {
+        return { missing: true };
+      }
+      const worktrees = this.ctx.get?.('worktrees');
+      if (!worktrees?.enter) throw new Error('worktree 服务不支持进入既有 worktree');
+      const name = path.basename(wt.path);
+      const entered = await worktrees.enter(agent, { name }, new AbortController().signal);
+      return {
+        entered: true,
+        path: entered?.path || wt.path,
+        branch: entered?.branch || wt.branch,
       };
     },
 

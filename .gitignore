@@ -12,3 +12,5 @@ coverage/
 _review_shots/
 _hosttest*.mjs
 _worktreetest*.mjs
+_sqlitetest*.mjs
+_v2test*.mjs

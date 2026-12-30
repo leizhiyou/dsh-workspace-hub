@@ -107,7 +107,7 @@ export function registerTools(ctx, service) {
     makeTool({
       name: 'hub_task',
       description:
-        'Create, dispatch and advance tasks in the workspace task center. Workflow: create task(s) (optionally under a confirmed requirement) -> assign to a session, dispatch_session (new independent session, optional worktree), dispatch_subagent (needs parent_session or current session as parent), attach to an active task, or leave in the claim pool -> executor claims (action=claim) -> update_node -> submit -> accept (user/main session) or return. Actions: create, update, claim, assign, dispatch_session, dispatch_subagent, attach, release, block, unblock, update_node, submit, accept, return, reopen, cancel, fail, retry, archive, restore, cleanup, checklist_add, checklist_toggle, checklist_remove. Cancel requires confirm=true. Agents should only accept, close or archive when the user explicitly asks.',
+        'Create, dispatch and advance tasks in the workspace task center. Workflow: create task(s) (optionally under a confirmed requirement) -> assign to a session, dispatch_session (new independent session, optional worktree), dispatch_subagent (needs parent_session or current session as parent), attach to an active task, or leave in the claim pool -> executor claims (action=claim) -> update_node -> submit -> accept (user/main session) or return. Actions: create, update, claim, assign, dispatch_session, dispatch_subagent, attach, release, block, unblock, update_node, submit, accept, return, reopen, cancel, fail, retry, archive, restore, cleanup, checklist_add, checklist_toggle, checklist_remove, report_regression. report_regression is for a done task: use task_id of the original task and optional title, description, priority, size, tags, module_id to create a linked bug whose relatedTo points at the original task (the original task history is preserved). Cancel requires confirm=true. Agents should only accept, close, archive or report a regression when the user explicitly asks.',
       properties: {
         action: prop('string', 'One of the actions listed in the description.'),
         task_id: prop('string', 'Task id (T-01 …) for update/claim/assign/… operations.'),
@@ -296,6 +296,64 @@ export function registerTools(ctx, service) {
         if (args.include_archived !== undefined) options.include_archived = args.include_archived === true;
         if (clean(args.fields)) options.fields = clean(args.fields).split(/[,\s]+/).map((v) => v.trim()).filter(Boolean);
         return service.searchHistory(ws.id, args.query, options);
+      },
+    }),
+  );
+
+  // ------------------------------------------------------------------
+  add(
+    makeTool({
+      name: 'hub_route',
+      description:
+        'Read-only routing advice for a task (existing task_id, or a draft described by title/type/priority/size/module_id/requirement_id/tags). Returns ranked suggestions for independent session (+ worktree), subagent, attaching to an existing active task session (with hostTaskId), or the claim pool, with reasons. Advice only: it never dispatches or assigns anything; the user decides.',
+      properties: {
+        task_id: prop('string', 'Existing task id (T-01 …). Omit to evaluate a hypothetical draft using the other fields.'),
+        title: prop('string', 'Draft title (for planning before creation).'),
+        description: prop('string', 'Draft description (optional).'),
+        type: prop('string', 'Draft type: feature | bug | research | refactor | docs | chore.'),
+        priority: prop('string', 'Draft priority: P0 | P1 | P2 | P3.'),
+        size: prop('string', 'Draft size: S | M | L.'),
+        module_id: prop('string', 'Draft module id.'),
+        requirement_id: prop('string', 'Draft requirement id.'),
+        tags: prop('string', 'Draft comma-separated tags.'),
+      },
+      async execute(args, exec) {
+        const agent = agentOf(exec);
+        const ws = await service.resolveWorkspaceForAgent(agent);
+        const state = await store.loadState(ws.id);
+        const id = clean(args.task_id ?? args.id);
+        let target;
+        if (id) {
+          target = state.tasks.find((t) => t.id === id.toUpperCase());
+          if (!target) throw new HubError(`找不到任务：${id}`, 'task/not-found', 404);
+        } else {
+          target = {
+            id: '(draft)',
+            title: clean(args.title) || '（未命名任务）',
+            description: clean(args.description),
+            type: clean(args.type).toLowerCase() || 'feature',
+            priority: clean(args.priority).toUpperCase() || 'P2',
+            size: clean(args.size).toUpperCase() || '',
+            moduleId: clean(args.module_id) || null,
+            requirementId: clean(args.requirement_id) || null,
+            tags: clean(args.tags).split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean),
+          };
+        }
+        return {
+          workspace: service.workspaceInfo(ws),
+          target: {
+            id: target.id,
+            title: target.title,
+            type: target.type,
+            priority: target.priority,
+            size: target.size || null,
+            moduleId: target.moduleId || null,
+            requirementId: target.requirementId || null,
+            tags: target.tags || [],
+            status: target.status || null,
+          },
+          suggestions: service.routingSuggestions(state, target),
+        };
       },
     }),
   );

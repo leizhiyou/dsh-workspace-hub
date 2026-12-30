@@ -29,6 +29,10 @@ window.__ModuleLoader__.load({
         --wh-soft2: color-mix(in srgb, var(--wh-text) 8.5%, transparent);
         --wh-line: color-mix(in srgb, var(--wh-border) 72%, transparent);
         --wh-accent-soft: color-mix(in srgb, var(--wh-accent) 14%, transparent);
+        --wh-accent-fill: #3f63ea;
+        --wh-accent-fill-hover: #3555d2;
+        --wh-danger-fill: #d64545;
+        --wh-danger-fill-hover: #b73737;
         --wh-green-soft: color-mix(in srgb, var(--wh-green) 13%, transparent);
         --wh-amber-soft: color-mix(in srgb, var(--wh-amber) 14%, transparent);
         --wh-red-soft: color-mix(in srgb, var(--wh-red) 13%, transparent);
@@ -67,11 +71,12 @@ window.__ModuleLoader__.load({
       /* ===== buttons ===== */
       .wh-btn { height: 30px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--wh-border); background: var(--wh-panel); color: var(--wh-text2); font-size: 11.5px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; white-space: nowrap; line-height: 1.2; }
       .wh-btn:hover { color: var(--wh-text); background: var(--wh-soft); }
-      .wh-btn.primary { background: var(--wh-accent); border-color: var(--wh-accent); color: #fff; font-weight: 600; }
-      .wh-btn.primary:hover { background: color-mix(in srgb, var(--wh-accent) 88%, #000); color: #fff; }
+      .wh-btn.primary { background: var(--wh-accent-fill); border-color: var(--wh-accent-fill); color: #fff; font-weight: 600; }
+      .wh-btn.primary:hover { background: var(--wh-accent-fill-hover); color: #fff; }
       .wh-btn.danger { color: var(--wh-red-text); border-color: color-mix(in srgb, var(--wh-red) 35%, var(--wh-border)); }
       .wh-btn.danger:hover { background: var(--wh-red-soft); }
-      .wh-btn.danger-solid { background: var(--wh-red); border-color: var(--wh-red); color: #fff; font-weight: 600; }
+      .wh-btn.danger-solid { background: var(--wh-danger-fill); border-color: var(--wh-danger-fill); color: #fff; font-weight: 600; }
+      .wh-btn.danger-solid:hover { background: var(--wh-danger-fill-hover); }
       .wh-btn.ghost { background: transparent; }
       .wh-btn.sm { height: 26px; padding: 0 9px; font-size: 11px; border-radius: 7px; }
       .wh-btn.xs { height: 22px; padding: 0 6px; font-size: 10.5px; border-radius: 6px; }
@@ -645,7 +650,7 @@ window.__ModuleLoader__.load({
       .wh-embed *, .wh-navicon * { box-sizing: border-box; }
       .wh-embed button { font: inherit; color: inherit; }
       .wh-navicon { position: relative; display: inline-flex; align-items: center; justify-content: center; }
-      .wh-navbadge { position: absolute; top: -5px; right: -8px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: #e5484d; color: #fff; font: 700 9px/14px "Segoe UI", "Microsoft YaHei", sans-serif; text-align: center; box-shadow: 0 0 0 2px var(--dsw-alias-bg-base, #17181b); pointer-events: none; letter-spacing: 0; }
+      .wh-navbadge { position: absolute; top: -5px; right: -8px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: #c53030; color: #fff; font: 700 9px/14px "Segoe UI", "Microsoft YaHei", sans-serif; text-align: center; box-shadow: 0 0 0 2px var(--dsw-alias-bg-base, #17181b); pointer-events: none; letter-spacing: 0; }
 
       .wh-reqbar-wrap { display: flex; justify-content: center; width: 100%; padding: 0 16px 6px; }
       .wh-reqbar { display: flex; align-items: center; gap: 7px; width: 100%; max-width: 840px; min-width: 0; padding: 5px 10px; border: 1px solid var(--wh-line); border-radius: 9px; background: var(--wh-panel); color: var(--wh-text); cursor: pointer; text-align: left; font-size: 11.5px; line-height: 1.35; transition: background .12s, border-color .12s; }
@@ -1047,8 +1052,11 @@ window.__ModuleLoader__.load({
       }
       return '工作区通用';
     }
-      function routingSuggestions(task, state) {
+    function routingSuggestions(task, state) {
       if (!task) return [];
+      if (state && state.routing && Array.isArray(state.routing[task.id]) && state.routing[task.id].length > 0) {
+        return state.routing[task.id].slice().sort((a, b) => (b.score || 0) - (a.score || 0));
+      }
       const tasks = asArray(state && state.tasks).filter((t) => !t.archivedAt && t.id !== task.id);
       const hosts = tasks.filter((t) => ['assigned', 'in_progress', 'blocked', 'review'].includes(t.status) && t.executor && t.executor.kind === 'session' && t.executor.sessionId);
       const sameModule = task.moduleId ? hosts.filter((t) => t.moduleId === task.moduleId) : [];
@@ -1122,6 +1130,91 @@ window.__ModuleLoader__.load({
     function timeRangeStart(key) {
       const spans = { '24h': 24 * 60 * 60 * 1000, '7d': 7 * 24 * 60 * 60 * 1000, '30d': 30 * 24 * 60 * 60 * 1000 };
       return spans[key] ? Date.now() - spans[key] : 0;
+    }
+    function dateInputMs(value, endOfDay) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || '').trim());
+      if (!m) return null;
+      const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0, endOfDay ? 999 : 0);
+      const t = d.getTime();
+      return Number.isFinite(t) ? t : null;
+    }
+    function normalizeSearchText(value) {
+      return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().toLowerCase();
+    }
+    function searchSnippetFragments(snippet) {
+      const normalized = String(snippet == null ? '' : snippet).replace(/\.\.\./g, '…');
+      const pieces = normalized.split(/[…]|\n+/).map(normalizeSearchText).filter((s) => s.length >= 3);
+      const whole = normalizeSearchText(normalized);
+      if (pieces.length === 0 && whole.length >= 2) pieces.push(whole);
+      return [...new Set(pieces)].sort((a, b) => b.length - a.length).slice(0, 3);
+    }
+    function showGlobalToast(text, isError) {
+      try {
+        const el = document.createElement('div');
+        el.className = 'wh-embed';
+        el.setAttribute('role', isError ? 'alert' : 'status');
+        el.textContent = String(text);
+        Object.assign(el.style, {
+          position: 'fixed', left: '50%', bottom: '104px', transform: 'translateX(-50%)', zIndex: '9999',
+          maxWidth: 'min(620px, 86vw)', padding: '9px 12px', borderRadius: '9px',
+          background: 'var(--wh-raised)', border: '1px solid var(--wh-border)',
+          color: isError ? 'var(--wh-red-text)' : 'var(--wh-text)', fontSize: '12px', lineHeight: '1.5',
+          boxShadow: '0 6px 22px rgba(0,0,0,.24)', pointerEvents: 'none', textAlign: 'center',
+        });
+        document.body.appendChild(el);
+        setTimeout(() => { try { el.remove(); } catch (e) { /* ignore */ } }, 4200);
+      } catch (e) { /* DOM unavailable */ }
+    }
+    function locateSearchHit(item) {
+      const sid = item && item.sessionId;
+      if (!sid) return;
+      const fragments = searchSnippetFragments(item.match && item.match.snippet);
+      if (!tryOpenSession(sid)) {
+        showGlobalToast('无法打开会话进行定位', true);
+        return;
+      }
+      if (fragments.length === 0) {
+        showGlobalToast('已打开会话；该命中没有可用于定位的摘要片段。');
+        return;
+      }
+      let cancelled = false;
+      let tries = 0;
+      let timer = null;
+      const stop = () => { cancelled = true; if (timer) { clearTimeout(timer); timer = null; } };
+      const tick = () => {
+        if (cancelled) return;
+        let row = null;
+        try {
+          let nodes = document.querySelectorAll('[data-chat-node-key]');
+          if (nodes.length === 0) nodes = document.querySelectorAll('[data-chat-turn]');
+          for (const node of nodes) {
+            const text = normalizeSearchText(node.innerText || node.textContent || '');
+            if (text && fragments.some((frag) => text.includes(frag))) { row = node; break; }
+          }
+        } catch (e) { row = null; }
+        if (row) {
+          stop();
+          try { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { try { row.scrollIntoView(); } catch (err) { /* ignore */ } }
+          try {
+            if (typeof row.animate === 'function') {
+              row.animate(
+                [{ boxShadow: '0 0 0 2px var(--dsw-alias-brand-primary, #5b7cfa)', borderRadius: '10px' }, { boxShadow: '0 0 0 2px transparent', borderRadius: '10px' }],
+                { duration: 2400, easing: 'ease-out' },
+              );
+            }
+          } catch (e) { /* ignore */ }
+          showGlobalToast('已定位到匹配消息');
+          return;
+        }
+        tries += 1;
+        if (tries > 28) {
+          stop();
+          showGlobalToast('已打开会话，但未能在当前视图中定位到命中消息（可能尚未加载到该位置或摘要不完整）。');
+          return;
+        }
+        timer = setTimeout(tick, 250);
+      };
+      timer = setTimeout(tick, 650);
     }
     async function fetchJson(url, options) {
       const res = await fetch(url, options);
@@ -1267,11 +1360,36 @@ window.__ModuleLoader__.load({
       const closeRef = React.useRef(onClose);
       closeRef.current = onClose;
       React.useEffect(() => {
+        const previousFocus = document.activeElement;
         const onKey = (e) => {
           if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
             if (closeRef.current) closeRef.current();
+            return;
+          }
+          if (e.key === 'Tab') {
+            const root = rootRef.current;
+            if (!root) return;
+            const focusables = Array.from(
+              root.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+            ).filter((el) => el !== root && (el.offsetParent !== null || el === document.activeElement));
+            if (focusables.length === 0) {
+              e.preventDefault();
+              return;
+            }
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const active = document.activeElement;
+            if (e.shiftKey) {
+              if (active === first || !root.contains(active)) {
+                e.preventDefault();
+                last.focus();
+              }
+            } else if (active === last || !root.contains(active)) {
+              e.preventDefault();
+              first.focus();
+            }
           }
         };
         document.addEventListener('keydown', onKey, true);
@@ -1294,6 +1412,9 @@ window.__ModuleLoader__.load({
         return () => {
           clearTimeout(timer);
           document.removeEventListener('keydown', onKey, true);
+          try {
+            if (previousFocus && typeof previousFocus.focus === 'function' && document.contains(previousFocus)) previousFocus.focus();
+          } catch (e) { /* ignore */ }
         };
       }, []);
       return h(
@@ -1543,6 +1664,82 @@ window.__ModuleLoader__.load({
             : h(Field, { label: '检查项（可选）', hint: '每行一条；检查项是任务内的子任务，不独立派发、不单独建 worktree。', className: 'span2' },
                 h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: checklistText, placeholder: '例如：\n补充单元测试\n更新 README', onChange: (e) => setChecklistText(e.target.value) }),
               ),
+        ),
+        error ? h('div', { className: 'wh-form-err' }, error) : null,
+      );
+    }
+
+    function RegressionModal({ source, act, onClose, onCreated }) {
+      const summary = source && source.result && source.result.summary ? source.result.summary : '';
+      const defaultDesc = '回归自 ' + source.id + '「' + (source.title || '') + '」。' + (summary ? '\n原任务结果摘要：' + summary : '') + '\n\n现象 / 复现步骤：\n期望结果：\n实际结果：\n环境 / 版本：\n影响范围：';
+      const [title, setTitle] = React.useState('[回归] ' + (source.title || ''));
+      const [description, setDescription] = React.useState(defaultDesc);
+      const [priority, setPriority] = React.useState(source.priority || 'P2');
+      const [size, setSize] = React.useState(source.size || 'S');
+      const [working, setWorking] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const workingRef = React.useRef(false);
+      const submit = async () => {
+        if (workingRef.current) return;
+        if (!title.trim()) {
+          setError('请填写关联缺陷标题');
+          return;
+        }
+        const payload = { id: source.id, title: title.trim(), description: description.trim(), priority, size: size || null };
+        const origin = getHubOriginSessionId();
+        if (origin) payload.source_session_id = origin;
+        workingRef.current = true;
+        setWorking(true);
+        setError('');
+        try {
+          const res = await act('task.report_regression', payload, '已创建关联缺陷');
+          if (res) {
+            if (onCreated) onCreated(res);
+            onClose();
+          }
+        } catch (e) {
+          setError(errText(e));
+        } finally {
+          workingRef.current = false;
+          setWorking(false);
+        }
+      };
+      const inherited = [];
+      if (source.requirementId) inherited.push('需求 ' + source.requirementId);
+      if (source.moduleId) inherited.push('模块 ' + source.moduleId);
+      return h(
+        Dialog,
+        {
+          title: '报告回归 · ' + source.id,
+          subtitle: '新建一个关联缺陷（类型：缺陷）；原任务的结果与历史保留，不自动重开原任务。',
+          onClose,
+          width: 640,
+          footer: [
+            h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: onClose, disabled: working }, '取消'),
+            h('button', { key: 'ok', type: 'button', className: 'wh-btn primary', onClick: submit, disabled: working }, working ? '创建中…' : '创建关联缺陷'),
+          ],
+        },
+        h('div', { className: 'wh-form-grid' },
+          h(Field, { label: '关联缺陷标题', required: true, className: 'span2' },
+            h('input', { className: 'wh-input', value: title, onChange: (e) => setTitle(e.target.value), 'data-autofocus': true }),
+          ),
+          h(Field, { label: '优先级' },
+            h('select', { className: 'wh-input', value: priority, onChange: (e) => setPriority(e.target.value) },
+              ['P0', 'P1', 'P2', 'P3'].map((p) => h('option', { key: p, value: p }, p)),
+            ),
+          ),
+          h(Field, { label: '大小（可选）' },
+            h('select', { className: 'wh-input', value: size, onChange: (e) => setSize(e.target.value) },
+              h('option', { value: '' }, '不设置'),
+              ['S', 'M', 'L'].map((s) => h('option', { key: s, value: s }, s)),
+            ),
+          ),
+          h(Field, { label: '目标 / 描述', className: 'span2' },
+            h('textarea', { className: 'wh-input wh-textarea', rows: 8, value: description, onChange: (e) => setDescription(e.target.value) }),
+          ),
+          h('div', { className: 'wh-form-note span2' },
+            '新缺陷默认进入待认领池，类型固定为「缺陷」，标签自动加 regression' + (inherited.length ? '；继承 ' + inherited.join(' / ') : '；不关联需求') + '。',
+          ),
         ),
         error ? h('div', { className: 'wh-form-err' }, error) : null,
       );
@@ -2152,9 +2349,13 @@ window.__ModuleLoader__.load({
 
     function SettingsModal({ data, act, onClose }) {
       const settings = (data && data.settings) || {};
+      const storage = (data && data.storage) || null;
       const [autoCleanup, setAutoCleanup] = React.useState(settings.autoCleanup !== false);
       const [working, setWorking] = React.useState(false);
       const [error, setError] = React.useState('');
+      const [backupInfo, setBackupInfo] = React.useState(null);
+      const [exportInfo, setExportInfo] = React.useState(null);
+      const [storageBusy, setStorageBusy] = React.useState('');
       const workingRef = React.useRef(false);
       const submit = async () => {
         if (workingRef.current) return;
@@ -2169,6 +2370,28 @@ window.__ModuleLoader__.load({
         } finally {
           workingRef.current = false;
           setWorking(false);
+        }
+      };
+      const runStorageTask = async (kind) => {
+        if (workingRef.current) return;
+        if (kind === 'export' && (!data || !data.workspaceId)) {
+          setError('尚未选择工作区，无法导出。');
+          return;
+        }
+        workingRef.current = true;
+        setWorking(true);
+        setStorageBusy(kind);
+        setError('');
+        try {
+          const res = await postJson(kind === 'backup' ? '/backup' : '/export', kind === 'backup' ? {} : { workspaceId: data.workspaceId });
+          if (kind === 'backup') setBackupInfo((res && res.backup) || null);
+          else setExportInfo((res && res.export) || null);
+        } catch (e) {
+          setError(errText(e));
+        } finally {
+          workingRef.current = false;
+          setWorking(false);
+          setStorageBusy('');
         }
       };
       return h(
@@ -2187,6 +2410,17 @@ window.__ModuleLoader__.load({
           h('span', {}, h('b', { style: { fontWeight: 600 } }, '关闭后自动清理安全项'), h('div', { className: 'wh-field-hint', style: { marginTop: '2px' } }, '任务验收通过或需求关闭时，自动清理安全的 worktree（已合并且工作区干净，保留分支与提交）并归档任务专属会话。不满足条件的项只提示、不删除。关闭后改为保留提示与手动「清理安全项」。')),
         ),
         h('div', { className: 'wh-form-note' }, '任务中心不会删除会话、任务、需求或记忆；归档与清理均可恢复或保留回查。'),
+        h('div', { className: 'wh-form-note', style: { marginTop: '10px' } },
+          '持久化：SQLite',
+          storage && storage.file ? h('span', { style: { wordBreak: 'break-all' } }, ' · ' + storage.file) : null,
+          storage && storage.schemaVersion ? h('span', {}, ' · schema v' + storage.schemaVersion) : null,
+        ),
+        h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' } },
+          h('button', { type: 'button', className: 'wh-btn sm', disabled: working, onClick: () => runStorageTask('backup') }, storageBusy === 'backup' ? '备份中…' : '备份数据库'),
+          h('button', { type: 'button', className: 'wh-btn sm', disabled: working, onClick: () => runStorageTask('export') }, storageBusy === 'export' ? '导出中…' : '导出当前工作区 JSON'),
+        ),
+        backupInfo && backupInfo.file ? h('div', { className: 'wh-form-note', style: { marginTop: '6px', wordBreak: 'break-all' } }, '已备份：' + backupInfo.file) : null,
+        exportInfo && exportInfo.file ? h('div', { className: 'wh-form-note', style: { marginTop: '4px', wordBreak: 'break-all' } }, '已导出：' + exportInfo.file) : null,
         error ? h('div', { className: 'wh-form-err' }, error) : null,
       );
     }
@@ -2317,7 +2551,7 @@ window.__ModuleLoader__.load({
     }
 
     function TaskDetail(props) {
-      const { task, state, modules, sessions, agentStatus, act, busy, narrow, openReq, openMemory, openMemoryTab, openSession } = props;
+      const { task, state, modules, sessions, agentStatus, act, busy, narrow, openReq, openMemory, openMemoryTab, openSession, openTask } = props;
       const [dlg, setDlg] = React.useState(null);
       const [newItem, setNewItem] = React.useState('');
       const taskId = task ? task.id : null;
@@ -2333,6 +2567,8 @@ window.__ModuleLoader__.load({
       const idx = indexState(state);
       const st = TASK_STATUS[task.status] || TASK_STATUS.unclaimed;
       const req = task.requirementId ? idx.reqMap.get(task.requirementId) || null : null;
+      const relatedSource = task.relatedTo ? asArray(state.tasks).find((x) => x.id === task.relatedTo) || null : null;
+      const relatedDefects = asArray(state.tasks).filter((x) => x.relatedTo === task.id);
       const nodes = asArray(task.nodes);
       const checklist = asArray(task.checklist);
       const doneNodeCount = nodes.filter((n) => n.status === 'done').length;
@@ -2533,6 +2769,7 @@ window.__ModuleLoader__.load({
         addAction('退回修改…', () => setDlg({ type: 'return' }));
         addAction('取消', () => setDlg({ type: 'cancel' }), { danger: true });
       } else if (task.status === 'done') {
+        addAction('报告回归…', () => setDlg({ type: 'regression' }));
         addAction('归档', () => setDlg({ type: 'archive' }), { primary: true });
         addAction('重新打开…', () => setDlg({ type: 'reopen' }));
         if (hasResources) addAction('清理安全项', () => setDlg({ type: 'cleanup' }));
@@ -2552,6 +2789,14 @@ window.__ModuleLoader__.load({
       if (dlg) {
         if (dlg.type === 'edit') {
           dialog = h(TaskFormModal, { mode: 'edit', task, state, modules, act, onClose: closeDlg });
+        } else if (dlg.type === 'regression') {
+          dialog = h(RegressionModal, {
+            source: task, act, onClose: closeDlg,
+            onCreated: (res) => {
+              const id = res && res.task && res.task.id;
+              if (id && openTask) openTask(id);
+            },
+          });
         } else if (dlg.type === 'assign') {
           dialog = h(AssignModal, { task, sessions, agentStatus, act, onClose: closeDlg });
         } else if (dlg.type === 'dispatch-session') {
@@ -2660,6 +2905,7 @@ window.__ModuleLoader__.load({
                 task.moduleId ? h(ModuleTag, { id: task.moduleId, modules }) : null,
                 req ? h(Chip, { tone: 'purple', onClick: () => openReq(req.id), title: '打开需求' }, '需求 ' + req.id) : h(Chip, {}, '未关联需求'),
                 task.attachedToTaskId ? h(Chip, { tone: 'amber' }, '并入 ' + task.attachedToTaskId) : null,
+                task.relatedTo ? h(Chip, { tone: 'amber', onClick: () => openTask && openTask(task.relatedTo), title: '打开原任务' }, '回归自 ' + task.relatedTo) : null,
                 task.archivedAt ? h(Chip, { tone: 'amber' }, '已归档') : null,
               ),
             ),
@@ -2672,6 +2918,18 @@ window.__ModuleLoader__.load({
         h('div', { className: 'wh-banners' },
           task.archivedAt ? h('div', { className: 'wh-banner' }, '此任务已归档：恢复后才能继续操作；节点、结果与关联记忆仍然保留。') : null,
           task.attachedToTaskId ? h('div', { className: 'wh-banner info' }, '已并入 ' + task.attachedToTaskId + ' 的会话，复用其执行会话与 worktree，不新建会话或分支。') : null,
+          task.relatedTo ? h('div', { className: 'wh-banner info' },
+            '回归自 ',
+            h('button', { type: 'button', className: 'wh-btn linklike', onClick: () => openTask && openTask(task.relatedTo) }, task.relatedTo + (relatedSource ? ' · ' + relatedSource.title : '')),
+            '；原任务完整历史与结果保留，本任务为独立关联缺陷。',
+          ) : null,
+          relatedDefects.length > 0 ? h('div', { className: 'wh-banner info' },
+            '关联的回归缺陷：',
+            relatedDefects.map((d, i) => h(React.Fragment, { key: d.id },
+              i > 0 ? '、' : '',
+              h('button', { type: 'button', className: 'wh-btn linklike', onClick: () => openTask && openTask(d.id) }, d.id + ' ' + d.title + '（' + ((TASK_STATUS[d.status] || {}).label || d.status) + '）'),
+            )),
+          ) : null,
           task.status === 'blocked' && task.blocked ? h('div', { className: 'wh-banner warn' }, h('b', {}, '阻塞原因：'), task.blocked.reason || '未填写', h('span', { className: 'wh-muted' }, '（自 ' + fmtDateTime(task.blocked.since) + '）')) : null,
           task.status === 'failed' && task.failure ? h('div', { className: 'wh-banner red' }, h('b', {}, '失败原因：'), task.failure.reason || '未填写', h('span', { className: 'wh-muted' }, '（' + fmtDateTime(task.failure.at) + '）')) : null,
           task.status === 'review' && task.result ? h('div', { className: 'wh-banner warn' }, '结果已于 ' + fmtDateTime(task.result.submittedAt || task.submittedAt) + ' 提交，等待验收；验收通过后会归集到需求并触发清理检查。') : null,
@@ -2933,7 +3191,7 @@ window.__ModuleLoader__.load({
 
       const detailProps = {
         task: selectedTask, state, modules, sessions, agentStatus, act, busy,
-        openReq, openMemory, openMemoryTab, openSession,
+        openReq, openMemory, openMemoryTab, openSession, openTask: onSelectTask,
       };
 
       if (taskView === 'board') {
@@ -4618,6 +4876,8 @@ window.__ModuleLoader__.load({
       const [levelFilter, setLevelFilter] = React.useState('key');
       const [modFilter, setModFilter] = React.useState('all');
       const [timeFilter, setTimeFilter] = React.useState('all');
+      const [timelineFrom, setTimelineFrom] = React.useState('');
+      const [timelineTo, setTimelineTo] = React.useState('');
       const [q, setQ] = React.useState('');
       const [committed, setCommitted] = React.useState('');
       const [loading, setLoading] = React.useState(false);
@@ -4625,6 +4885,8 @@ window.__ModuleLoader__.load({
       const [result, setResult] = React.useState(null);
       const [searchModule, setSearchModule] = React.useState('all');
       const [searchTime, setSearchTime] = React.useState('all');
+      const [searchFrom, setSearchFrom] = React.useState('');
+      const [searchTo, setSearchTo] = React.useState('');
       const [searchFields, setSearchFields] = React.useState('all');
       const [includeArchived, setIncludeArchived] = React.useState(true);
       const seqRef = React.useRef(0);
@@ -4648,11 +4910,18 @@ window.__ModuleLoader__.load({
 
       // ----- timeline data -----
       const minAt = timeRangeStart(timeFilter);
+      const timelineFromMs = timeFilter === 'custom' ? dateInputMs(timelineFrom, false) : null;
+      const timelineToMs = timeFilter === 'custom' ? dateInputMs(timelineTo, true) : null;
       const filteredEvents = events.filter((ev) => {
         if (levelFilter !== 'all' && ev.level !== levelFilter) return false;
         if (typeFilter !== 'all' && ev.type !== typeFilter) return false;
         if (modFilter !== 'all' && ev.moduleId !== modFilter) return false;
-        if (minAt) {
+        if (timeFilter === 'custom') {
+          const at = toDate(ev.at);
+          if (!at) return false;
+          if (timelineFromMs !== null && at.getTime() < timelineFromMs) return false;
+          if (timelineToMs !== null && at.getTime() > timelineToMs) return false;
+        } else if (minAt) {
           const at = toDate(ev.at);
           if (!at || at.getTime() < minAt) return false;
         }
@@ -4678,6 +4947,8 @@ window.__ModuleLoader__.load({
         setLevelFilter('key');
         setModFilter('all');
         setTimeFilter('all');
+        setTimelineFrom('');
+        setTimelineTo('');
       };
 
       const runSearch = async (text) => {
@@ -4690,6 +4961,20 @@ window.__ModuleLoader__.load({
           setError('尚未选择工作区');
           return;
         }
+        let customFrom = null;
+        let customTo = null;
+        if (searchTime === 'custom') {
+          customFrom = dateInputMs(searchFrom, false);
+          customTo = dateInputMs(searchTo, true);
+          if (customFrom === null && customTo === null) {
+            setError('请选择自定义时间范围的开始或结束日期');
+            return;
+          }
+          if (customFrom !== null && customTo !== null && customFrom > customTo) {
+            setError('开始日期不能晚于结束日期');
+            return;
+          }
+        }
         const seq = seqRef.current + 1;
         seqRef.current = seq;
         setCommitted(query);
@@ -4698,7 +4983,12 @@ window.__ModuleLoader__.load({
         try {
           const payload = { workspaceId, query, limit: 20 };
           if (searchModule !== 'all') payload.module_id = searchModule;
-          if (searchTime !== 'all') payload.time_range = searchTime;
+          if (searchTime === 'custom') {
+            if (customFrom !== null) payload.from = customFrom;
+            if (customTo !== null) payload.to = customTo;
+          } else if (searchTime !== 'all') {
+            payload.time_range = searchTime;
+          }
           payload.include_archived = includeArchived;
           if (searchFields !== 'all') {
             const choice = SEARCH_FIELD_CHOICES.find((item) => item[0] === searchFields);
@@ -4762,9 +5052,9 @@ window.__ModuleLoader__.load({
       const typeLabel = typeFilter === 'all' ? '全部' : ((EVENT_TYPE[typeFilter] || {}).label || typeFilter);
       const levelLabel = levelFilter === 'all' ? '全部事件' : '关键事件';
       const modLabel = modFilter === 'all' ? '全部' : ((asArray(modules).find((m) => m.id === modFilter) || {}).name || modFilter);
-      const timeLabel = timeFilter === 'all' ? '全部时间' : timeFilter === '24h' ? '近 24 小时' : timeFilter === '7d' ? '近 7 天' : '近 30 天';
+      const timeLabel = timeFilter === 'all' ? '全部时间' : timeFilter === '24h' ? '近 24 小时' : timeFilter === '7d' ? '近 7 天' : timeFilter === '30d' ? '近 30 天' : '自定义 ' + (timelineFrom || '…') + ' 至 ' + (timelineTo || '…');
       const searchFieldLabel = ((SEARCH_FIELD_CHOICES.find((item) => item[0] === searchFields) || [])[1] || '字段：全部').replace('字段：', '');
-      const searchTimeLabel = searchTime === 'all' ? '全部时间' : searchTime === '24h' ? '近 24 小时' : searchTime === '7d' ? '近 7 天' : '近 30 天';
+      const searchTimeLabel = searchTime === 'all' ? '全部时间' : searchTime === '24h' ? '近 24 小时' : searchTime === '7d' ? '近 7 天' : searchTime === '30d' ? '近 30 天' : '自定义 ' + (searchFrom || '…') + ' 至 ' + (searchTo || '…');
       const searchModuleLabel = searchModule === 'all' ? '全部模块' : ((activeModules.find((m) => m.id === searchModule) || {}).name || searchModule);
       const searchFiltersActive = searchModule !== 'all' || searchTime !== 'all' || searchFields !== 'all' || includeArchived !== true;
       const todayTasks = tasks.filter((t) => !t.archivedAt && t.updatedAt && dayKeyOf(toDate(t.updatedAt) || new Date(0)) === todayKey).length;
@@ -4904,6 +5194,7 @@ window.__ModuleLoader__.load({
                 item.parentSessionId ? h(Chip, { tone: 'purple' }, '子代理会话') : null,
                 item.archived ? h(Chip, { tone: 'amber' }, '已归档') : null,
                 item.cwd ? h('span', { className: 'wh-muted', title: item.cwd, style: { fontFamily: 'var(--wh-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '240px' } }, item.cwd) : null,
+                match.seq != null && match.snippet ? h('button', { type: 'button', className: 'wh-btn xs', onClick: (e) => { e.stopPropagation(); locateSearchHit(item); } }, '定位消息') : null,
                 h('button', { type: 'button', className: 'wh-btn xs wh-hit-open', onClick: (e) => { e.stopPropagation(); openIt(); } }, '打开会话 ↗'),
               ),
               relNodes.length > 0 ? h('div', { className: 'wh-hit-relations', onKeyDown: (e) => e.stopPropagation() }, relNodes) : null,
@@ -4937,7 +5228,13 @@ window.__ModuleLoader__.load({
                     h('option', { value: '24h' }, '时间：近 24 小时'),
                     h('option', { value: '7d' }, '时间：近 7 天'),
                     h('option', { value: '30d' }, '时间：近 30 天'),
+                    h('option', { value: 'custom' }, '时间：自定义'),
                   ),
+                  timeFilter === 'custom' ? h(React.Fragment, null,
+                    h('input', { type: 'date', className: 'wh-fselect', value: timelineFrom, 'aria-label': '时间线开始日期', title: '开始日期', onChange: (e) => setTimelineFrom(e.target.value) }),
+                    h('span', { style: { fontSize: '11px', color: 'var(--wh-muted)' } }, '至'),
+                    h('input', { type: 'date', className: 'wh-fselect', value: timelineTo, 'aria-label': '时间线结束日期', title: '结束日期', onChange: (e) => setTimelineTo(e.target.value) }),
+                  ) : null,
                   timelineFiltered ? h('button', { type: 'button', className: 'wh-btn xs', onClick: clearTimelineFilters }, '清除筛选') : null,
                   h('span', { className: 'wh-hist-count' }, filteredEvents.length + ' 条事件 · ' + days.length + ' 天 · 已同步到 ' + (fmtClock(serverTime) || '—')),
                 ),
@@ -4969,12 +5266,18 @@ window.__ModuleLoader__.load({
                     h('option', { value: '24h' }, '时间：近 24 小时'),
                     h('option', { value: '7d' }, '时间：近 7 天'),
                     h('option', { value: '30d' }, '时间：近 30 天'),
+                    h('option', { value: 'custom' }, '时间：自定义'),
                   ),
+                  searchTime === 'custom' ? h(React.Fragment, null,
+                    h('input', { type: 'date', className: 'wh-fselect', value: searchFrom, 'aria-label': '搜索开始日期', title: '开始日期', onChange: (e) => setSearchFrom(e.target.value) }),
+                    h('span', { style: { fontSize: '11px', color: 'var(--wh-muted)' } }, '至'),
+                    h('input', { type: 'date', className: 'wh-fselect', value: searchTo, 'aria-label': '搜索结束日期', title: '结束日期', onChange: (e) => setSearchTo(e.target.value) }),
+                  ) : null,
                   h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--wh-text2)', cursor: 'pointer' } },
                     h('input', { type: 'checkbox', checked: includeArchived, onChange: (e) => setIncludeArchived(e.target.checked) }),
                     '含归档会话',
                   ),
-                  searchFiltersActive ? h('button', { type: 'button', className: 'wh-btn xs', onClick: () => { setSearchModule('all'); setSearchTime('all'); setSearchFields('all'); setIncludeArchived(true); } }, '重置筛选') : null,
+                  searchFiltersActive ? h('button', { type: 'button', className: 'wh-btn xs', onClick: () => { setSearchModule('all'); setSearchTime('all'); setSearchFrom(''); setSearchTo(''); setSearchFields('all'); setIncludeArchived(true); } }, '重置筛选') : null,
                 ),
                 h('div', { className: 'wh-hist-scroll' }, searchContent),
               ),
@@ -5949,6 +6252,9 @@ window.__ModuleLoader__.load({
                   h('button', { key: 'accept', type: 'button', className: 'wh-btn sm primary', disabled: busy, onClick: () => setModal({ type: 'accept', task: t }) }, '验收并归集'),
                 ]
               : null,
+            t.status === 'done' && !t.archivedAt
+              ? h('button', { key: 'regress', type: 'button', className: 'wh-btn sm ghost', disabled: busy, onClick: () => setModal({ type: 'regression', task: t }) }, '报告回归')
+              : null,
             h('button', { key: 'detail', type: 'button', className: 'wh-btn sm linklike', style: { marginLeft: 'auto' }, onClick: () => jumpTask(t.id) }, '详情 ↗'),
           ),
         );
@@ -5974,6 +6280,15 @@ window.__ModuleLoader__.load({
               ? h(ResultFields, { result: r })
               : h('div', { className: 'wh-form-note' }, '该任务尚未提交结果详情。'),
           );
+        } else if (modal.type === 'regression') {
+          modalNode = h(RegressionModal, {
+            source: mt, act, onClose: closeModal,
+            onCreated: (res) => {
+              const id = res && res.task && res.task.id;
+              closeModal();
+              if (id) jumpTask(id);
+            },
+          });
         } else if (modal.type === 'return') {
           modalNode = h(ReasonDialog, {
             title: '退回修改 · ' + mt.id, label: '退回原因', placeholder: '哪些地方需要修改？', confirmLabel: '退回修改',

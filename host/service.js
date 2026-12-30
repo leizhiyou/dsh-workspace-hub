@@ -420,6 +420,7 @@ export class HubService {
       case 'requirement.restore': return this.restoreRequirement(c);
       // ---- tasks ----
       case 'task.create': return this.createTask(c);
+      case 'task.report_regression': return this.reportRegression(c);
       case 'task.update': return this.updateTask(c);
       case 'task.claim': return this.claimTask(c);
       case 'task.assign': return this.assignTask(c);
@@ -547,18 +548,94 @@ export class HubService {
     const settings = await store.loadSettings();
     const sessions = await this.listSessions(ws);
     const agentStatus = await this.agentStatuses(ws, state, sessions);
+    const routing = {};
+    for (const task of state.tasks) {
+      if (!task.archivedAt && !task.executor && (task.status === 'unclaimed' || task.status === 'failed')) {
+        routing[task.id] = this.routingSuggestions(state, task);
+      }
+    }
     return {
       ok: true,
       workspaces: this.listWorkspaces(),
       workspaceId: ws.id,
       workspace: this.workspaceInfo(ws),
-      state: { ...state, events: state.events.slice(-800) },
+      state: { ...state, routing, events: state.events.slice(-800) },
       sessions,
       agentStatus,
       settings,
+      storage: store.storageInfo(),
       inbox: this.buildInbox(state),
       serverTime: nowIso(),
     };
+  }
+
+  routingSuggestions(state, task) {
+    if (!task) return [];
+    const tasks = (state.tasks || []).filter((t) => !t.archivedAt && t.id !== task.id);
+    const hosts = tasks.filter(
+      (t) =>
+        ['assigned', 'in_progress', 'blocked', 'review'].includes(t.status) &&
+        t.executor &&
+        t.executor.kind === 'session' &&
+        t.executor.sessionId,
+    );
+    const tags = Array.isArray(task.tags) ? task.tags : [];
+    const sameModule = task.moduleId ? hosts.filter((t) => t.moduleId === task.moduleId) : [];
+    const sameReq = task.requirementId ? hosts.filter((t) => t.requirementId === task.requirementId) : [];
+    const sameTags = tags.length ? hosts.filter((t) => (t.tags || []).some((tag) => tags.includes(tag))) : [];
+    const hostPick = sameModule[0] || sameReq[0] || sameTags[0] || null;
+    const out = [];
+    const add = (kind, label, reason, score, extra = {}) => out.push({ kind, label, reason, score, ...extra });
+
+    let indepScore = 1;
+    const indepReasons = [];
+    if (task.type === 'refactor') { indepScore += 4; indepReasons.push('重构通常需要独立分支与完整回归'); }
+    if (task.size === 'L') { indepScore += 4; indepReasons.push('规模为 L，适合独立会话 + worktree'); }
+    if (task.type === 'bug' && (task.priority === 'P0' || task.priority === 'P1')) {
+      indepScore += 4;
+      indepReasons.push(`${task.priority} 缺陷优先独立隔离、便于追踪`);
+    }
+    if (task.type === 'feature' && task.size === 'M' && !hostPick) { indepScore += 1; indepReasons.push('中等规模功能需要独立实现与自检'); }
+    if (task.size === 'M' && !hostPick && indepReasons.length === 0) { indepScore += 1; indepReasons.push('需要稳定的独立执行上下文'); }
+    if (indepReasons.length === 0) indepReasons.push('需要可随时打开接管的独立执行会话');
+    add('session', '独立会话 + worktree', indepReasons.slice(0, 2).join('；'), indepScore, { worktree: task.type === 'refactor' || task.size === 'L' });
+
+    let subScore = 1;
+    const subReasons = [];
+    if (task.type === 'research') { subScore += 4; subReasons.push('调研类任务以子代理分析为主，无需单独分支'); }
+    if (task.type === 'docs' || task.type === 'chore') { subScore += 2; subReasons.push('文档/杂务通常自包含，适合由子代理在主会话下完成'); }
+    if (task.size === 'S') { subScore += 2; subReasons.push('规模为 S，可由子代理快速完成'); }
+    if (task.size === 'M' && task.type !== 'refactor' && !hostPick) { subScore += 1; subReasons.push('中等规模且自包含，可由子代理执行'); }
+    if (task.type === 'bug' && (task.priority === 'P0' || task.priority === 'P1')) subScore -= 3;
+    if (subReasons.length === 0) subReasons.push('自包含、无需隔离，可在当前会话下由子代理执行');
+    add('subagent', '子代理', subReasons.slice(0, 2).join('；'), subScore);
+
+    if (hostPick) {
+      let hostScore = 2;
+      const hostReasons = [];
+      if (sameModule.length) { hostScore += 4; hostReasons.push(`与 ${hostPick.id} 处于同一模块`); }
+      else if (sameReq.length) { hostScore += 3; hostReasons.push(`与 ${hostPick.id} 属于同一需求`); }
+      else { hostScore += 2; hostReasons.push(`与 ${hostPick.id} 有共同标签`); }
+      if (['S', 'M'].includes(task.size)) hostScore += 1;
+      if (task.type === 'refactor' || task.size === 'L') hostScore -= 4;
+      if (hostPick.status === 'review') hostScore -= 1;
+      add('attach', `并入 ${hostPick.id} 的会话`, hostReasons.join('；') + '，可复用会话与 worktree', hostScore, {
+        hostTaskId: hostPick.id,
+        hostTitle: hostPick.title || '',
+        hostStatus: hostPick.status,
+      });
+    }
+
+    let poolScore = 0;
+    const poolReasons = [];
+    if (task.priority === 'P3') { poolScore += 2; poolReasons.push('优先级为 P3，可放入待认领池等待合适执行者'); }
+    else if (!hostPick && (task.size === 'S' || !task.size)) { poolScore += 2; poolReasons.push('任务较小，可稍后安排'); }
+    if (poolReasons.length === 0) poolReasons.push('暂时不确定由谁执行时，可放入共享认领池');
+    add('pool', '待认领池', poolReasons.join('；'), poolScore);
+
+    out.sort((a, b) => b.score - a.score);
+    out.forEach((item, index) => { item.recommended = index === 0; });
+    return out;
   }
 
   compactTask(state, task) {
@@ -584,6 +661,19 @@ export class HubService {
       executorLabel: task.executor?.label || (task.executor?.sessionId ? `会话 ${shortId(task.executor.sessionId)}` : ''),
       executorKind: task.executor?.kind || null,
       attachedToTaskId: task.attachedToTaskId || null,
+      relatedTo: task.relatedTo || null,
+      relatedSource: task.relatedTo
+        ? (() => {
+            const src = state.tasks.find((t) => t.id === task.relatedTo);
+            return src ? { id: src.id, title: src.title, status: src.status, type: src.type } : { id: task.relatedTo, missing: true };
+          })()
+        : null,
+      relatedDefects: state.tasks
+        .filter((t) => t.relatedTo === task.id)
+        .map((t) => ({ id: t.id, title: t.title, status: t.status, archived: !!t.archivedAt })),
+      routing: !task.archivedAt && !task.executor && (task.status === 'unclaimed' || task.status === 'failed')
+        ? this.routingSuggestions(state, task)
+        : [],
       currentNode: current ? { key: current.key, name: current.name, status: current.status } : null,
       nodeCount: task.nodes.length,
       doneNodeCount: task.nodes.filter((n) => n.status === 'done').length,

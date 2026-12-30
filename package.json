@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-workspace-hub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "工作区任务中心：需求、任务、记忆、时间线与会话编排",
+  "description": "工作区任务中心：需求、任务、记忆、时间线与会话编排（SQLite 持久化）",
   "license": "MIT",
   "author": "leizhiyou",
   "homepage": "https://github.com/leizhiyou/dsh-workspace-hub#readme",

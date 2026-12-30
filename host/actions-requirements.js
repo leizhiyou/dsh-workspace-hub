@@ -282,13 +282,78 @@ export function installRequirementActions(HubService) {
         description: `完成 ${doneTasks.length} 个任务，取消 ${cancelledTasks.length} 个`,
         requirementId: req.id,
       });
-      const parts = tasks.map((t) => `${t.id} ${t.title}：${t.result?.summary || (t.status === 'cancelled' ? '已取消' : '已完成')}`);
+      let cleanup = { notes: [], warnings: [] };
+      if (c.settings.autoCleanup) {
+        cleanup = await this.cleanupTasksForRequirement(c, req, doneTasks, 'requirement.complete');
+        for (const warning of cleanup.warnings) c.warnings.push(warning);
+      }
+      // v2 收口总结模板：目标达成情况 / 关键决策 / 遗留项
+      const achieved = [];
+      achieved.push(`目标：${req.title}${req.description ? ' — ' + req.description : ''}`);
+      achieved.push(`任务：共 ${tasks.length} 个，完成 ${doneTasks.length} 个，取消 ${cancelledTasks.length} 个。`);
+      for (const t of doneTasks) {
+        achieved.push(`- ${t.id}「${t.title}」：${t.result?.summary || '（无结果摘要）'}`);
+      }
+      for (const t of cancelledTasks) {
+        achieved.push(`- ${t.id}「${t.title}」：已取消${t.result?.summary ? '（' + t.result.summary + '）' : ''}`);
+      }
+      if (tasks.length === 0) achieved.push('- 没有关联任务。');
+      if (req.acceptance) achieved.push(`验收标准：${req.acceptance}`);
+
+      const decisionMap = new Map();
+      for (const t of doneTasks) {
+        for (const id of t.memoryRefs?.cited || []) {
+          const m = state.memories.find((x) => x.id === id);
+          if (!m) continue;
+          if (!decisionMap.has(m.id)) decisionMap.set(m.id, { m, roles: new Set() });
+          decisionMap.get(m.id).roles.add('引用');
+        }
+        for (const id of t.memoryRefs?.produced || []) {
+          const m = state.memories.find((x) => x.id === id);
+          if (!m) continue;
+          if (!decisionMap.has(m.id)) decisionMap.set(m.id, { m, roles: new Set() });
+          decisionMap.get(m.id).roles.add('产出');
+        }
+      }
+      const decisions = [];
+      for (const { m, roles } of decisionMap.values()) {
+        decisions.push(`- ${m.id}「${m.title}」（${[...roles].join(' / ')}）：${String(m.content || '').replace(/\s+/g, ' ').slice(0, 360)}`);
+      }
+      if (decisions.length === 0) decisions.push('- （无记录的关键决策 / 引用记忆）');
+
+      const leftover = [];
+      if (cancelledTasks.length > 0) leftover.push(`- 已取消任务：${cancelledTasks.map((t) => `${t.id}「${t.title}」`).join('、')}`);
+      for (const t of doneTasks) {
+        if (t.result?.risks) leftover.push(`- ${t.id} 风险：${t.result.risks}`);
+        if (t.result?.nextSteps) leftover.push(`- ${t.id} 下一步：${t.result.nextSteps}`);
+      }
+      for (const t of doneTasks) {
+        if (t.worktree && !t.worktree.cleanedAt) {
+          leftover.push(`- 保留的 worktree：${t.id} ${[t.worktree.branch, t.worktree.path].filter(Boolean).join(' ')}`);
+        }
+      }
+      const pendingCandidates = state.memories.filter(
+        (m) =>
+          m.status === 'candidate' &&
+          (m.sourceRequirementId === req.id || doneTasks.some((t) => t.id === m.sourceTaskId)) &&
+          !(m.sourceRequirementId === req.id && m.kind === 'summary'),
+      );
+      if (pendingCandidates.length > 0) leftover.push(`- 待确认候选记忆：${pendingCandidates.map((m) => m.id).join('、')}`);
+      if (!c.settings.autoCleanup) leftover.push('- 自动清理已关闭：保留的 worktree / 任务会话请按需手动清理。');
+      for (const warning of cleanup.warnings) leftover.push(`- 清理警告：${warning}`);
+      if (leftover.length === 0) leftover.push('- 无已知遗留项。');
       const content = [
-        `需求「${req.title}」已收口。`,
-        `任务：共 ${tasks.length} 个，完成 ${doneTasks.length} 个，取消 ${cancelledTasks.length} 个。`,
-        parts.length > 0 ? `结果摘要：\n${parts.join('\n')}` : '没有关联任务。',
-        req.acceptance ? `验收标准：${req.acceptance}` : '',
-      ].filter(Boolean).join('\n');
+        `需求 ${req.id}「${req.title}」已收口。`,
+        '',
+        '一、目标达成情况',
+        ...achieved,
+        '',
+        '二、关键决策',
+        ...decisions,
+        '',
+        '三、遗留项',
+        ...leftover,
+      ].join('\n');
       const summaryTitle = `需求 ${req.id} 总结：${req.title}`;
       let mem = state.memories.find(
         (m) =>
@@ -321,10 +386,6 @@ export function installRequirementActions(HubService) {
         requirementId: req.id,
       });
       this.queueNotify(c, req.sourceSessionId, `[任务中心] 需求 ${req.id}「${req.title}」已收口，并生成候选总结 ${mem.id}（待你在记忆页确认）。`);
-      let cleanup = { notes: [], warnings: [] };
-      if (c.settings.autoCleanup) {
-        cleanup = await this.cleanupTasksForRequirement(c, req, doneTasks, 'requirement.complete');
-      }
       return {
         requirement: this.compactRequirement(state, req),
         memory: this.compactProjectMemory(mem),

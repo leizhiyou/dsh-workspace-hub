@@ -6,6 +6,7 @@ import {
   PRIORITIES,
   SIZES,
   TASK_STATUS_LABELS,
+  REQUIREMENT_STATUS_LABELS,
   HubError,
   nowIso,
   isClosedStatus,
@@ -98,6 +99,7 @@ export function installTaskActions(HubService) {
         tags,
         moduleId,
         requirementId,
+        relatedTo: null,
         status: 'unclaimed',
         nodes: this.newNodes(type),
         checklist,
@@ -133,6 +135,119 @@ export function installTaskActions(HubService) {
         moduleId: task.moduleId || undefined,
       });
       return { task: this.compactTask(state, task) };
+    },
+
+    async reportRegression(c) {
+      const state = c.state;
+      const p = c.payload;
+      const source = this.requireTask(state, p.id);
+      if (source.archivedAt) throw new HubError(`原任务 ${source.id} 已归档，请先恢复后再报告回归。`, 'task/archived', 400);
+      if (source.status !== 'done') {
+        throw new HubError(`只有已完成（验收通过）的任务可以报告回归；${source.id} 当前是「${TASK_STATUS_LABELS[source.status]}」。`, 'task/invalid-state', 400);
+      }
+      const title = clean(p.title) || `[回归] ${source.title}`;
+      if (!title) throw new HubError('关联缺陷标题不能为空', 'task/title-required', 400);
+      const priority = has(p, 'priority') ? clean(p.priority).toUpperCase() || source.priority || 'P2' : (source.priority || 'P2');
+      if (!PRIORITIES.includes(priority)) throw new HubError(`优先级必须是 ${PRIORITIES.join(' / ')}`, 'task/invalid-priority', 400);
+      const rawSize = has(p, 'size') ? clean(p.size).toUpperCase() : (source.size || 'S');
+      const size = rawSize || '';
+      if (size && !SIZES.includes(size)) throw new HubError(`大小必须是 ${SIZES.join(' / ')}`, 'task/invalid-size', 400);
+      const now = nowIso();
+      const req = source.requirementId ? state.requirements.find((r) => r.id === source.requirementId) || null : null;
+      if (req) {
+        if (req.archivedAt) throw new HubError(`需求 ${req.id} 已归档，请先恢复需求再报告回归。`, 'requirement/archived', 400);
+        if (req.status === 'cancelled') throw new HubError(`需求 ${req.id} 已取消，请先重新打开需求再报告回归。`, 'requirement/reopen-required', 400);
+        if (req.status === 'on_hold' || req.status === 'draft') {
+          throw new HubError(`需求 ${req.id} 当前是「${REQUIREMENT_STATUS_LABELS[req.status] || req.status}」，请先恢复或确认需求再报告回归。`, 'requirement/invalid-state', 400);
+        }
+        if (req.status === 'done') {
+          req.status = 'active';
+          req.completedAt = null;
+          req.updatedAt = now;
+          this.log(state, c, {
+            type: 'requirement',
+            action: 'reopened',
+            level: 'key',
+            label: '需求 · 自动重开',
+            title: `${req.id} 因任务 ${source.id} 报告回归而恢复进行中`,
+            requirementId: req.id,
+            taskId: source.id,
+          });
+        }
+      }
+      let moduleId = source.moduleId || null;
+      if (has(p, 'module_id')) moduleId = p.module_id ? this.resolveModuleId(state, p.module_id) : null;
+      const tags = has(p, 'tags') ? splitTags(p.tags) : [...new Set([...(source.tags || []), 'regression'])];
+      const sourceSummary = source.result && source.result.summary ? `\n原任务结果摘要：${source.result.summary}` : '';
+      const description = has(p, 'description')
+        ? clean(p.description)
+        : `回归自 ${source.id}「${source.title}」。${sourceSummary}\n\n现象 / 复现步骤：\n期望结果：\n实际结果：\n环境 / 版本：\n影响范围：`;
+      const acceptance = has(p, 'acceptance')
+        ? clean(p.acceptance)
+        : '回归缺陷修复并验证通过；相关回归测试结果已提交。';
+      const checklistLines = this.parseChecklist(p.checklist ?? []);
+      const checklist = [];
+      for (const line of checklistLines.slice(0, 100)) checklist.push({ id: `c${checklist.length + 1}`, text: line, done: false });
+      const fromAgent = Boolean(c.agent?.id || c.sessionId);
+      const task = {
+        id: store.nextId(state, 'T'),
+        title,
+        description,
+        acceptance,
+        type: 'bug',
+        priority,
+        size,
+        tags,
+        moduleId,
+        requirementId: req ? req.id : null,
+        relatedTo: source.id,
+        status: 'unclaimed',
+        nodes: this.newNodes('bug'),
+        checklist,
+        checklistSeq: checklist.length,
+        executor: null,
+        worktree: null,
+        attachedToTaskId: null,
+        result: null,
+        memoryRefs: { cited: [], produced: [] },
+        sourceSessionId: fromAgent ? (c.agent?.id || c.sessionId) : (clean(p.source_session_id) || null),
+        sourceLabel: fromAgent ? (c.actor?.label || null) : null,
+        blocked: null,
+        failure: null,
+        createdAt: now,
+        updatedAt: now,
+        startedAt: null,
+        submittedAt: null,
+        completedAt: null,
+        cancelledAt: null,
+        archivedAt: null,
+      };
+      state.tasks.push(task);
+      this.citeMemoriesForTask(state, task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'regression',
+        level: 'key',
+        label: '任务 · 回归',
+        title: `${source.id} 报告回归，新建关联缺陷 ${task.id}：${task.title}`,
+        description: `回归自 ${source.id}「${source.title}」`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+        moduleId: task.moduleId || undefined,
+      });
+      this.log(state, c, {
+        type: 'task',
+        action: 'regression_reported',
+        level: 'key',
+        label: '任务 · 回归报告',
+        title: `${source.id} 被报告回归 → ${task.id}「${task.title}」`,
+        description: `关联缺陷 ${task.id} 已创建，原任务历史保留`,
+        taskId: source.id,
+        requirementId: source.requirementId || undefined,
+        moduleId: source.moduleId || undefined,
+      });
+      await this.activateRequirementIfConfirmed(state, c, task);
+      return { task: this.compactTask(state, task), source: this.compactTask(state, source) };
     },
 
     async updateTask(c) {
@@ -218,6 +333,15 @@ export function installTaskActions(HubService) {
         throw new HubError(`任务已分派给 ${task.executor.label || task.executor.sessionId}；请先改派或退回认领池。`, 'task/assigned-elsewhere', 400);
       }
       if (!c.agent || c.agent.id !== sessionId) await this.sessionInWorkspace(c, sessionId);
+      if (task.worktree && !task.worktree.cleanedAt) {
+        try {
+          const targetAgent = c.agent && c.agent.id === sessionId ? c.agent : await this.resolveAgentById(sessionId);
+          const reuse = await this.enterTaskWorktree(task, targetAgent);
+          if (!reuse || reuse.missing) throw new Error('原 worktree 目录缺失');
+        } catch (error) {
+          throw new HubError(`认领任务需要进入其既有 worktree，但失败：${error?.message || error}。请先恢复或清理该 worktree。`, 'task/worktree-reuse-failed', 400);
+        }
+      }
       let label = clean(p.session_label) || task.executor?.label || '';
       let executor;
       if (task.executor && task.executor.sessionId === sessionId) {
@@ -295,6 +419,15 @@ export function installTaskActions(HubService) {
         this.queueNotify(c, sessionId, this.buildHandoff(state, task));
         return { task: this.compactTask(state, task), warnings: ['该会话已经在执行此任务；已发送提醒而不是重复改派。'] };
       }
+      if (task.worktree && !task.worktree.cleanedAt) {
+        try {
+          const targetAgent = c.agent && c.agent.id === sessionId ? c.agent : await this.resolveAgentById(sessionId);
+          const reuse = await this.enterTaskWorktree(task, targetAgent);
+          if (!reuse || reuse.missing) throw new Error('原 worktree 目录缺失');
+        } catch (error) {
+          throw new HubError(`目标会话无法进入任务既有 worktree：${error?.message || error}。请先恢复或清理该 worktree。`, 'task/worktree-reuse-failed', 400);
+        }
+      }
       task.executor = { kind: 'session', sessionId, label, createdByHub: false };
       task.attachedToTaskId = null;
       task.blocked = null;
@@ -367,19 +500,25 @@ export function installTaskActions(HubService) {
         }
       }
       let worktree = null;
-      if (asBool(p.worktree, false)) {
-        if (task.worktree && !task.worktree.cleanedAt) {
-          warnings.push(`任务已有保留的 worktree（${task.worktree.path}），未新建 worktree；请在新执行会话中使用既有绑定，或在重派前手动清理`);
-        } else {
-          try {
-            worktree = await this.createTaskWorktree(c.ws, task, agent);
-            if (!worktree.path) {
-              warnings.push('worktree 服务没有返回目录；任务会话仍创建成功');
-              worktree = null;
-            }
-          } catch (error) {
-            warnings.push(`worktree 创建失败：${error?.message || error}；已改为在工作区目录执行`);
+      if (task.worktree && !task.worktree.cleanedAt) {
+        try {
+          const reuse = await this.enterTaskWorktree(task, agent);
+          if (!reuse || reuse.missing) throw new Error('原 worktree 目录缺失');
+          worktree = { ...task.worktree, path: reuse.path || task.worktree.path, branch: reuse.branch || task.worktree.branch };
+          warnings.push(`已复用既有 worktree（${worktree.branch}）`);
+        } catch (error) {
+          try { await this.ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: false }); } catch { /* best effort */ }
+          throw new HubError(`复用既有 worktree 失败：${error?.message || error}。请先恢复或清理该 worktree 后再派发。`, 'task/worktree-reuse-failed', 400);
+        }
+      } else if (asBool(p.worktree, false)) {
+        try {
+          worktree = await this.createTaskWorktree(c.ws, task, agent);
+          if (!worktree.path) {
+            warnings.push('worktree 服务没有返回目录；任务会话仍创建成功');
+            worktree = null;
           }
+        } catch (error) {
+          warnings.push(`worktree 创建失败：${error?.message || error}；已改为在工作区目录执行`);
         }
       }
       const now = nowIso();
