@@ -43,6 +43,7 @@ function isSkippedAgent(agent) {
 const REL_STRENGTH = { reference: 0, inherited: 1, created: 2, collaborator: 3, executing: 4 };
 const SESSION_ROLE_LABELS = { reference: '只读引用', created: '创建', executing: '执行者', collaborator: '协作者', inherited: '只读继承' };
 const ENDED_TASK_STATUS = new Set(['done', 'cancelled', 'failed']);
+const PROGRESS_WAIT_STATUS_LABELS = { waiting: '等待中', satisfied: '条件已满足（待唤醒或唤醒失败）', woken: '已唤醒', cancelled: '已取消' };
 
 function sessionTaskRoleLabel(link, task) {
   if (link?.relation === 'executing' && task && (task.archivedAt || ENDED_TASK_STATUS.has(task.status))) return '曾任执行者';
@@ -328,6 +329,7 @@ export function installSessionActions(HubService) {
       lines.push('[任务中心记忆简报] 以下只包含本会话私有记忆、已生效的项目记忆和关联任务记忆；不是全部记忆。候选项目记忆未生效，其他会话的私有记忆不可见。');
       const pendingInvites = [];
       const pendingWatches = [];
+      const myWaits = [];
       for (const task of state.tasks || []) {
         if (task.archivedAt) continue;
         for (const invite of task.collaborationInvites || []) {
@@ -335,6 +337,9 @@ export function installSessionActions(HubService) {
         }
         for (const watch of task.collaborationWatches || []) {
           if (watch.sessionId === sessionId && watch.status === 'watching') pendingWatches.push({ task, watch });
+        }
+        for (const wait of task.collaborationWaits || []) {
+          if (wait.sessionId === sessionId && ['waiting', 'satisfied'].includes(wait.status)) myWaits.push({ task, wait });
         }
       }
       if (pendingInvites.length > 0) {
@@ -347,6 +352,20 @@ export function installSessionActions(HubService) {
         lines.push('已登记待协同（任务有执行者后系统会自动补发邀请；当前不展示共享笔记 / 任务记忆正文）：');
         for (const { task, watch } of pendingWatches.slice(0, 8)) {
           lines.push(`- 待协同 ${watch.id}：${task.id}「${task.title}」；当前状态：${TASK_STATUS_LABELS[task.status] || task.status}；登记原因：${watch.reason || '未填写'}。`);
+        }
+      }
+      if (myWaits.length > 0) {
+        lines.push('本会话登记的协作等待（等待期间保持空闲即可，不轮询、不会自动超时；条件满足后 Hub 会发送一次唤醒消息）：');
+        for (const { task, wait } of myWaits.slice(0, 8)) {
+          const signals = new Map((task.collaborationSignals || []).map((signal) => [signal.key, signal]));
+          const conditions = (wait.conditions || []).map((key) => {
+            const signal = signals.get(key);
+            return `「${signal?.title || key}」${signal?.status === 'reached' ? '已到达' : '未到达'}`;
+          });
+          const stateLabel = wait.status === 'waiting'
+            ? '等待中'
+            : `条件已满足但尚未成功唤醒${wait.wakeError ? `：${wait.wakeError}` : ''}（可让用户或执行者 retry_wake，或 cancel_wait）`;
+          lines.push(`- 等待 ${wait.id}：${task.id}「${task.title}」；状态：${stateLabel}；条件（${wait.mode === 'any' ? '任一到达' : '全部到达'}）：${conditions.join('、')}${wait.resumeHint ? `；继续提示：${wait.resumeHint}` : ''}。条件满足前不要重复查询进度；收到唤醒后从继续提示处接着做。`);
         }
       }
       if (own.length > 0) {
@@ -1587,6 +1606,473 @@ export function installSessionActions(HubService) {
         requirementId: task.requirementId || undefined,
       });
       return { task: this.compactTask(state, task) };
+    },
+
+    // ---------------------------------------------------------------- progress signals / waits / wake
+    progressKeyOf(value) {
+      return clean(value).toLowerCase().slice(0, 80);
+    },
+
+    ensureTaskProgressLists(task) {
+      task.collaborationSignals = Array.isArray(task.collaborationSignals) ? task.collaborationSignals : [];
+      task.collaborationWaits = Array.isArray(task.collaborationWaits) ? task.collaborationWaits : [];
+    },
+
+    assertTaskProgressActive(task) {
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      if (!['assigned', 'in_progress', 'blocked'].includes(task.status)) {
+        throw new HubError(`任务当前是「${TASK_STATUS_LABELS[task.status] || task.status}」，只有执行中的任务可以登记或处理协作进度`, 'task/progress-not-active', 400);
+      }
+    },
+
+    assertTaskProgressParticipant(c, task, sessionId) {
+      if (!c.agent) {
+        if (c.actor?.kind !== 'user') throw new HubError('只有任务执行者、已接受协作者或用户可以操作协作进度', 'task/progress-forbidden', 403);
+        return 'user';
+      }
+      if (!sessionId || c.agent.id !== sessionId) throw new HubError('只能以当前会话身份操作协作进度', 'task/progress-forbidden', 403);
+      const role = this.sessionRoleInTask(task, sessionId);
+      if (!role) throw new HubError('只有任务执行者或已接受协作者可以操作协作进度', 'task/progress-forbidden', 403);
+      return role;
+    },
+
+    actorLabelForProgress(c, sessionId) {
+      return c.actor?.label || (c.agent ? `会话 ${shortSession(sessionId || c.agent.id)}` : '用户');
+    },
+
+    buildCoordinationWakeText(task, waits) {
+      const signals = new Map((task.collaborationSignals || []).map((signal) => [signal.key, signal]));
+      const lines = ['[任务中心] 你等待的协作进度已满足，请继续之前的工作：'];
+      for (const wait of waits) {
+        lines.push(`- 任务 ${task.id}「${task.title}」的等待 ${wait.id}（${wait.mode === 'any' ? '任一条件到达' : '全部条件到达'}）`);
+        const conditions = (wait.conditions || []).map((key) => {
+          const signal = signals.get(key);
+          return `「${signal?.title || key}」${signal?.status === 'reached' ? '已到达' : '未到达'}`;
+        });
+        lines.push(`  条件：${conditions.join('、')}`);
+        for (const key of wait.conditions || []) {
+          const signal = signals.get(key);
+          if (signal?.status !== 'reached') continue;
+          const who = signal.reachedByLabel || (signal.reachedBy ? `会话 ${shortSession(signal.reachedBy)}` : '用户');
+          lines.push(`  已到达进度：${signal.title || signal.key}${signal.reachedNote ? `：${signal.reachedNote}` : ''}（${who}）`);
+        }
+        if (wait.resumeHint) lines.push(`  继续提示：${wait.resumeHint}`);
+      }
+      lines.push('请在原会话上下文中只处理这些进度解锁的未完成工作，不要重复已完成部分；如还需要新的进度，请重新用 wait_for 登记。本次唤醒只发送一次，无需回复确认。');
+      return lines.join('\n');
+    },
+
+    async deliverCoordinationWake(sessionId, text, requestId) {
+      const controller = this.ctx.sessionController;
+      if (!controller) throw new HubError('会话服务不可用，无法唤醒等待会话', 'task/wake-unavailable', 400);
+      const canPrompt = typeof controller.prompt === 'function';
+      let resolvedAgent = null;
+      if (typeof controller.resolveAgent === 'function') {
+        const result = await controller.resolveAgent(sessionId);
+        if (result?.error || !result?.agent) {
+          throw new HubError(`目标会话不可用：${result?.error?.message || result?.error?.code || '没有可用的 Agent'}`, 'task/wake-unavailable', 400);
+        }
+        resolvedAgent = result.agent;
+      }
+      if (canPrompt) {
+        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(30000)
+          : new AbortController().signal;
+        await controller.prompt({
+          requestId,
+          sessionId,
+          mode: 'queue',
+          content: [{ type: 'text', text }],
+        }, signal);
+        return { via: 'sessionController.prompt' };
+      }
+      if (!resolvedAgent) throw new HubError('当前 DSH 版本不支持唤醒普通会话', 'task/wake-unavailable', 400);
+      if (typeof resolvedAgent.followup !== 'function') throw new HubError('目标会话不支持接收唤醒消息', 'task/wake-unavailable', 400);
+      resolvedAgent.followup({ id: requestId, role: 'user', content: [{ type: 'text', text }], source: { kind: 'workspace-hub' } });
+      return { via: 'agent.followup' };
+    },
+
+    async deliverTaskWakes(c, task, waits) {
+      const state = c.state;
+      const groups = new Map();
+      for (const wait of waits || []) {
+        if (!wait?.sessionId || wait.status !== 'satisfied') continue;
+        if (!groups.has(wait.sessionId)) groups.set(wait.sessionId, []);
+        groups.get(wait.sessionId).push(wait);
+      }
+      const results = [];
+      for (const [sessionId, group] of groups) {
+        const now = nowIso();
+        for (const wait of group) {
+          wait.wakeAttempts = (Number(wait.wakeAttempts) || 0) + 1;
+          wait.lastWakeAt = now;
+        }
+        const requestId = crypto.randomUUID();
+        const text = this.buildCoordinationWakeText(task, group);
+        try {
+          const delivery = await this.deliverCoordinationWake(sessionId, text, requestId);
+          for (const wait of group) {
+            wait.status = 'woken';
+            wait.wokenAt = now;
+            wait.updatedAt = now;
+            wait.wakeError = '';
+            wait.wakeRequestId = requestId;
+            wait.wakeVia = delivery.via;
+          }
+          this.log(state, c, {
+            type: 'task',
+            action: 'collaboration-wake',
+            level: 'key',
+            label: '任务 · 唤醒等待会话',
+            title: `${task.id} 唤醒会话 ${shortSession(sessionId)}`,
+            description: `等待 ${group.map((wait) => wait.id).join('、')} 条件已满足；通过 ${delivery.via} 投递；继续提示：${group.map((wait) => wait.resumeHint).filter(Boolean).join(' / ') || '无'}`,
+            taskId: task.id,
+            sessionId,
+            requirementId: task.requirementId || undefined,
+          });
+          results.push({ sessionId, waitIds: group.map((wait) => wait.id), ok: true, via: delivery.via });
+        } catch (error) {
+          const message = error?.message || String(error);
+          for (const wait of group) {
+            wait.updatedAt = now;
+            wait.wakeError = message;
+          }
+          this.log(state, c, {
+            type: 'task',
+            action: 'collaboration-wake-failed',
+            level: 'key',
+            label: '任务 · 唤醒失败',
+            title: `${task.id} 唤醒会话 ${shortSession(sessionId)} 失败`,
+            description: `等待 ${group.map((wait) => wait.id).join('、')} 条件已满足，但唤醒失败：${message}。状态保留为已满足，等待人工重试或取消。`,
+            taskId: task.id,
+            sessionId,
+            requirementId: task.requirementId || undefined,
+          });
+          if (Array.isArray(c.warnings)) c.warnings.push(`唤醒会话 ${shortSession(sessionId)} 失败：${message}`);
+          results.push({ sessionId, waitIds: group.map((wait) => wait.id), ok: false, error: message });
+        }
+      }
+      return results;
+    },
+
+    async defineTaskProgress(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      this.assertTaskProgressActive(task);
+      this.ensureTaskProgressLists(task);
+      const key = this.progressKeyOf(p.progress_key || p.key || p.signal);
+      if (!key) throw new HubError('需要进度点标识（progress_key），例如 api-contract-ready', 'task/progress-key-required', 400);
+      const sid = c.agent?.id || clean(p.session_id) || '';
+      this.assertTaskProgressParticipant(c, task, sid);
+      const title = (clean(p.progress_title || p.title) || key).slice(0, 120);
+      const description = clean(p.progress_description || p.description).slice(0, 1000);
+      let ownerId = clean(p.owner_session_id);
+      if (ownerId) {
+        if (c.agent && ownerId !== c.agent.id && task.executor?.sessionId !== c.agent.id) {
+          throw new HubError('只有执行者或用户可以指定其他会话负责该进度点', 'task/progress-forbidden', 403);
+        }
+        if (ownerId !== c.agent?.id) await this.sessionInWorkspace(c, ownerId);
+      }
+      const now = nowIso();
+      let signal = task.collaborationSignals.find((item) => item.key === key);
+      if (signal) {
+        const canManage = !c.agent || task.executor?.sessionId === c.agent.id || signal.ownerSessionId === c.agent.id || !signal.ownerSessionId;
+        if (!canManage) throw new HubError('只有执行者、进度点归属会话或用户可以修改这个进度点', 'task/progress-forbidden', 403);
+        if (clean(p.progress_title || p.title)) signal.title = title;
+        if (description) signal.description = description;
+        if (ownerId && !signal.ownerSessionId) signal.ownerSessionId = ownerId;
+        else if (!signal.ownerSessionId && c.agent) signal.ownerSessionId = c.agent.id;
+        signal.updatedAt = now;
+        task.updatedAt = now;
+        return { task: this.compactTask(state, task), signal: { ...signal }, created: false };
+      }
+      signal = {
+        id: store.nextId(state, 'SG'),
+        taskId: task.id,
+        key,
+        title,
+        description,
+        ownerSessionId: ownerId || (c.agent?.id || null),
+        createdBy: c.agent?.id || 'user',
+        createdByLabel: this.actorLabelForProgress(c, sid),
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+        reachedAt: null,
+        reachedBy: null,
+        reachedByLabel: '',
+        reachedNote: '',
+      };
+      task.collaborationSignals.push(signal);
+      task.updatedAt = now;
+      this.log(state, c, {
+        type: 'task',
+        action: 'progress-defined',
+        level: 'key',
+        label: '任务 · 定义协作进度点',
+        title: `${task.id} 定义进度点「${signal.title}」`,
+        description: `进度标识：${key}${signal.ownerSessionId ? `；归属：会话 ${shortSession(signal.ownerSessionId)}` : ''}${description ? `；说明：${truncate(description, 240)}` : ''}`,
+        taskId: task.id,
+        sessionId: signal.ownerSessionId || undefined,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task), signal: { ...signal }, created: true };
+    },
+
+    async signalTaskProgress(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      this.assertTaskProgressActive(task);
+      this.ensureTaskProgressLists(task);
+      const key = this.progressKeyOf(p.progress_key || p.key || p.signal);
+      if (!key) throw new HubError('需要进度点标识（progress_key）', 'task/progress-key-required', 400);
+      if (c.agent) this.assertTaskProgressParticipant(c, task, c.agent.id);
+      else if (c.actor?.kind !== 'user') throw new HubError('只有任务执行者、已接受协作者或用户可以标记进度到达', 'task/progress-forbidden', 403);
+      const note = clean(p.note || p.progress_note).slice(0, 2000);
+      const now = nowIso();
+      let signal = task.collaborationSignals.find((item) => item.key === key);
+      if (!signal) {
+        const ownerId = c.agent?.id || clean(p.owner_session_id) || null;
+        signal = {
+          id: store.nextId(state, 'SG'),
+          taskId: task.id,
+          key,
+          title: (clean(p.progress_title || p.title) || key).slice(0, 120),
+          description: clean(p.progress_description || p.description).slice(0, 1000),
+          ownerSessionId: ownerId,
+          createdBy: c.agent?.id || 'user',
+          createdByLabel: this.actorLabelForProgress(c, c.agent?.id || ''),
+          status: 'pending',
+          createdAt: now,
+          updatedAt: now,
+          reachedAt: null,
+          reachedBy: null,
+          reachedByLabel: '',
+          reachedNote: '',
+        };
+        task.collaborationSignals.push(signal);
+      }
+      const canSignal = !c.agent || task.executor?.sessionId === c.agent.id || signal.ownerSessionId === c.agent.id;
+      if (!canSignal) throw new HubError('只有执行者、该进度点的归属会话或用户可以标记到达；协作者请先用 define_progress 认领这个进度点', 'task/progress-forbidden', 403);
+      if (signal.status === 'reached') {
+        return { task: this.compactTask(state, task), signal: { ...signal }, already: true, wakes: [] };
+      }
+      if (clean(p.progress_title || p.title)) signal.title = (clean(p.progress_title || p.title)).slice(0, 120);
+      signal.status = 'reached';
+      signal.reachedAt = now;
+      signal.reachedBy = c.agent?.id || 'user';
+      signal.reachedByLabel = this.actorLabelForProgress(c, c.agent?.id || '');
+      signal.reachedNote = note;
+      signal.updatedAt = now;
+      task.updatedAt = now;
+
+      const satisfied = [];
+      for (const wait of task.collaborationWaits) {
+        if (wait.status !== 'waiting') continue;
+        const conditions = Array.isArray(wait.conditions) ? wait.conditions : [];
+        const states = conditions.map((conditionKey) => task.collaborationSignals.find((item) => item.key === conditionKey)?.status === 'reached');
+        const reached = wait.mode === 'any' ? states.some(Boolean) : states.length > 0 && states.every(Boolean);
+        if (!reached) continue;
+        wait.status = 'satisfied';
+        wait.satisfiedAt = now;
+        wait.updatedAt = now;
+        satisfied.push(wait);
+      }
+
+      this.log(state, c, {
+        type: 'task',
+        action: 'progress-reached',
+        level: 'key',
+        label: '任务 · 协作进度到达',
+        title: `${task.id} 进度点「${signal.title}」已到达`,
+        description: `${note ? `说明：${truncate(note, 300)}；` : ''}标记：${signal.reachedByLabel}${satisfied.length > 0 ? `；满足等待 ${satisfied.map((wait) => wait.id).join('、')}` : '；当前没有等待因此不需要唤醒'}`,
+        taskId: task.id,
+        sessionId: c.agent?.id || undefined,
+        requirementId: task.requirementId || undefined,
+      });
+      const wakes = satisfied.length > 0 ? await this.deliverTaskWakes(c, task, satisfied) : [];
+      return { task: this.compactTask(state, task), signal: { ...signal }, already: false, wakes };
+    },
+
+    async waitTaskProgress(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      this.assertTaskProgressActive(task);
+      this.ensureTaskProgressLists(task);
+      if (!c.agent) throw new HubError('等待进度只能由任务执行者或已接受协作者会话登记', 'task/wait-forbidden', 403);
+      const sid = c.agent.id;
+      if (clean(p.session_id) && clean(p.session_id) !== sid) throw new HubError('只能为当前会话登记等待', 'task/wait-forbidden', 403);
+      if (!this.sessionRoleInTask(task, sid)) throw new HubError('只有任务执行者或已接受协作者可以登记等待', 'task/wait-forbidden', 403);
+      const raw = Array.isArray(p.signals) ? p.signals : (typeof p.signals === 'string' ? p.signals.split(/[\s,，;；]+/) : []);
+      const keys = [...new Set(raw.map((value) => this.progressKeyOf(value)).filter(Boolean))].slice(0, 20);
+      if (keys.length === 0) throw new HubError('需要至少一个等待的进度点（signals 数组）', 'task/wait-signals-required', 400);
+      const mode = clean(p.wait_mode).toLowerCase() === 'any' ? 'any' : 'all';
+      const resumeHint = clean(p.resume_hint || p.resumeHint || '').slice(0, 1000) || '请根据已到达的进度继续之前未完成的工作。';
+      const existing = task.collaborationWaits.find((wait) => wait.sessionId === sid && ['waiting', 'satisfied'].includes(wait.status));
+      if (existing) {
+        return {
+          task: this.compactTask(state, task),
+          wait: { ...existing },
+          already: true,
+          waiting: existing.status === 'waiting',
+          message: existing.status === 'satisfied'
+            ? '本会话在该任务已有一条条件满足但尚未成功唤醒的等待；可请用户或执行者 retry_wake，或 cancel_wait 后重新登记。'
+            : '本会话在该任务已有一条等待中的登记；条件满足后会自动唤醒，不会重复登记。',
+        };
+      }
+      const now = nowIso();
+      for (const key of keys) {
+        if (task.collaborationSignals.some((item) => item.key === key)) continue;
+        task.collaborationSignals.push({
+          id: store.nextId(state, 'SG'),
+          taskId: task.id,
+          key,
+          title: key,
+          description: '',
+          ownerSessionId: null,
+          createdBy: sid,
+          createdByLabel: this.actorLabelForProgress(c, sid),
+          status: 'pending',
+          createdAt: now,
+          updatedAt: now,
+          reachedAt: null,
+          reachedBy: null,
+          reachedByLabel: '',
+          reachedNote: '',
+        });
+      }
+      const conditions = keys.map((key) => task.collaborationSignals.find((item) => item.key === key));
+      const reachedStates = conditions.map((signal) => signal.status === 'reached');
+      const satisfiedNow = mode === 'any' ? reachedStates.some(Boolean) : reachedStates.every(Boolean);
+      const signalViews = conditions.map((signal) => ({ key: signal.key, title: signal.title, status: signal.status }));
+      if (satisfiedNow) {
+        task.updatedAt = now;
+        this.log(state, c, {
+          type: 'task',
+          action: 'collaboration-wait-already-satisfied',
+          level: 'detail',
+          label: '任务 · 等待条件已满足',
+          title: `会话 ${shortSession(sid)} 检查等待条件时已满足`,
+          description: `任务 ${task.id} 的等待条件（${mode === 'any' ? '任一' : '全部'}）：${conditions.map((signal) => `${signal.title}（${signal.status === 'reached' ? '已到达' : '未到达'}）`).join('、')}；不创建等待，也不自我唤醒。`,
+          taskId: task.id,
+          sessionId: sid,
+          requirementId: task.requirementId || undefined,
+        });
+        return {
+          task: this.compactTask(state, task),
+          wait: null,
+          already: false,
+          waiting: false,
+          satisfiedImmediately: true,
+          signals: signalViews,
+          message: '等待条件已经满足，无需登记等待；请直接继续当前工作。',
+        };
+      }
+      const wait = {
+        id: store.nextId(state, 'WT'),
+        taskId: task.id,
+        sessionId: sid,
+        mode,
+        conditions: keys,
+        status: 'waiting',
+        resumeHint,
+        createdAt: now,
+        createdBy: sid,
+        createdByLabel: this.actorLabelForProgress(c, sid),
+        updatedAt: now,
+        satisfiedAt: null,
+        wokenAt: null,
+        cancelledAt: null,
+        cancelReason: '',
+        wakeAttempts: 0,
+        wakeError: '',
+        lastWakeAt: null,
+      };
+      task.collaborationWaits.push(wait);
+      task.updatedAt = now;
+      this.log(state, c, {
+        type: 'task',
+        action: 'collaboration-wait',
+        level: 'key',
+        label: '任务 · 登记协作等待',
+        title: `会话 ${shortSession(sid)} 在 ${task.id} 登记等待`,
+        description: `等待条件（${mode === 'any' ? '任一到达' : '全部到达'}）：${signalViews.map((signal) => `${signal.title}（${signal.status === 'reached' ? '已到达' : '未到达'}）`).join('、')}；继续提示：${resumeHint}`,
+        taskId: task.id,
+        sessionId: sid,
+        requirementId: task.requirementId || undefined,
+      });
+      return {
+        task: this.compactTask(state, task),
+        wait: { ...wait },
+        already: false,
+        waiting: true,
+        satisfiedImmediately: false,
+        signals: signalViews,
+        message: '已登记等待。等待期间保持空闲即可，不要轮询；条件满足后 Hub 会唤醒本会话，不会自动超时或处理死锁。',
+      };
+    },
+
+    async cancelTaskWait(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      this.ensureTaskProgressLists(task);
+      const waitId = clean(p.wait_id || p.id);
+      if (!waitId) throw new HubError('需要指定等待记录（wait_id）', 'task/wait-id-required', 400);
+      const wait = task.collaborationWaits.find((item) => item.id === waitId);
+      if (!wait) throw new HubError('未找到该等待记录', 'task/wait-not-found', 404);
+      if (c.agent) {
+        const allowed = wait.sessionId === c.agent.id || task.executor?.sessionId === c.agent.id;
+        if (!allowed) throw new HubError('只有等待者本人、执行者或用户可以取消这个等待', 'task/wait-forbidden', 403);
+      } else if (c.actor?.kind !== 'user') {
+        throw new HubError('只有等待者本人、执行者或用户可以取消这个等待', 'task/wait-forbidden', 403);
+      }
+      if (wait.status === 'cancelled') return { task: this.compactTask(state, task), wait: { ...wait }, already: true };
+      if (wait.status === 'woken') throw new HubError('该等待已经唤醒完成，不能取消', 'task/wait-already-woken', 400);
+      const now = nowIso();
+      const reason = clean(p.reason).slice(0, 300) || (c.agent ? `由会话 ${shortSession(c.agent.id)} 取消` : '由用户取消');
+      wait.status = 'cancelled';
+      wait.cancelledAt = now;
+      wait.cancelReason = reason;
+      wait.updatedAt = now;
+      task.updatedAt = now;
+      this.log(state, c, {
+        type: 'task',
+        action: 'collaboration-wait-cancelled',
+        level: 'key',
+        label: '任务 · 取消协作等待',
+        title: `取消等待 ${wait.id}（${task.id}）`,
+        description: `等待会话：会话 ${shortSession(wait.sessionId)}；原因：${reason}；取消后不会再唤醒该次等待。`,
+        taskId: task.id,
+        sessionId: wait.sessionId,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task), wait: { ...wait } };
+    },
+
+    async retryTaskWake(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      this.ensureTaskProgressLists(task);
+      const waitId = clean(p.wait_id || p.id);
+      if (!waitId) throw new HubError('需要指定等待记录（wait_id）', 'task/wait-id-required', 400);
+      const wait = task.collaborationWaits.find((item) => item.id === waitId);
+      if (!wait) throw new HubError('未找到该等待记录', 'task/wait-not-found', 404);
+      if (c.agent) {
+        const allowed = wait.sessionId === c.agent.id || task.executor?.sessionId === c.agent.id;
+        if (!allowed) throw new HubError('只有等待者本人、执行者或用户可以重试唤醒', 'task/wait-forbidden', 403);
+      } else if (c.actor?.kind !== 'user') {
+        throw new HubError('只有等待者本人、执行者或用户可以重试唤醒', 'task/wait-forbidden', 403);
+      }
+      if (wait.status === 'woken') return { task: this.compactTask(state, task), wait: { ...wait }, already: true, woken: true };
+      if (wait.status !== 'satisfied') throw new HubError('只有条件已满足但尚未唤醒的等待可以重试', 'task/wait-not-satisfied', 400);
+      const wakes = await this.deliverTaskWakes(c, task, [wait]);
+      task.updatedAt = nowIso();
+      return { task: this.compactTask(state, task), wait: { ...wait }, already: false, woken: wait.status === 'woken', wakes };
     },
 
     // ---------------------------------------------------------------- create/claim work from a session (C and B)

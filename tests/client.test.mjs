@@ -271,5 +271,34 @@ check('empty worktree fields are no longer rendered', !/未绑定分支/.test(so
 check('batch helpers accept only terminal unarchived tasks for archive', test.canBulkArchiveTask({ status: 'done' }) && test.canBulkArchiveTask({ status: 'cancelled' }) && test.canBulkArchiveTask({ status: 'failed' }) && !test.canBulkArchiveTask({ status: 'in_progress' }) && !test.canBulkArchiveTask({ status: 'done', archivedAt: 'x' }));
 check('batch helper accepts archived tasks for restore', test.canBulkRestoreTask({ archivedAt: 'x' }) && !test.canBulkRestoreTask({ archivedAt: null }));
 
+const progressTask = {
+  id: 'T-9', title: '协同进度任务', status: 'in_progress',
+  collaborationSignals: [
+    { id: 'SG-1', key: 'api-ready', title: '接口契约已确认', status: 'reached', reachedAt: '2026-01-03T00:00:00Z' },
+    { id: 'SG-2', key: 'c-part', title: '回归用例就绪', status: 'pending' },
+  ],
+  collaborationWaits: [
+    { id: 'WT-1', taskId: 'T-9', sessionId: 's1', mode: 'all', conditions: ['api-ready', 'c-part'], status: 'waiting', resumeHint: '拿到回归后继续' },
+    { id: 'WT-2', taskId: 'T-9', sessionId: 's2', mode: 'any', conditions: ['api-ready'], status: 'satisfied', wakeError: '目标会话不可用' },
+    { id: 'WT-3', taskId: 'T-9', sessionId: 's1', mode: 'any', conditions: ['c-part'], status: 'woken' },
+  ],
+};
+const progressTaskArchived = { id: 'T-10', archivedAt: 'x', collaborationSignals: [{ key: 'x' }], collaborationWaits: [{ id: 'WT-9', sessionId: 's1', status: 'waiting' }] };
+check('task progress helpers default old tasks to empty arrays and keep signal/wait records', test.taskProgressSignals({}).length === 0 && test.taskCollabWaits(null).length === 0
+  && test.taskProgressSignals(progressTask).length === 2 && test.taskCollabWaits(progressTask)[0].id === 'WT-1');
+check('wait status helper distinguishes waiting, satisfied with error, woken and cancelled', test.collabWaitStatusInfo({ status: 'waiting' }).label === '等待中'
+  && test.collabWaitStatusInfo({ status: 'satisfied' }).label === '条件已满足'
+  && test.collabWaitStatusInfo({ status: 'satisfied', wakeError: 'x' }).label === '唤醒失败' && test.collabWaitStatusInfo({ status: 'satisfied', wakeError: 'x' }).tone === 'red'
+  && test.collabWaitStatusInfo({ status: 'woken' }).label === '已唤醒' && test.COLLAB_WAIT_STATUS.cancelled.label === '已取消');
+const waitsForS1 = test.collaborationWaitsForSession({ tasks: [progressTask, progressTaskArchived] }, 's1');
+check('session wait helper surfaces only active waits for this session and excludes archived tasks and woken waits', waitsForS1.length === 1 && waitsForS1[0].wait.id === 'WT-1'
+  && test.collaborationWaitsForSession({ tasks: [progressTask] }, 's2').length === 1 && test.collaborationWaitsForSession({ tasks: [progressTask] }, 's2')[0].wait.id === 'WT-2'
+  && test.collaborationWaitsForSession({ tasks: [progressTask] }, 's3').length === 0, waitsForS1.map((row) => row.wait.id));
+check('task detail renders progress points and waits with user controls for marking, retrying and cancelling', /'协作进度点'/.test(source) && /'协作等待'/.test(source)
+  && /task\.signal_progress/.test(source) && /'标记到达（用户）'/.test(source) && /task\.retry_wake/.test(source) && /task\.cancel_wait/.test(source)
+  && /不自动超时，卡住时由人工标记到达、重试或取消/.test(source) && /progressSignals\.slice\(0, 20\)/.test(source));
+check('session panel renders a waiting card for this session with a cancel action', /const waitsForMe = collaborationWaitsForSession\(state, sessionId\)/.test(source)
+  && /'本会话正在等待（'/.test(source) && /'取消等待'/.test(source) && /wait\.wakeError \? '唤醒失败：'/.test(source) && /waitForMe/.test(source) === false);
+
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);

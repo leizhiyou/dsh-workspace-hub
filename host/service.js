@@ -495,6 +495,11 @@ export class HubService {
       case 'task.accept_invite': return this.acceptTaskInvite(c);
       case 'task.decline_invite': return this.declineTaskInvite(c);
       case 'task.leave_collaboration': return this.leaveTaskCollaboration(c);
+      case 'task.define_progress': return this.defineTaskProgress(c);
+      case 'task.signal_progress': return this.signalTaskProgress(c);
+      case 'task.wait_for': return this.waitTaskProgress(c);
+      case 'task.cancel_wait': return this.cancelTaskWait(c);
+      case 'task.retry_wake': return this.retryTaskWake(c);
       // ---- sessions / memories / collaboration ----
       case 'session.turn': return this.sessionTurn(c);
       case 'session.ignore': return this.ignoreSession(c);
@@ -790,6 +795,8 @@ export class HubService {
       collaborators: Array.isArray(task.collaborators) ? task.collaborators.map((x) => ({ ...x })) : [],
       collaborationInvites: Array.isArray(task.collaborationInvites) ? task.collaborationInvites.map((x) => ({ ...x })) : [],
       collaborationWatches: Array.isArray(task.collaborationWatches) ? task.collaborationWatches.map((x) => ({ ...x })) : [],
+      collaborationSignals: Array.isArray(task.collaborationSignals) ? task.collaborationSignals.map((x) => ({ ...x })) : [],
+      collaborationWaits: Array.isArray(task.collaborationWaits) ? task.collaborationWaits.map((x) => ({ ...x })) : [],
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       submittedAt: task.submittedAt || null,

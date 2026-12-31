@@ -198,6 +198,8 @@ export function installTaskActions(HubService) {
         blocked: null,
         collaborationInvites: [],
         collaborationWatches: [],
+        collaborationSignals: [],
+        collaborationWaits: [],
         failure: null,
         createdAt: now,
         updatedAt: now,

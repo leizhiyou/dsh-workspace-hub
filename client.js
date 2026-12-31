@@ -1324,6 +1324,33 @@ window.__ModuleLoader__.load({
       }
       return out.sort((a, b) => String(b.watch.createdAt || '').localeCompare(String(a.watch.createdAt || '')));
     }
+    const COLLAB_WAIT_STATUS = {
+      waiting: { label: '等待中', tone: 'amber' },
+      satisfied: { label: '条件已满足', tone: 'amber' },
+      woken: { label: '已唤醒', tone: 'good' },
+      cancelled: { label: '已取消', tone: undefined },
+    };
+    function taskProgressSignals(task) {
+      return asArray(task && task.collaborationSignals);
+    }
+    function taskCollabWaits(task) {
+      return asArray(task && task.collaborationWaits);
+    }
+    function collabWaitStatusInfo(wait) {
+      const status = wait && wait.status;
+      if (status === 'satisfied' && wait.wakeError) return { label: '唤醒失败', tone: 'red' };
+      return COLLAB_WAIT_STATUS[status] || { label: status || '等待', tone: undefined };
+    }
+    function collaborationWaitsForSession(state, sessionId) {
+      const out = [];
+      for (const task of asArray(state && state.tasks)) {
+        if (!task || task.archivedAt) continue;
+        for (const wait of asArray(task.collaborationWaits)) {
+          if (wait.sessionId === sessionId && ['waiting', 'satisfied'].includes(wait.status)) out.push({ task, wait });
+        }
+      }
+      return out.sort((a, b) => String(b.wait.updatedAt || b.wait.createdAt || '').localeCompare(String(a.wait.updatedAt || a.wait.createdAt || '')));
+    }
     function collaborationCandidateList(state, task, sessions) {
       if (!task) return [];
       const req = task.requirementId ? asArray(state && state.requirements).find((r) => r.id === task.requirementId) || null : null;
@@ -3622,6 +3649,10 @@ window.__ModuleLoader__.load({
       const collaborators = asArray(task.collaborators);
       const pendingCollabInvites = taskPendingInvites(task);
       const watchingCollabs = taskWatchingWatches(task);
+      const progressSignals = taskProgressSignals(task);
+      const progressWaits = taskCollabWaits(task);
+      const progressSignalByKey = new Map(progressSignals.map((signal) => [signal.key, signal]));
+      const progressActive = !task.archivedAt && ['assigned', 'in_progress', 'blocked'].includes(task.status);
       const collabHistory = asArray(task.collaborationInvites)
         .filter((i) => ['declined', 'withdrawn', 'left', 'removed'].includes(i.status))
         .slice()
@@ -3703,6 +3734,78 @@ window.__ModuleLoader__.load({
         const rec = asArray(state.sessionRecords).find((r) => r.id === id);
         return (s && s.title) || (rec && rec.title) || shortId(id);
       };
+      const progressConditionsText = (wait) => asArray(wait && wait.conditions).map((key) => {
+        const signal = progressSignalByKey.get(key);
+        return '「' + (signal ? signal.title || signal.key : key) + '」' + (signal && signal.status === 'reached' ? '已到达' : '未到达');
+      }).join('、') || '（无）';
+      const progressWaitRank = (wait) => (wait.status === 'satisfied' ? 0 : wait.status === 'waiting' ? 1 : 2);
+      const visibleProgressWaits = progressWaits.slice().sort((a, b) => (progressWaitRank(a) - progressWaitRank(b)) || String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+      const collabProgressNode = (progressSignals.length > 0 || progressWaits.length > 0)
+        ? h(React.Fragment, null,
+            h('div', { className: 'wh-collab-subhead' },
+              h('b', {}, '协作进度点'), h('span', {}, String(progressSignals.length)),
+              h('span', { style: { marginLeft: 'auto' } }, '进度点不是任务节点；到达后唤醒等待者，不改变任务状态'),
+            ),
+            progressSignals.length === 0
+              ? h('div', { className: 'wh-form-note' }, '尚无进度点。执行者或协作者可用 hub_task define_progress 定义开发进度，例如“接口契约已确认”。')
+              : h('div', { className: 'wh-collab-list' }, progressSignals.slice(0, 20).map((signal) => h('div', { key: signal.id || signal.key, className: 'wh-collab-row' },
+                  h('div', { className: 'wh-collab-row-top' },
+                    h(Chip, { tone: signal.status === 'reached' ? 'good' : 'amber' }, signal.status === 'reached' ? '已到达' : '等待到达'),
+                    h('b', { className: 'wh-collab-row-title' }, signal.title || signal.key),
+                    h('span', { className: 'wh-muted', style: { fontFamily: 'var(--wh-mono)' } }, signal.key),
+                    signal.ownerSessionId
+                      ? h('span', { className: 'wh-muted', style: { marginLeft: 'auto', fontSize: '9.5px' } }, '归属：' + sessionLabelOf(signal.ownerSessionId))
+                      : null,
+                  ),
+                  signal.description ? h('div', { className: 'wh-collab-row-meta' }, signal.description) : null,
+                  signal.status === 'reached'
+                    ? h('div', { className: 'wh-collab-row-meta' }, '到达：' + (signal.reachedByLabel || (signal.reachedBy === 'user' ? '用户' : signal.reachedBy ? '会话 ' + shortId(signal.reachedBy) : '未知')) + ' · ' + fmtDateTime(signal.reachedAt) + (signal.reachedNote ? ' · 说明：' + signal.reachedNote : ''))
+                    : h('div', { className: 'wh-collab-row-meta' }, '尚未到达' + (signal.description ? '' : '；到达时等待中的会话会收到一次唤醒。')),
+                  progressActive && signal.status !== 'reached'
+                    ? h('div', { className: 'wh-collab-row-actions' },
+                        h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => act('task.signal_progress', { task_id: task.id, progress_key: signal.key, progress_note: '由用户在任务详情标记到达。' }, '已标记进度到达') }, '标记到达（用户）'),
+                      )
+                    : null,
+                ))),
+            progressSignals.length > 20 ? h('div', { className: 'wh-form-note' }, '仅显示前 20 个进度点，其余请用工具或接口查看。') : null,
+            progressWaits.length > 0
+              ? h(React.Fragment, null,
+                  h('div', { className: 'wh-collab-subhead' },
+                    h('b', {}, '协作等待'), h('span', {}, String(progressWaits.filter((wait) => ['waiting', 'satisfied'].includes(wait.status)).length)),
+                    h('span', { style: { marginLeft: 'auto' } }, '空闲等待不消耗 token；不自动超时，卡住时由人工标记到达、重试或取消'),
+                  ),
+                  h('div', { className: 'wh-collab-list' }, visibleProgressWaits.slice(0, 12).map((wait) => {
+                    const info = collabWaitStatusInfo(wait);
+                    return h('div', { key: wait.id, className: 'wh-collab-row' + (wait.status === 'satisfied' ? ' pending' : '') },
+                      h('div', { className: 'wh-collab-row-top' },
+                        h(Chip, { tone: info.tone }, info.label),
+                        h('b', { className: 'wh-collab-row-title' }, '等待者：' + sessionLabelOf(wait.sessionId)),
+                        h('span', { className: 'wh-muted', style: { marginLeft: 'auto', fontSize: '9.5px' } }, wait.id + ' · ' + (wait.mode === 'any' ? '任一到达' : '全部到达')),
+                      ),
+                      h('div', { className: 'wh-collab-row-meta' }, '条件：' + progressConditionsText(wait)),
+                      wait.resumeHint ? h('div', { className: 'wh-collab-row-meta' }, '继续提示：' + wait.resumeHint) : null,
+                      h('div', { className: 'wh-collab-row-meta' },
+                        '登记：' + (wait.createdByLabel || sessionLabelOf(wait.createdBy || wait.sessionId)) + ' · ' + fmtDateTime(wait.createdAt)
+                        + (wait.satisfiedAt ? ' · 满足：' + fmtDateTime(wait.satisfiedAt) : '')
+                        + (wait.wokenAt ? ' · 唤醒：' + fmtDateTime(wait.wokenAt) + '（第 ' + (wait.wakeAttempts || 1) + ' 次）' : '')
+                        + (wait.cancelledAt ? ' · 取消：' + fmtDateTime(wait.cancelledAt) + (wait.cancelReason ? '（' + wait.cancelReason + '）' : '') : ''),
+                      ),
+                      wait.wakeError ? h('div', { className: 'wh-collab-row-meta', style: { color: 'var(--wh-red-text)' } }, '唤醒失败：' + wait.wakeError + '。可重试唤醒，或取消等待后人工解除。') : null,
+                      !task.archivedAt && ['waiting', 'satisfied'].includes(wait.status)
+                        ? h('div', { className: 'wh-collab-row-actions' },
+                            wait.status === 'satisfied'
+                              ? h('button', { type: 'button', className: 'wh-btn xs primary', disabled: busy, onClick: () => act('task.retry_wake', { task_id: task.id, wait_id: wait.id }, '已重试唤醒') }, wait.wakeError ? '重试唤醒' : '再次发送唤醒')
+                              : null,
+                            h('button', { type: 'button', className: 'wh-btn xs ghost', disabled: busy, onClick: () => act('task.cancel_wait', { task_id: task.id, wait_id: wait.id, reason: '由用户在任务详情取消等待' }, '已取消等待') }, '取消等待'),
+                          )
+                        : null,
+                    );
+                  })),
+                  visibleProgressWaits.length > 12 ? h('div', { className: 'wh-form-note' }, '仅显示最近 12 条等待记录，其余请用工具或接口查看。') : null,
+                )
+              : null,
+          )
+        : null;
       sections.push(h('section', { key: 'collab', className: 'wh-sec wh-collab-sec' },
         h('div', { className: 'wh-sec-head' },
           h('h3', { className: 'wh-sec-title' }, '协同与共享笔记'),
@@ -3765,6 +3868,7 @@ window.__ModuleLoader__.load({
               )),
             )
           : null,
+        collabProgressNode,
         collabCandidates.length > 0
           ? h('div', { className: 'wh-collab-add' },
               h('select', { className: 'wh-fselect', value: collabPick, 'aria-label': '选择要邀请或直接加入的会话', onChange: (e) => setCollabPick(e.target.value) },
@@ -8056,6 +8160,7 @@ window.__ModuleLoader__.load({
       const collabOnlyTasks = openTasks.filter((t) => asArray(t.collaborators).some((c) => c.sessionId === sessionId) && !myTaskIds.has(t.id));
       const pendingInvitesToMe = collaborationPendingForSession(state, sessionId);
       const watchingForMe = collaborationWatchingForSession(state, sessionId);
+      const waitsForMe = collaborationWaitsForSession(state, sessionId);
       const statusRank = { review: 0, in_progress: 1, blocked: 2, assigned: 3, failed: 4, done: 5, cancelled: 6 };
       const mainTasks = myTasks.slice().sort((a, b) => (statusRank[a.status] == null ? 9 : statusRank[a.status]) - (statusRank[b.status] == null ? 9 : statusRank[b.status]) || byUpdatedDesc(a, b));
       const claimableAll = openTasks.filter((t) => t.status === 'unclaimed');
@@ -8490,7 +8595,7 @@ window.__ModuleLoader__.load({
         });
       }
 
-      const inviteTasksNode = (pendingInvitesToMe.length > 0 || watchingForMe.length > 0)
+      const inviteTasksNode = (pendingInvitesToMe.length > 0 || watchingForMe.length > 0 || waitsForMe.length > 0)
         ? h('div', { className: 'wh-invite-block' },
             pendingInvitesToMe.map(({ task: itTask, invite }) => h('div', { key: 'invite:' + invite.id, className: 'wh-invite-card' },
               h('div', { className: 'wh-invite-card-top' },
@@ -8520,6 +8625,35 @@ window.__ModuleLoader__.load({
               h('div', { className: 'wh-invite-card-title' }, itTask.title),
               h('div', { className: 'wh-invite-card-reason' }, '登记原因：' + (watch.reason || '未填写') + '。任务有执行者后会自动发来邀请；现在还不能查看共享笔记或任务记忆。'),
             )),
+            waitsForMe.map(({ task: itTask, wait }) => {
+              const info = collabWaitStatusInfo(wait);
+              const signals = new Map(taskProgressSignals(itTask).map((signal) => [signal.key, signal]));
+              const conditions = asArray(wait.conditions).map((key) => {
+                const signal = signals.get(key);
+                return '「' + (signal ? signal.title || signal.key : key) + '」' + (signal && signal.status === 'reached' ? '已到达' : '未到达');
+              }).join('、');
+              return h('div', { key: 'wait:' + wait.id, className: 'wh-invite-card' },
+                h('div', { className: 'wh-invite-card-top' },
+                  h(Chip, { tone: info.tone }, info.label),
+                  h('span', { style: { fontFamily: 'var(--wh-mono)' } }, itTask.id),
+                  h(StatusText, { map: TASK_STATUS, value: itTask.status }),
+                  h('span', { style: { marginLeft: 'auto' } }, wait.id),
+                ),
+                h('div', {
+                  className: 'wh-invite-card-title', role: 'button', tabIndex: 0, title: '在任务中心查看 ' + itTask.id,
+                  onClick: () => jumpTask(itTask.id), onKeyDown: onEnterKey(() => jumpTask(itTask.id)),
+                }, itTask.title),
+                h('div', { className: 'wh-invite-card-reason' }, '本会话正在等待（' + (wait.mode === 'any' ? '任一到达' : '全部到达') + '）：' + (conditions || '（无）')),
+                wait.resumeHint ? h('div', { className: 'wh-invite-card-summary' }, '唤醒后继续：' + wait.resumeHint) : null,
+                wait.status === 'satisfied'
+                  ? h('div', { className: 'wh-invite-card-reason' }, wait.wakeError ? '唤醒失败：' + wait.wakeError + '。请让用户或执行者在任务详情重试唤醒，或取消本次等待。' : '条件已满足，正在等待唤醒投递；如长时间没有继续，请让用户或执行者重试唤醒。')
+                  : h('div', { className: 'wh-invite-card-reason' }, '保持空闲即可，不要轮询；条件满足后 Hub 会发来一次唤醒消息。'),
+                h('div', { className: 'wh-invite-card-actions' },
+                  h('button', { type: 'button', className: 'wh-btn xs ghost', disabled: busy, onClick: () => act('task.cancel_wait', { task_id: itTask.id, wait_id: wait.id, reason: '由本会话取消等待' }, '已取消等待') }, '取消等待'),
+                  h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => jumpTask(itTask.id) }, '查看任务'),
+                ),
+              );
+            }),
           )
         : null;
 
@@ -8695,6 +8829,11 @@ window.__ModuleLoader__.load({
         taskWatchingWatches,
         collaborationPendingForSession,
         collaborationWatchingForSession,
+        COLLAB_WAIT_STATUS,
+        taskProgressSignals,
+        taskCollabWaits,
+        collabWaitStatusInfo,
+        collaborationWaitsForSession,
         collaborationCandidateList,
         SessionLinks,
         collectMentionedObjects,

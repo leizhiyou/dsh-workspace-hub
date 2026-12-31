@@ -4,9 +4,9 @@
 
 本插件是本地 DSH bundle：Host 端提供工作区级任务中心的数据、状态机、派发与清理、Agent 工具和 UI 的 HTTP 接口；Client 端通过 DSH 已有扩展槽位加入界面，不替换宿主界面。
 
-> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准；v0.6 的会话私有记忆标题、结构化摘要、卡片折叠与可编辑提议以第 11 节为准；v0.7.0 的 AI 协同、层级记忆、共享审核与界面收敛（R-05），以及 v0.7.1/v0.7.2 的记忆文本版式调整以第 12 节为准。
+> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准；v0.6 的会话私有记忆标题、结构化摘要、卡片折叠与可编辑提议以第 11 节为准；v0.7.0 的 AI 协同、层级记忆、共享审核与界面收敛（R-05），v0.7.1/v0.7.2 的记忆文本版式调整，以及 v0.7.3 的协同进度点、等待与自动唤醒以第 12 节为准。
 
-- 包名：`@local/dsh-workspace-hub`，版本 `0.7.2`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
+- 包名：`@local/dsh-workspace-hub`，版本 `0.7.3`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
 - Host 入口：`host/index.js`（`inject = tools, webServer, workspaceRegistry, sessionController, agents, systemPrompt`；worktree 与 sessionSearch 等能力通过 `ctx.get` 可选获取）
 - Client 入口：`client.js`（`window.__ModuleLoader__.load`，只 `require('react')`）
 - 协议：`GET /workspace-hub-6b1e/state[?workspaceId=...]`；`POST /workspace-hub-6b1e/action`、`POST /search`、`POST /backup`、`POST /export`（POST 必须带 `x-workspace-hub: 1` 且为同源请求；路由默认复用 DSH 认证）
@@ -22,7 +22,7 @@
 | `host/actions-requirements.js` | 模块与需求 CRUD 及需求状态机、收口检查、三栏总结候选记忆、需求级 `acceptanceGuide` / `acceptanceOrder` 校验与保存、v0.4.2 需求归档联动与恢复 |
 | `host/actions-tasks.js` | 任务 CRUD、认领/指派/独立会话/子代理/并入、缺陷回归 `reportRegression`、节点、提交/验收/退回、重开/取消/失败/重试、单个与批量归档/恢复、清理、检查项、验收步骤（`setAcceptance` / `toggleAcceptanceStep`）与锁定/清空规则 |
 | `host/actions-memory.js` | 记忆的记住/提议/确认/编辑/替代/归档/恢复与设置更新 |
-| `host/actions-sessions.js` | v4：会话台账与关联、会话私有记忆、任务共享笔记、协作者、C 登记工作段与窄 B 内部动作、Fork 前缀识别与继承；v0.5：Hub 派发会话记录、Fork 人工确认来源、会话摘要候选；v0.6：记忆标题、按任务聚焦的摘要与手动会话摘要 |
+| `host/actions-sessions.js` | v4：会话台账与关联、会话私有记忆、任务共享笔记、协作者、C 登记工作段与窄 B 内部动作、Fork 前缀识别与继承；v0.5：Hub 派发会话记录、Fork 人工确认来源、会话摘要候选；v0.6：记忆标题、按任务聚焦的摘要与手动会话摘要；v0.7.3：任务进度点、等待登记、唤醒投递与人工重试/取消 |
 | `host/session-bridge.js` | v4 Host 事件接线：`agent/created` 注册 per-agent 记忆简报；`agent/pre-step` 记录用户轮次并刷新简报；`tools/result` 窄 B 兜底；镜像归档/恢复状态 |
 | `host/http.js` | 上述 HTTP 路由，接收 UI 请求并负责统一错误响应 |
 | `host/tools.js` | Agent 工具：`hub_board`、`hub_requirement`、`hub_task`、`hub_session`、`hub_memory`、`hub_module`、`hub_timeline`、`hub_history`、`hub_route`；`hub_task` / `hub_requirement` 暴露验收指引字段与面向人的写作约束，`hub_task` 支持任务笔记、协作者和批量 `archive_many` / `restore_many`，`hub_session` 处理私有记忆/共享/提议/摘要并暴露标题与写作规范 |
@@ -35,7 +35,8 @@
 | `tests/v07.test.mjs` | v0.7.2 需求收口总结五节结构、可选“本轮范围”、决策/任务逐点拆分、引用背景一行结论、旧总结与旧纯文本不改写回归；`node tests/v07.test.mjs` 可复跑 |
 | `tests/collab.test.mjs` | v0.7 AI 协同候选、邀请、待协同自动补发、接受/拒绝/撤回/退出/直接加入、共享内容可见性与审计事件回归；`node tests/collab.test.mjs` 可复跑 |
 | `tests/notes.test.mjs` | v0.7.2 共享笔记来源与审核状态、待确认可见性、提交兜底、任务记忆分节与「协作笔记」汇总、私有记忆按需共享回归；`node tests/notes.test.mjs` 可复跑 |
-| `tests/client.test.mjs` | 客户端纯函数/组件回归：执行关系标签、编号展开、描述小节与多级层级解析、项目记忆模板与折叠渲染、记忆标题/预览/折叠判断、批量可选状态、共享顶部 toast 的 overlay 注册与位置、会话关联当前/历史分组；`node tests/client.test.mjs` 可复跑 |
+| `tests/coordination.test.mjs` | v0.7.3 协同进度点、等待登记、all/any 条件、单次唤醒、合并投递、失败重试、人工取消、权限与任务状态边界回归；`node tests/coordination.test.mjs` 可复跑 |
+| `tests/client.test.mjs` | 客户端纯函数/组件回归：执行关系标签、编号展开、描述小节与多级层级解析、项目记忆模板与折叠渲染、记忆标题/预览/折叠判断、批量可选状态、共享顶部 toast 的 overlay 注册与位置、会话关联当前/历史分组、协作等待筛选与进度/等待界面控件；`node tests/client.test.mjs` 可复跑 |
 
 ### 工作区解析
 
@@ -162,7 +163,7 @@
 
 ## 5. HTTP 接口
 
-- `GET /state`：返回 `{ ok, version: '0.7.2', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
+- `GET /state`：返回 `{ ok, version: '0.7.3', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
 - `POST /action`：`{ workspaceId, action, payload }`；需要请求头 `x-workspace-hub: 1`；返回完整状态加 `result`；动作名以 `module.`、`requirement.`、`task.`、`memory.`、`session.`、`settings.` 开头，对应 Host 方法（v0.3 的验收动作/字段保留；v0.4 新增 `task.add_note/add_collaborator/remove_collaborator` 与 `session.turn/ignore/add_memory/propose_memory/share_memory/register_task/auto_task/set_archived/resolve_fork`）。
 - `POST /search`：`{ workspaceId, query, limit?, fields?, module_id?, time_range?, from?, to?, include_archived? }`；需要请求头 `x-workspace-hub: 1`；`time_range` 为 `24h / 7d / 30d`（或 `all`）；若给出数值 `from` / `to`（毫秒时间戳，均为闭区间边界）则优先按 `eventTime` 范围过滤；`include_archived` 默认包含归档会话（传 `false` 排除），`fields` 限 `title / prompt / response / thinking / tool-call / tool-result`。返回命中条目（标题、cwd、时间、归档标记、`match` 的片段/字段/序号/高亮、`relations`：关联任务/需求/模块/记忆、`hasMore`、`complete`、`available`）。
 - `POST /backup`：需要 `x-workspace-hub: 1`；忽略请求体；返回 `{ ok: true, backup: { file, at, size } }`。
@@ -353,9 +354,9 @@
 
 ### 10.7 验证与边界
 
-- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/v06.test.mjs`：26/26；`node tests/v07.test.mjs`：12/12；`node tests/collab.test.mjs`：44/44；`node tests/notes.test.mjs`：33/33；`node tests/client.test.mjs`：48/48（含 v0.7 的 4 项 toast、4 项关联分组、10 项层级解析/记忆模板/折叠检查、3 项协同候选/状态检查与 3 项共享笔记辅助/审核检查）；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
+- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/v06.test.mjs`：26/26；`node tests/v07.test.mjs`：12/12；`node tests/collab.test.mjs`：44/44；`node tests/notes.test.mjs`：33/33；`node tests/coordination.test.mjs`：53/53；`node tests/client.test.mjs`：53/53（含 v0.7 的 4 项 toast、4 项关联分组、10 项层级解析/记忆模板/折叠检查、3 项协同候选/状态检查、3 项共享笔记辅助/审核检查与 5 项进度点/等待界面检查）；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
 - `tests/v05.test.mjs` 覆盖批量归档/恢复的原子校验、幂等与标记清理；Fork 人工确认与之后不同步；Hub 派发会话台账与窄 B 跳过；提交自动摘要、手动复用、空会话拒绝；工具 schema、可读性说明和系统提示。
-- `tests/client.test.mjs` 通过 `vm` 加载 `client.js` 的插件工厂，访问纯函数/组件测试钩子；覆盖执行关系标签、对象清单解析与去重、小节/编号列表与多级层级解析及边界、项目记忆类型模板与折叠渲染、会话记忆标题/预览/折叠判断、批量可选状态，以及 v0.7 的 toast overlay、关联分组组件、协同候选/邀请状态辅助函数与共享笔记来源/状态辅助函数。这个测试钩子只是内部纯函数导出，DSH 加载器会忽略它。
+- `tests/client.test.mjs` 通过 `vm` 加载 `client.js` 的插件工厂，访问纯函数/组件测试钩子；覆盖执行关系标签、对象清单解析与去重、小节/编号列表与多级层级解析及边界、项目记忆类型模板与折叠渲染、会话记忆标题/预览/折叠判断、批量可选状态，以及 v0.7 的 toast overlay、关联分组组件、协同候选/邀请状态辅助函数、共享笔记来源/状态辅助函数，以及 v0.7.3 的等待状态/按会话筛选/任务详情和会话面板控件存在性。这个测试钩子只是内部纯函数导出，DSH 加载器会忽略它。
 - 实机观察：运行中的 DSH 会话右侧任务面板已显示新的执行关系标签（“曾任执行者”“执行中”）和“生成摘要候选”按钮；为避免影响正在运行的会话，未在该面板点击或改变任务。批量归档界面、说明渲染与 Fork/摘要面板的完整点击仍以客户端纯函数测试、Host 测试和代码检查为主。
 - **明确边界**：摘要候选是确定性整理，不是模型改写；批量操作只作用于当前筛选下已勾选的任务，页面刷新后选择不保留；Fork 手动来源只能做一次，不能更换已确认的父会话；Hub 派发子代理不进入普通会话台账；说明解析不是完整 Markdown 渲染器，历史记录不会被批量改写。
 
@@ -398,7 +399,7 @@
 
 ## 12. v0.7 AI 协同、层级记忆与界面收敛（R-05）
 
-> v0.7.0 已发布，包含 T-22～T-27：顶部居中悬浮提示、会话关联分组、层级解析与项目记忆规范、AI 协同邀请、共享笔记自动化与审核，以及全量回归、真实库备份核对、版本与文档收口。v0.7.1（T-28）按用户确认的完整样例调整了记忆文本版式：收口总结、任务记忆与决策写法改为“一个信息点一行、一个决策/任务一个小节”，并更新了 W-04 示例。v0.7.2（T-29）把“本轮范围”明确为可选小节，并按新格式重排保留该小节的 W-05。以下记录实现、验证与已知边界。
+> v0.7.0 已发布，包含 T-22～T-27：顶部居中悬浮提示、会话关联分组、层级解析与项目记忆规范、AI 协同邀请、共享笔记自动化与审核，以及全量回归、真实库备份核对、版本与文档收口。v0.7.1（T-28）按用户确认的完整样例调整了记忆文本版式：收口总结、任务记忆与决策写法改为“一个信息点一行、一个决策/任务一个小节”，并更新了 W-04 示例。v0.7.2（T-29）把“本轮范围”明确为可选小节，并按新格式重排保留该小节的 W-05。v0.7.3（T-30）增加协同进度点、等待登记与自动唤醒。以下记录实现、验证与已知边界。
 
 ### 12.1 共享顶部居中悬浮提示
 
@@ -479,3 +480,20 @@
 - **提示与表单**：`client.js` 的 `MEMORY_TYPE_HINTS.summary` 与占位示例展示可选的本轮范围/不在本轮范围；`host/tools.js` 的 `PROJECT_MEMORY_GUIDE`、`host/index.js` 系统提示写明定义、位置、边界与“没有或重复时省略”。
 - **W-05 实际更新**：修改前通过 `VACUUM INTO` 备份 `%DSH_HOME%\workspace-hub\backups\v072-pre-w05-format-20261231-191555.sqlite`（`integrity_check=ok`）。随后仅用 `hub_memory edit` 重排 W-05「需求 R-03 总结：任务中心更懂人：说明可读、批量归档与会话关系补全」：保留目标、任务目标和六条“本轮范围”；按新格式整理六条关键决策、六个任务小节、三条关联背景与十二条遗留。W-05 仍为 `candidate`，未确认；其他旧记忆未改写。
 - **测试与回归**：`tests/v07.test.mjs` 增至 12 项：含“本轮范围”的需求会保留并归一并生成 `### 本轮范围`，不含的需求不生成该可选小节；其余结构、旧记忆不改写断言保留。全量回归：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 12、collab 44、notes 33、client 48，全部通过（共 335 项）。
+
+### 12.9 协同进度点、等待与自动唤醒（v0.7.3 / T-30）
+
+- **问题与目标**：A、B、C 协同处理任务时，B 可能需要等 A 的某个开发进度，A 随后可能等 B 和 C 的进度；这个进度不一定是任务节点。等待必须是“登记后结束本轮、会话空闲”，不能轮询或阻塞工具调用；空闲等待不产生 token。进度到达后只需唤醒一次，并让会话从原处继续，而不是重复已完成的工作。
+- **数据模型**：任务新增 `collaborationSignals`（进度点：`SG-xx`、`key`、`title`、`description`、`ownerSessionId`、`createdBy`、`status: pending|reached`、`reachedAt/By/ByLabel/Note` 等）和 `collaborationWaits`（等待：`WT-xx`、`sessionId`、`mode: all|any`、`conditions`、`status: waiting|satisfied|woken|cancelled`、`resumeHint`、`satisfiedAt/wokenAt/cancelledAt`、`wakeAttempts/wakeError/wakeRequestId/wakeVia` 等）。进度点是任务内的协作里程碑，不是任务节点；不新增 SQLite 表，旧任务缺字段时按空数组读取。`createTask` 初始化两个数组，`compactTask` 原样返回。
+- **新增 `hub_task` 动作**：`define_progress`（`task_id`、`progress_key`，可选 `progress_title` / `progress_description` / `owner_session_id`；可复用并补全 wait 自动创建的 pending 进度点）；`signal_progress`（`task_id`、`progress_key`，可选 `progress_note`；可自动创建进度点）；`wait_for`（`task_id`、`signals` 进度键数组、`wait_mode: all|any`、`resume_hint`；缺省进度点自动建 pending）；`cancel_wait`（`task_id`、`wait_id`、`reason`）；`retry_wake`（`task_id`、`wait_id`）。键在写入时 trim 并转小写，匹配大小写不敏感。
+- **权限边界**：只有任务执行者、已接受协作者或用户可定义/标记/等待；等待只能由当前会话为自身登记，不能通过 `session_id` 代他人登记；只有执行者、该进度点的归属会话或用户可标记到达（协作者需先 `define_progress` 认领归属）；只有等待者本人、执行者或用户可取消或重试唤醒。待回复邀请、待协同、已退出、外部会话均没有等待/标记权限。等待与进度点不能提交结果、不能推进节点、不能改变任务状态；只有执行中（`assigned` / `in_progress` / `blocked`）的任务允许登记和处理，待验收或已归档任务拒绝。
+- **等待语义**：登记时若条件已满足，直接返回 `satisfiedImmediately: true`，不创建等待、不自我唤醒；同一任务同一会话只保留一条 active 等待（`waiting` 或尚未成功唤醒的 `satisfied`），重复 `wait_for` 返回已有记录而不是叠加。等待满足后先标 `satisfied`；同一条件组在同一次信号评估中全部/任一到达后，只尝试投递一次。`all` 缺任一条件不唤醒，`any` 在首个条件到达时唤醒，后续条件不再唤醒已 `woken` 的等待。重复 `signal_progress` 返回 `already: true`，不重复触发唤醒。取消后即使进度后来到达也不会唤醒。
+- **唤醒投递**：`deliverCoordinationWake` 先用 `sessionController.resolveAgent(sessionId)` 显式 resolve/resume 普通会话，再调用 `sessionController.prompt({ requestId: crypto.randomUUID(), sessionId, mode: 'queue', content: [{ type: 'text', text }] }, AbortSignal.timeout(30000))`。若 DSH 没有 `prompt` 方法，则回退到已解析 Agent 的 `followup`；若 `prompt` 存在但投递失败，不自动回退 `followup`（避免“prompt 已接受但报错”导致重复开轮），而是保留 `satisfied` + `wakeError`，等待人工 `retry_wake`。`deliverTaskWakes` 按会话把同一次满足的等待分组，每组只发一条消息；当前公开流程每会话每任务只保留一条 active 等待，分组逻辑用于防御重复/旧数据与未来扩展。成功把等待改 `woken`、记录 `wakeAttempts` / `wakeRequestId` / `wakeVia` 并写 `collaboration-wake` 事件；失败保留 `satisfied`、记录 `wakeAttempts` / `wakeError`、写 `collaboration-wake-failed` 事件并返回 warning。
+- **唤醒消息**：只给增量——任务标题与状态、已到达进度点及备注、标记人、等待条件、保存的 `resume_hint`；明确提示“在原会话上下文中只处理这些进度解锁的未完成工作，不重复已完成部分；本次唤醒只发送一次”。不重新注入全部任务上下文，不创建新会话。若催醒后再需等待新进度，应重新 `wait_for`。
+- **人工处理**：没有自动超时、定时轮询、自动死锁检测或自动解除；任务详情与 API 提供人工标记到达、取消等待、重试失败或已满足未唤醒的等待。会话内心智是：登记等待后结束本轮保持空闲；收到唤醒再从 `resume_hint` 继续。
+- **记忆简报**：`sessionMemoryBrief` 新增“本会话登记的协作等待”段，列出 `waiting` / `satisfied`（含失败原因）的等待、任务、条件状态、`resume_hint` 和“不要轮询/重试或取消”提示；待回复邀请与待协同仍不泄露共享正文。
+- **界面**：`TaskDetail` 的“协同与共享笔记”增加“协作进度点”和“协作等待”：显示 pending/reached、键、归属、到达者/时间/备注、等待者、all/any、条件状态、继续提示、唤醒次数/错误/取消原因；用户可“标记到达（用户）”、在 `satisfied` 时“重试唤醒/再次发送唤醒”、取消 `waiting` 或 `satisfied` 的等待。会话右侧 `SessionTasksTab` 的邀请区增加本会话等待卡片（状态、任务、条件、继续提示、失败说明），提供取消入口与“查看任务”。`client.js` 导出 `taskProgressSignals`、`taskCollabWaits`、`collabWaitStatusInfo`、`collaborationWaitsForSession` 等纯函数供测试。
+- **工具与系统提示**：`hub_task` 描述、字段（`progress_key/title/description/note`、`owner_session_id`、`signals`、`wait_mode`、`resume_hint`、`wait_id`）和 `COORDINATION_GUIDE` 说明等待后结束本轮、不轮询、单次唤醒、失败人工重试、无自动超时/死锁；`host/index.js` 系统提示加入“协同进度点与等待唤醒”段。
+- **测试**：新增 `tests/coordination.test.mjs` 53 项，使用临时隔离 `DSH_HOME` 与 fake `sessionController`（resolveAgent + prompt，不唤醒真实会话）。覆盖：执行者定义进度、协作者登记自身等待并保存继续提示、重复 wait 返回已有、wait 不改变任务状态/节点/提交状态、等待期间不发送 prompt；all/any、重复信号、已到达再等待立即满足；归属/待回复邀请/外部会话/执行者权限、代他人登记拒绝；`resolveAgent` 先于 `prompt`、queue 模式、唤醒消息包含任务标题/进度/备注/继续提示；失败保留 `satisfied` + `wakeError`、重复信号不自动重试、`retry_wake` 成功且二次幂等；`prompt` 不可用时回退已解析 Agent 的 `followup`；取消等待/已唤醒不可取消/取消后不再唤醒；用户标记到达与取消；待验收任务拒绝新进度/等待；工具字段、说明和系统提示。`tests/client.test.mjs` 由 48 项增至 53 项，新增等待状态标签、按会话过滤等待、任务详情与会话面板控件检查。
+- **全量回归**：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 12、collab 44、notes 33、coordination 53、client 53，共 393 项；`client.js` 与全部 `host/*.js` 语法检查、`git diff --check` 通过。
+- **真实验证边界**：本机 fake `sessionController` 覆盖了 resolve→prompt 的调用顺序、queue 模式、幂等与失败保留；插件重载后系统提示已更新。尚未在运行中的真实空闲/离线普通会话上完成“登记等待 → 结束本轮空闲 → 另一会话标记到达 → 被实际唤醒并继续”的端到端验证；真实浏览器点击任务详情/会话右侧的等待卡片也仍主要由 53 项客户端检查与组件/辅助测试覆盖。真实库未写入测试进度点/等待，也没有 schema 迁移；旧任务缺字段按空数组兼容。
