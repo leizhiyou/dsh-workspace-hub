@@ -4,9 +4,9 @@
 
 本插件是本地 DSH bundle：Host 端提供工作区级任务中心的数据、状态机、派发与清理、Agent 工具和 UI 的 HTTP 接口；Client 端通过 DSH 已有扩展槽位加入界面，不替换宿主界面。
 
-> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准。
+> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准。
 
-- 包名：`@local/dsh-workspace-hub`，版本 `0.4.2`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
+- 包名：`@local/dsh-workspace-hub`，版本 `0.5.0`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
 - Host 入口：`host/index.js`（`inject = tools, webServer, workspaceRegistry, sessionController, agents, systemPrompt`；worktree 与 sessionSearch 等能力通过 `ctx.get` 可选获取）
 - Client 入口：`client.js`（`window.__ModuleLoader__.load`，只 `require('react')`）
 - 协议：`GET /workspace-hub-6b1e/state[?workspaceId=...]`；`POST /workspace-hub-6b1e/action`、`POST /search`、`POST /backup`、`POST /export`（POST 必须带 `x-workspace-hub: 1` 且为同源请求；路由默认复用 DSH 认证）
@@ -20,16 +20,18 @@
 | `host/service.js` | `HubService` 读侧与调度：工作区解析、串行写锁、`getFullState`（含存储信息、`state.routing` 与归一化的需求验收顺序）、需求任务排序 `requirementTaskOrder`、看板筛选、事件过滤、历史检索、路由建议、通知队列 |
 | `host/actions-shared.js` | 节点推进、记忆生成/引用、交接包、Agent 会话工具、worktree 绑定/清理/恢复、`createTaskWorktree`（分支名避让）与 `enterTaskWorktree`（复用既有 worktree）、任务清理 |
 | `host/actions-requirements.js` | 模块与需求 CRUD 及需求状态机、收口检查、三栏总结候选记忆、需求级 `acceptanceGuide` / `acceptanceOrder` 校验与保存、v0.4.2 需求归档联动与恢复 |
-| `host/actions-tasks.js` | 任务 CRUD、认领/指派/独立会话/子代理/并入、缺陷回归 `reportRegression`、节点、提交/验收/退回、重开/取消/失败/重试、归档、清理、检查项、验收步骤（`setAcceptance` / `toggleAcceptanceStep`）与锁定/清空规则 |
+| `host/actions-tasks.js` | 任务 CRUD、认领/指派/独立会话/子代理/并入、缺陷回归 `reportRegression`、节点、提交/验收/退回、重开/取消/失败/重试、单个与批量归档/恢复、清理、检查项、验收步骤（`setAcceptance` / `toggleAcceptanceStep`）与锁定/清空规则 |
 | `host/actions-memory.js` | 记忆的记住/提议/确认/编辑/替代/归档/恢复与设置更新 |
-| `host/actions-sessions.js` | v4：会话台账与关联、会话私有记忆、任务共享笔记、协作者、C 登记工作段与窄 B 内部动作、Fork 前缀识别与继承 |
+| `host/actions-sessions.js` | v4：会话台账与关联、会话私有记忆、任务共享笔记、协作者、C 登记工作段与窄 B 内部动作、Fork 前缀识别与继承；v0.5：Hub 派发会话记录、Fork 人工确认来源、会话摘要候选 |
 | `host/session-bridge.js` | v4 Host 事件接线：`agent/created` 注册 per-agent 记忆简报；`agent/pre-step` 记录用户轮次并刷新简报；`tools/result` 窄 B 兜底；镜像归档/恢复状态 |
 | `host/http.js` | 上述 HTTP 路由，接收 UI 请求并负责统一错误响应 |
-| `host/tools.js` | Agent 工具：`hub_board`、`hub_requirement`、`hub_task`、`hub_session`、`hub_memory`、`hub_module`、`hub_timeline`、`hub_history`、`hub_route`；`hub_task` / `hub_requirement` 暴露验收指引字段，`hub_task` 支持任务笔记与协作者，`hub_session` 处理私有记忆/共享/提议 |
+| `host/tools.js` | Agent 工具：`hub_board`、`hub_requirement`、`hub_task`、`hub_session`、`hub_memory`、`hub_module`、`hub_timeline`、`hub_history`、`hub_route`；`hub_task` / `hub_requirement` 暴露验收指引字段与面向人的写作约束，`hub_task` 支持任务笔记、协作者和批量 `archive_many` / `restore_many`，`hub_session` 处理私有记忆/共享/提议/摘要 |
 | `host/index.js` | 插件组合：安装各动作、路由、工具和系统提示补充（提示中引导先 `hub_board`，派发建议用 `hub_route`） |
 | `tests/acceptance.test.mjs` | 验收指引 Host 回归（临时隔离 `DSH_HOME`，不读写真实数据）；`node tests/acceptance.test.mjs` 可复跑 |
 | `tests/v4.test.mjs` | v4 Host、会话桥、记忆权限、协作者、Fork 与事件接线回归；`node tests/v4.test.mjs` 可复跑 |
 | `tests/archive.test.mjs` | v0.4.2 需求归档联动、恢复边界、验收前提与独立归档隔离回归；`node tests/archive.test.mjs` 可复跑 |
+| `tests/v05.test.mjs` | v0.5 批量归档、Fork 手动父会话、Hub 派发会话台账、会话摘要候选、工具和系统提示回归；`node tests/v05.test.mjs` 可复跑 |
+| `tests/client.test.mjs` | 客户端纯函数回归：执行关系标签、编号展开、描述小节/列表解析、批量可选状态；`node tests/client.test.mjs` 可复跑 |
 
 ### 工作区解析
 
@@ -141,18 +143,19 @@
 |---|---|
 | `hub_board` | 看板视图：`summary` / `tasks` / `requirements` / `memories` / `modules` / `events` / `task` / `requirement` / `memory`，支持状态、类型、模块、需求、级别、limit 过滤 |
 | `hub_requirement` | 需求动作：create / update / confirm / start / complete / hold / resume / cancel / reopen / archive / restore；字段新增 `acceptance_guide`（整体验收说明，空字符串清空）与 `acceptance_order`（任务 id 数组）；v0.4.2 起 `archive` 校验归档前提并联动归档其下任务，`restore` 只恢复随需求自动归档的任务 |
-| `hub_task` | 任务动作：create / update / claim / assign / dispatch_session / dispatch_subagent / attach / release / block / unblock / update_node / submit / accept / return / reopen / cancel / fail / retry / archive / restore / cleanup / checklist_add / checklist_toggle / checklist_remove / report_regression / set_acceptance / toggle_acceptance_step；字段新增 `acceptance_steps`（`{action, expect, note?}` 数组）、`acceptance_note`、`step_id` |
+| `hub_task` | 任务动作：create / update / claim / assign / dispatch_session / dispatch_subagent / attach / release / block / unblock / update_node / submit / accept / return / reopen / cancel / fail / retry / archive / restore / archive_many / restore_many / cleanup / checklist_add / checklist_toggle / checklist_remove / report_regression / set_acceptance / toggle_acceptance_step；字段新增 `acceptance_steps`（`{action, expect, note?}` 数组）、`acceptance_note`、`step_id`、`ids`（批量归档/恢复的任务 id 数组） |
+| `hub_session` | 会话私有记忆与协同：note / share / propose / summarize / task_note / add_collaborator / remove_collaborator；`summarize` 生成或复用会话私有的摘要候选，不自动共享或提议 |
 | `hub_memory` | remember / propose / confirm / edit / supersede / archive / restore / search |
 | `hub_module` | list / create / update / archive / restore |
 | `hub_timeline` | 读取事件时间线（级别、类型、模块、任务/需求/记忆过滤） |
 | `hub_history` | 会话检索（关键词、limit、模块、时间范围、是否含归档会话、搜索字段） |
 | `hub_route` | 只读路由建议；可传 `task_id`，或草稿 `title/type/priority/size/module_id/requirement_id/tags`；返回 `workspace`、`target`、`suggestions`；不自动派发 |
 
-工具层 `compactPayload` 保留显式传入的空字符串，使文档中的“空字符串清空/解除关联”生效。`report_regression` 的 `task_id` 表示原任务；`set_acceptance` 使用 `task_id` + `acceptance_steps` / `acceptance_note`，`toggle_acceptance_step` 使用 `task_id` + `step_id`。`hub_task`/`hub_requirement` 描述与系统提示同步说明了验收指引字段、动作与锁定规则。
+工具层 `compactPayload` 保留显式传入的空字符串，使文档中的“空字符串清空/解除关联”生效。`report_regression` 的 `task_id` 表示原任务；`set_acceptance` 使用 `task_id` + `acceptance_steps` / `acceptance_note`，`toggle_acceptance_step` 使用 `task_id` + `step_id`；`archive_many` / `restore_many` 使用 `ids`。`hub_task`/`hub_requirement` 描述与系统提示同步说明了验收指引字段、动作与锁定规则，v0.5 起还要求标题与说明面向没看过前文的读者、引用编号带对象标题或解释、多要点使用小节标题和编号列表。
 
 ## 5. HTTP 接口
 
-- `GET /state`：返回 `{ ok, version: '0.4.2', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
+- `GET /state`：返回 `{ ok, version: '0.5.0', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
 - `POST /action`：`{ workspaceId, action, payload }`；需要请求头 `x-workspace-hub: 1`；返回完整状态加 `result`；动作名以 `module.`、`requirement.`、`task.`、`memory.`、`session.`、`settings.` 开头，对应 Host 方法（v0.3 的验收动作/字段保留；v0.4 新增 `task.add_note/add_collaborator/remove_collaborator` 与 `session.turn/ignore/add_memory/propose_memory/share_memory/register_task/auto_task/set_archived/resolve_fork`）。
 - `POST /search`：`{ workspaceId, query, limit?, fields?, module_id?, time_range?, from?, to?, include_archived? }`；需要请求头 `x-workspace-hub: 1`；`time_range` 为 `24h / 7d / 30d`（或 `all`）；若给出数值 `from` / `to`（毫秒时间戳，均为闭区间边界）则优先按 `eventTime` 范围过滤；`include_archived` 默认包含归档会话（传 `false` 排除），`fields` 限 `title / prompt / response / thinking / tool-call / tool-result`。返回命中条目（标题、cwd、时间、归档标记、`match` 的片段/字段/序号/高亮、`relations`：关联任务/需求/模块/记忆、`hasMore`、`complete`、`available`）。
 - `POST /backup`：需要 `x-workspace-hub: 1`；忽略请求体；返回 `{ ok: true, backup: { file, at, size } }`。
@@ -229,14 +232,14 @@
 
 - 新增表：`session_records`（`id=sessionId`，标题/最后消息/轮次/模式/跟踪/归档/Fork 信息）、`session_links`（每个目标一条，`sessionId|targetType:targetId`，关系 `reference/created/executing/collaborator/inherited`，轮次锚点/轮次集合）、`session_memories`（`SM-xx`）、`task_notes`（`TN-xx`）；`tasks` 的 data_json 新增 `sourceTurn/sourceSessionTitle/collaborators` 等字段（按需）。
 - `session-bridge.js`：
-  - `agent/created`：对已纳入工作区中的顶层普通会话（非 subagent/side/rewind）注册 agent 级 systemPrompt 记忆简报；Fork/普通会话均可；Hub 派发任务会话不记录台账但可得到简报。
+  - `agent/created`：对已纳入工作区中的顶层普通会话（非 subagent/side/rewind）注册 agent 级 systemPrompt 记忆简报；Fork/普通会话均可；Hub 派发任务会话在派发时由任务动作写入台账（`source = dispatch`），也可得到简报。
   - `agent/pre-step`：只取 `source.kind==='user'` 且带文本的消息，调用 `session.turn` 去重逐条记入台账；解析 `T-xx`/`R-xx` 为只读引用。每轮 step 前都刷新简报，手输普通询问不会创建任务。
   - `tools/result`：仅对无执行/创建类任务关联、模型未登记、会话尚无工作链接的顶层普通非 Fork 会话，在成功的 `write`/`edit`/`apply_patch`/`str_replace_editor`（非 view）调用后，延迟调用 `session.auto_task`（窄 B）。`bridgeAutoTask` 再次校验 auto 模式、会话存在且未忽略/归档、非 Fork、非 Hub 派发、无工作关联；成功后调用登记逻辑，只创建第一项任务。之后由台账链接阻止再次触发。
   - `workspace/session-archived` / `workspace/session-unarchiving` 异步同步台账归档状态；归档后不再追加。
-  - `session.turn` 对 auto 工作区首轮建台账；手动工作区不自动建台账，但显式认领/登记/写私有记忆已建立台账后，后续用户消息继续记录。Hub 派发任务会话与子代理不自动新建台账。
+  - `session.turn` 对 auto 工作区首轮建台账；手动工作区不自动建台账，但显式认领/登记/写私有记忆已建立台账后，后续用户消息继续记录。Hub 派发任务会话在派发时写入台账（见第 10 节）；子代理仍不自动新建台账。
 - A：`task.create` 在模型从会话调用时绑定 `sourceSessionId`/`sourceTurn` 并写 `created` 关联；`task.claim` 升级为 `executing` 并转移唯一执行者。系统提示要求实际工作请求时 create 后立即 claim；确认/询问不得创建或认领。
 - C：`session.register_task` 为一段当前工作建立任务并认领给该会话；可关联已确认/进行中需求或显式新建需求（新建需求自动确认并开始，以满足现有任务归属状态机）；`task.add_collaborator` 由用户或执行者添加协作者。
-- `recordTaskLink` 在任务执行者变化时把旧执行者的 `executing` 关联降为 `reference`；`collaborators` 与执行者互斥；协作者不获得提交权（沿用 `assertExecutor`）。初始化时为旧库中“普通用户会话作为执行者”的任务补台账/执行关联（不补子代理与 Hub 自动会话）。
+- `recordTaskLink` 在任务执行者变化时把旧执行者的 `executing` 关联降为 `reference`；`collaborators` 与执行者互斥；协作者不获得提交权（沿用 `assertExecutor`）。初始化时为旧库中“普通会话作为执行者”的任务补台账/执行关联（包括 Hub 派发会话；不补子代理）。
 
 ### 8.3 记忆分层与权限
 
@@ -249,7 +252,7 @@
 
 - 普通 Fork 的 header 不保留来源会话 ID（0.4.0-rc.2 实测契约）。子会话进入时 `session.resolve_fork` 用其 `inheritedEventCount` 对应的前缀事件哈希，与当前在线、已有台账的会话逐一比较，唯一匹配时才继承；找不到/多个匹配时保留“来源待识别”，不做猜测。
 - 继承时把父会话未归档私有记忆复制成子会话的新 SM（`inheritedFrom/inheritedFromMemoryId`，重置共享/候选引用），任务与需求关联以 `inherited` 只读复制（保留来源关系 `inheritedFromRelation`），不改变任务执行者，也不会复制任务笔记或项目记忆（它们按实时共享范围读取）。
-- 子会话自己的私有笔记/后续变更不会回写父会话；父会话后续私有笔记也不会自动进入已存在的 Fork 快照。`resolve_fork` 也接受 `parent_session_id` 作为显式来源（服务层能力；当前 UI 未提供手动选父入口）。
+- 子会话自己的私有笔记/后续变更不会回写父会话；父会话后续私有笔记也不会自动进入已存在的 Fork 快照。`resolve_fork` 也接受 `parent_session_id` 作为显式来源；v0.5 起右侧会话面板为“来源待识别”的 Fork 提供手动选择父会话入口，确认后记录 `forkResolvedBy = manual` 并显示“人工确认”。
 
 ### 8.5 客户端界面
 
@@ -261,11 +264,11 @@
 
 ### 8.6 v0.4 验证与边界
 
-- `node tests/v4.test.mjs`：57/57 通过（隔离 `DSH_HOME`，含会话桥真实事件处理器接线、窄 B 与排除条件、私有/共享/项目记忆注入、协作者、Fork 前缀识别、工具 schema）；`node tests/acceptance.test.mjs`：56/56 通过。
+- `node tests/v4.test.mjs`：58/58 通过（隔离 `DSH_HOME`，含会话桥真实事件处理器接线、窄 B 与排除条件、Hub 派发会话台账、私有/共享/项目记忆注入、协作者、Fork 前缀识别、工具 schema）；`node tests/acceptance.test.mjs`：56/56 通过。
 - 隔离库 v2→v3 与真实库快照验证：既有 R-01（验收步骤/说明）、T-01..T-06、W-01、任务记忆、事件保留；新增集合可持久化并重开读回。真实库迁移前备份见 README。
-- **Fork 限制**：自动继承依赖父会话仍在线且继承前缀能唯一匹配；冷父会话/不唯一时不继承并显示“来源待识别”，需要服务层动作手动补来源。不是所有 DSH 原生 Fork 都能自动继承。
+- **Fork 限制**：自动继承依赖父会话仍在线且继承前缀能唯一匹配；冷父会话/不唯一时显示“来源待识别”，可在右侧会话面板手动选择父会话补来源，也可用服务层 `session.resolve_fork`（要求子会话在线、父会话已在台账中）。不是所有 DSH 原生 Fork 都能自动识别父会话。
 - **窄 B 限制**：只覆盖文件写入/编辑类工具，不因 bash/终端命令建任务；不处理已有执行/创建类关联后的归属；不替代 A 或 C。
-- **UI 限制**：工作区管理的实机只打开/核对并取消，没有在真实库保存模式变更；私有笔记/共享/候选确认的核心逻辑及 API 由自动化覆盖，实机只读核对页面与弹窗。完整浏览器级 UI 自动化尚未建立（客户端无独立测试框架）。
+- **UI 限制**：工作区管理的实机只打开/核对并取消，没有在真实库保存模式变更；私有笔记/共享/候选确认的核心逻辑及 API 由自动化覆盖，实机只读核对页面与弹窗。v0.5 增加客户端纯函数回归（`tests/client.test.mjs`），但完整浏览器级 UI 自动化尚未建立。
 
 ## 9. v0.4.2 需求归档联动
 
@@ -296,6 +299,56 @@
 ### 9.4 验证与边界
 
 - 新增 `node tests/archive.test.mjs`：27/27 通过（隔离 `DSH_HOME`）。覆盖已完成需求联动归档、跳过已单独归档任务、标记与 `compactTask`、需求/任务事件、恢复只带回随需求归档的任务、单独恢复解除联动、未归档取消任务阻塞、单独归档后解锁、已取消需求联动、未完成需求拒绝、无任务需求归档，以及工具描述。
-- 原有回归：`node tests/acceptance.test.mjs` 56/56、`node tests/v4.test.mjs` 57/57。
+- 原有回归：`node tests/acceptance.test.mjs` 56/56、`node tests/v4.test.mjs` 58/58。
 - 本次为隔离 Host 验证，未在真实库中执行需求归档或改动既有 R-01/R-02 数据；在运行中的 DSH Desktop 打开 R-02 需求详情的归档确认弹窗核对文案后取消，真实库核对 R-02 与 T-07..T-11 均未归档。
-- **批量范围**：联动归档只覆盖需求下的任务；未关联需求的任务目前仍需单独归档。已完成需求下未归档的已取消/失败任务需先单独归档；此规则用于保证归档后需求下不再留有未验收的未归档任务。
+- **批量范围**：v0.4.2 的联动归档只覆盖需求下的任务；v0.5 增加的批量归档/恢复可处理任务列表中的独立任务或已结束任务。已完成需求下未归档的已取消/失败任务仍需先单独或批量归档；此规则用于保证归档后需求下不再留有未验收的未归档任务。
+
+## 10. v0.5 说明可读性、批量操作与会话关系补全
+
+### 10.1 会话台账：按任务状态显示执行关系
+
+- 存储层仍保留历史关联类型 `executing`；不为了显示效果改写关联类型，以免影响历史审计和权限语义。
+- 客户端 `sessionLinkDisplay`（同时用于“会话记录”页签和会话右侧任务面板）按目标任务状态派生显示：目标任务未归档且状态不是 `done` / `cancelled` / `failed` 时为“执行中”；任务已结束或已归档时为“曾任执行者”，使用弱化样式并排在当前关联之后。非任务关联仍按原关系显示“只读引用 / 新建 / 协作者 / 只读继承”。
+- 记忆简报同步使用“执行者 / 曾任执行者 / 只读引用 / 创建 / 协作者 / 只读继承”等角色名；只有仍处于进行中的任务才提示执行者提交结果，已结束或已归档任务不再被提示再次提交。
+
+### 10.2 Hub 派发会话进入会话台账
+
+- `task.dispatch_session` 在设置执行者后调用 `recordTaskLink`：创建或补全会话记录，标题取 `任务编号 · 任务标题`，`source = dispatch`，并建立 `executing` 任务关联（`source = dispatch`）。随后 `session.turn` 可以继续记录普通用户消息，`agent/created` 也可注入记忆简报。
+- 旧数据在 `backfillSessionLedger` 中补记录/关联；之前已经是因为 Hub 派发而复用的会话也不会丢失关联。子代理（`executor.kind = subagent`）仍不进入普通会话台账。
+- 窄 B 仍通过 `isHubDispatchedSession` 跳过 Hub 派发的会话；派发会话只执行被派发的任务，不会因首次写文件再创建新任务。
+- `GET /state` 的会话记录中 `source = dispatch` 在“会话记录”卡片上显示“Hub 派发”；普通会话仍按手动/自动会话来源显示。
+
+### 10.3 独立任务批量归档与恢复
+
+- Host 新增 `task.archive_many` / `task.restore_many`，payload 为 `{ ids: string[] }`；`ids` 也加入 `hub_task` 工具字段，最多 200 个，重复 id 会去重。空数组分别抛 `task/ids-required`。
+- 批量归档先整体校验：每个任务必须存在，未归档任务必须处于 `done` / `cancelled` / `failed` 之一；只要有一个不合格就抛 `task/invalid-state`，不会部分归档。已经归档的 id 记入 `skippedTaskIds`。批量恢复只恢复 `archivedAt` 非空的任务，未归档的 id 记入 `skippedTaskIds`。两者都清空 `archivedWithRequirementId`，不改变任务状态或结果。
+- 每次批量动作生成一条 `bulk_archived` / `bulk_restored` 关键事件，并为每项实际变化的任务写 `archived` / `restored` 明细事件。返回 `archivedTaskIds` / `restoredTaskIds` 与 `skippedTaskIds`。
+- 任务列表的树视图和看板都支持“批量操作”：已结束且未归档的任务、已归档任务显示复选框；其余任务只显示占位。顶部批量栏显示可归档/可恢复/已选数量、全选可操作、清空、归档所选、恢复所选；只有当前筛选下的可见任务参与操作，筛选变化会自动剔除不可见或不可操作的选择。归档/恢复前有确认弹窗（最多列出 12 项，其余显示数量），成功后退出批量模式；单条归档/恢复入口保留。
+
+### 10.4 Fork 手动选择父会话
+
+- 仅在 `sessionRecord.isFork === true` 且 `forkOf` 为空时显示“Fork 来源待识别”选择器；候选为同一工作区中非 Fork、未归档的会话记录。选择后打开确认弹窗，说明只复制父会话当前私有笔记、只继承只读任务/需求关联、不继承执行权。
+- 走既有 `session.resolve_fork`，显式 `parent_session_id` 会把 `forkResolvedBy` 记为 `manual`；自动前缀匹配记为 `auto`。确认要求子会话在线且父会话已经有台账记录；父会话之后新增的私有笔记不会同步到子会话。
+- 一旦完成确认，`forkOf` 不再为空；再次调用 `resolve_fork` 返回 `already: true`，不会换父或重复复制私有记忆。会话记录卡片显示“人工确认来源”，右侧面板显示 `Fork 来源：<父会话> · 人工确认 / 自动识别`。
+
+### 10.5 会话私有摘要候选
+
+- `SESSION_MEMORY_KINDS` 新增 `summary: 摘要`。`sessionSummaryContent` 读取本会话未归档的私有笔记（排除摘要自身，最多 8 条）和关联任务（最多 8 个），生成包含笔记、任务标题与状态、任务结果摘要的纯文本；每条笔记截断 280 字、结果截断 220 字，总长不超过 7800 字。内容只依赖记录本身，相同快照产生相同文本，便于去重。
+- `createSessionSummaryCandidate` 只在已有会话记录时工作；没有私有笔记也没有关联任务时，手动调用抛 `session/summary-empty`，自动调用则安静跳过。相同会话、相同内容的未归档 `summary` 会复用并返回 `already: true`；否则生成一条以本会话为所有者、`kind = summary`、可关联首个或任务触发时的关联任务、`autoSummary` 标记自动来源的新 SM。摘要不会自动共享到任务或创建项目候选。
+- `task.submit` 成功后，对执行者会话调用自动摘要；失败只追加 warning，不阻塞提交。返回 `sessionSummary`（包含 memory、created、already）。`session.summarize` / `hub_session action=summarize` 供手动生成或刷新；仍使用本会话私有记忆的共享、提议项目候选和确认流程。
+- 客户端右侧会话面板增加“生成摘要候选”按钮，自动摘要显示“自动摘要”标签；摘要内容仍作为普通会话私有记忆卡片显示、可共享或提议。
+
+### 10.6 任务与需求说明：面向人、编号解释与编号列表
+
+- 工具层的 `READABLE_GUIDE` 要求标题、说明、验收标准写给没看过前文的人；多要点使用小节标题并用 `1. / 2. / 3.` 逐行编号；引用编号时写出对象标题或一句解释，不能用裸编号代替。`hub_requirement` / `hub_task` 的字段说明与描述、系统提示同步该要求。表单描述字段增加同样的提示。
+- 客户端 `collectMentionedObjects` 从描述里提取 `R-xx` / `T-xx` / `W-xx` / `TM-xx` / `SM-xx` / `M-xx`，按出现顺序去重，并解析为编号、类型、标题和状态；缺失对象显示“未找到对应对象”而不是消失。`MentionedObjects` 渲染“文中提到的对象”清单，支持跳转需求、任务、项目记忆、任务记忆和会话；模块只显示状态。
+- `parseDescriptionBlocks` 与 `StructuredDescription` 把普通段落、小节标题、编号列表和项目符号列表分段渲染。识别 Markdown 标题、整行粗体、以冒号结尾的短标题，以及“任务目标 / 背景描述 / 功能描述”等常见小节名；`1.` / `1、` / `1)` 保留起始编号，`-` / `*` 列表统一按编号列表展示。支持粗体和行内代码，不解析表格、图片或嵌套列表。
+- 新任务、编辑任务、新需求和会话内“登记当前工作段”的描述字段共用同一提示；已归档旧记录不批量改写，但旧描述中的编号会得到“文中提到的对象”解释。
+
+### 10.7 验证与边界
+
+- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/client.test.mjs`：15/15；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
+- `tests/v05.test.mjs` 覆盖批量归档/恢复的原子校验、幂等与标记清理；Fork 人工确认与之后不同步；Hub 派发会话台账与窄 B 跳过；提交自动摘要、手动复用、空会话拒绝；工具 schema、可读性说明和系统提示。
+- `tests/client.test.mjs` 通过 `vm` 加载 `client.js` 的插件工厂，访问纯函数测试钩子；覆盖执行关系标签、对象清单解析与去重、小节/编号列表解析与边界、批量可选状态。这个测试钩子只是内部纯函数导出，DSH 加载器会忽略它。
+- 实机观察：运行中的 DSH 会话右侧任务面板已显示新的执行关系标签（“曾任执行者”“执行中”）和“生成摘要候选”按钮；为避免影响正在运行的会话，未在该面板点击或改变任务。批量归档界面、说明渲染与 Fork/摘要面板的完整点击仍以客户端纯函数测试、Host 测试和代码检查为主。
+- **明确边界**：摘要候选是确定性整理，不是模型改写；批量操作只作用于当前筛选下已勾选的任务，页面刷新后选择不保留；Fork 手动来源只能做一次，不能更换已确认的父会话；Hub 派发子代理不进入普通会话台账；说明解析不是完整 Markdown 渲染器，历史记录不会被批量改写。

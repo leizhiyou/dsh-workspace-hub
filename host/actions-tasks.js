@@ -50,6 +50,18 @@ function descList(tasks) {
   return tasks.map((t) => `${t.id}（${TASK_STATUS_LABELS[t.status] || t.status}）`).join('、');
 }
 
+function taskIdList(value) {
+  const raw = Array.isArray(value)
+    ? value
+    : (typeof value === 'string' ? value.split(/[\s,，、;；]+/) : []);
+  const ids = [];
+  for (const item of raw) {
+    const id = clean(item).toUpperCase();
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
 function cleanAcceptanceNote(value) {
   return clean(value).slice(0, 4000);
 }
@@ -615,6 +627,12 @@ export function installTaskActions(HubService) {
       task.blocked = null;
       task.status = 'assigned';
       task.updatedAt = now;
+      if (typeof this.recordTaskLink === 'function') {
+        // Hub-dispatched sessions are task-linked from the start. They belong in
+        // the session ledger, but narrow-B must still skip them because they
+        // already have a dispatched task.
+        this.recordTaskLink(c, task, 'executing', { sessionId, turn: null, source: 'dispatch', title });
+      }
       if (task.nodes[0] && task.nodes[0].status === 'pending') {
         task.nodes[0].status = 'active';
         task.nodes[0].startedAt = now;
@@ -933,6 +951,21 @@ export function installTaskActions(HubService) {
         });
       }
       await this.activateRequirementIfConfirmed(state, c, task);
+      let sessionSummary = null;
+      if (typeof this.createSessionSummaryCandidate === 'function'
+        && task.executor?.kind === 'session' && task.executor?.sessionId) {
+        try {
+          sessionSummary = this.createSessionSummaryCandidate(c, {
+            sessionId: task.executor.sessionId,
+            auto: true,
+            targetTaskId: task.id,
+            allowEmpty: true,
+            actor: { kind: 'system', label: '会话摘要' },
+          });
+        } catch (error) {
+          if (Array.isArray(c.warnings)) c.warnings.push(`自动生成会话摘要失败：${error?.message || error}`);
+        }
+      }
       const notice = `[任务中心] ${task.id}「${task.title}」提交了结果，等待验收。摘要：${summary.slice(0, 1000)}`;
       const skip = [task.executor?.sessionId];
       const card = {
@@ -961,6 +994,9 @@ export function installTaskActions(HubService) {
         task: this.compactTask(state, task),
         taskMemory: this.compactTaskMemory(taskMemory),
         candidates: newMemories.map((m) => this.compactProjectMemory(m)),
+        sessionSummary: sessionSummary && sessionSummary.memory
+          ? { memory: sessionSummary.memory, created: sessionSummary.created, already: sessionSummary.already }
+          : null,
       };
     },
 
@@ -1248,6 +1284,98 @@ export function installTaskActions(HubService) {
         requirementId: task.requirementId || undefined,
       });
       return { task: this.compactTask(state, task) };
+    },
+
+    async archiveTasks(c) {
+      const state = c.state;
+      const ids = taskIdList(c.payload.ids ?? c.payload.task_ids);
+      if (ids.length === 0) throw new HubError('请选择要归档的任务', 'task/ids-required', 400);
+      if (ids.length > 200) throw new HubError('一次最多归档 200 个任务', 'task/ids-too-many', 400);
+      const tasks = ids.map((id) => this.requireTask(state, id));
+      const blocking = tasks.filter((t) => !t.archivedAt && !['done', 'cancelled', 'failed'].includes(t.status));
+      if (blocking.length > 0) {
+        throw new HubError(`以下任务尚未结束，不能归档：${descList(blocking)}。请先完成、取消或等待任务结束。`, 'task/invalid-state', 400);
+      }
+      const now = nowIso();
+      const archived = [];
+      const skipped = [];
+      for (const task of tasks) {
+        if (task.archivedAt) {
+          skipped.push(task.id);
+          continue;
+        }
+        task.archivedAt = now;
+        task.archivedWithRequirementId = null;
+        task.updatedAt = now;
+        archived.push(task);
+      }
+      if (archived.length > 0) {
+        this.log(state, c, {
+          type: 'task',
+          action: 'bulk_archived',
+          level: 'key',
+          label: '任务 · 批量归档',
+          title: `批量归档 ${archived.length} 个任务`,
+          description: archived.map((t) => `${t.id}「${t.title}」`).join('、'),
+        });
+        for (const task of archived) {
+          this.log(state, c, {
+            type: 'task',
+            action: 'archived',
+            level: 'detail',
+            label: '任务 · 归档',
+            title: `${task.id} 已归档：${task.title}`,
+            description: '批量归档',
+            taskId: task.id,
+            requirementId: task.requirementId || undefined,
+          });
+        }
+      }
+      return { archivedTaskIds: archived.map((t) => t.id), skippedTaskIds: skipped };
+    },
+
+    async restoreTasks(c) {
+      const state = c.state;
+      const ids = taskIdList(c.payload.ids ?? c.payload.task_ids);
+      if (ids.length === 0) throw new HubError('请选择要恢复的任务', 'task/ids-required', 400);
+      if (ids.length > 200) throw new HubError('一次最多恢复 200 个任务', 'task/ids-too-many', 400);
+      const tasks = ids.map((id) => this.requireTask(state, id));
+      const now = nowIso();
+      const restored = [];
+      const skipped = [];
+      for (const task of tasks) {
+        if (!task.archivedAt) {
+          skipped.push(task.id);
+          continue;
+        }
+        task.archivedAt = null;
+        task.archivedWithRequirementId = null;
+        task.updatedAt = now;
+        restored.push(task);
+      }
+      if (restored.length > 0) {
+        this.log(state, c, {
+          type: 'task',
+          action: 'bulk_restored',
+          level: 'key',
+          label: '任务 · 批量恢复',
+          title: `批量恢复 ${restored.length} 个任务`,
+          description: restored.map((t) => `${t.id}「${t.title}」`).join('、'),
+        });
+        for (const task of restored) {
+          this.log(state, c, {
+            type: 'task',
+            action: 'restored',
+            level: 'detail',
+            label: '任务 · 恢复',
+            title: `${task.id} 已恢复：${task.title}`,
+            description: '批量恢复',
+            taskId: task.id,
+            requirementId: task.requirementId || undefined,
+          });
+        }
+      }
+      return { restoredTaskIds: restored.map((t) => t.id), skippedTaskIds: skipped };
     },
 
     async cleanupTaskAction(c) {

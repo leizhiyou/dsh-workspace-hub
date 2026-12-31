@@ -37,6 +37,8 @@ function compactPayload(args, keys) {
   return payload;
 }
 
+const READABLE_GUIDE = 'Write titles, descriptions and acceptance for a person who has not seen the prior context: say why it matters, what outcome is wanted and what done looks like. For a description with several points, use short section headings (for example 任务目标, 背景描述, 功能描述) and put each point on its own numbered line (1., 2., 3.). Do not use bare ids (such as R-01 or T-07), version labels or internal nicknames instead of an explanation; when citing an id, include the object title or a short plain-language note.';
+
 export function registerTools(ctx, service) {
   const tools = [];
   const add = (definition) => {
@@ -77,12 +79,12 @@ export function registerTools(ctx, service) {
     makeTool({
       name: 'hub_requirement',
       description:
-        'Create or change a requirement. Actions: create (title required; optional description, acceptance, acceptance_guide, priority P0-P3, module_id, target_date), update (id + fields, including acceptance_order), confirm (draft -> confirmed), start (confirmed -> active), complete (manual close; all tasks must be done/cancelled), hold, resume, cancel (id; confirm required for UI, agents only when user explicitly asks), reopen (id, reason), archive (requires the requirement to be done or cancelled; for a done requirement every unarchived task must be done/accepted, while a cancelled requirement requires its unarchived tasks to be done or cancelled; archives those unarchived tasks together and returns archivedTaskIds), restore (restores the requirement and only the tasks auto-archived with it; returns restoredTaskIds; tasks archived individually stay archived). Requirements can exist before tasks; draft requirements cannot take tasks. acceptance_guide is the requirement-level acceptance manual (overall order, prerequisites, cleanup); acceptance_order lists task ids in review order (all ids must belong to this requirement; missing tasks are appended).',
+        'Create or change a requirement. Actions: create (title required; optional description, acceptance, acceptance_guide, priority P0-P3, module_id, target_date), update (id + fields, including acceptance_order), confirm (draft -> confirmed), start (confirmed -> active), complete (manual close; all tasks must be done/cancelled), hold, resume, cancel (id; confirm required for UI, agents only when user explicitly asks), reopen (id, reason), archive (requires the requirement to be done or cancelled; for a done requirement every unarchived task must be done/accepted, while a cancelled requirement requires its unarchived tasks to be done or cancelled; archives those unarchived tasks together and returns archivedTaskIds), restore (restores the requirement and only the tasks auto-archived with it; returns restoredTaskIds; tasks archived individually stay archived). Requirements can exist before tasks; draft requirements cannot take tasks. acceptance_guide is the requirement-level acceptance manual (overall order, prerequisites, cleanup); acceptance_order lists task ids in review order (all ids must belong to this requirement; missing tasks are appended). ' + READABLE_GUIDE,
       properties: {
         action: prop('string', 'create | update | confirm | start | complete | hold | resume | cancel | reopen | archive | restore'),
         id: prop('string', 'Requirement id (R-01 …).'),
         title: prop('string', 'Requirement title.'),
-        description: prop('string', 'Goal / background.'),
+        description: prop('string', 'Goal / background. ' + READABLE_GUIDE),
         acceptance: prop('string', 'Acceptance criteria.'),
         acceptance_guide: prop('string', 'Requirement-level acceptance guide: overall order, prerequisites and cross-task notes. Empty string clears it.'),
         acceptance_order: { type: 'array', items: { type: 'string' }, description: 'Ordered task ids for the acceptance manual (for example ["T-01","T-02"]). All ids must belong to this requirement and be unarchived; missing tasks are appended.' },
@@ -109,13 +111,14 @@ export function registerTools(ctx, service) {
     makeTool({
       name: 'hub_task',
       description:
-        'Create, dispatch and advance tasks in the workspace task center. Workflow: create task(s) (optionally under a confirmed requirement) -> assign to a session, dispatch_session (new independent session, optional worktree), dispatch_subagent (needs parent_session or current session as parent), attach to an active task, or leave in the claim pool -> executor claims (action=claim) -> update_node -> submit -> accept (user/main session) or return. In an auto-record workspace, when the user asks for actual work and no task exists yet, create the task for the current work segment and then claim it as the current session; pure questions/confirmation and references to T-/R- ids are read-only and must not create or claim tasks. A session may own multiple tasks and tasks may be linked to several sessions. Actions: create, update, claim, assign, dispatch_session, dispatch_subagent, attach, release, block, unblock, update_node, submit, accept, return, reopen, cancel, fail, retry, archive, restore, cleanup, checklist_add, checklist_toggle, checklist_remove, report_regression, set_acceptance, toggle_acceptance_step, add_note, add_collaborator, remove_collaborator. add_note appends a shared task note (executor/collaborator or user); add_collaborator/remove_collaborator use session_id. Acceptance steps live on the task (acceptance_steps: [{action, expect, note?}] plus acceptance_note); they are editable before submission (not in review/done), locked after submit, and a reviewer ticks them during review with toggle_acceptance_step (step_id). report_regression is for a done task: use task_id of the original task and optional title, description, priority, size, tags, module_id to create a linked bug whose relatedTo points at the original task (the original task history is preserved). Cancel requires confirm=true. Agents should only accept, close, archive or report a regression when the user explicitly asks.',
+        'Create, dispatch and advance tasks in the workspace task center. Workflow: create task(s) (optionally under a confirmed requirement) -> assign to a session, dispatch_session (new independent session, optional worktree), dispatch_subagent (needs parent_session or current session as parent), attach to an active task, or leave in the claim pool -> executor claims (action=claim) -> update_node -> submit -> accept (user/main session) or return. In an auto-record workspace, when the user asks for actual work and no task exists yet, create the task for the current work segment and then claim it as the current session; pure questions/confirmation and references to T-/R- ids are read-only and must not create or claim tasks. A session may own multiple tasks and tasks may be linked to several sessions. Actions: create, update, claim, assign, dispatch_session, dispatch_subagent, attach, release, block, unblock, update_node, submit, accept, return, reopen, cancel, fail, retry, archive, restore, archive_many, restore_many, cleanup, checklist_add, checklist_toggle, checklist_remove, report_regression, set_acceptance, toggle_acceptance_step, add_note, add_collaborator, remove_collaborator. archive_many and restore_many take ids (an array of task ids) and act on several terminal tasks in one call; other archive/restore calls use task_id. add_note appends a shared task note (executor/collaborator or user); add_collaborator/remove_collaborator use session_id. Acceptance steps live on the task (acceptance_steps: [{action, expect, note?}] plus acceptance_note); they are editable before submission (not in review/done), locked after submit, and a reviewer ticks them during review with toggle_acceptance_step (step_id). report_regression is for a done task: use task_id of the original task and optional title, description, priority, size, tags, module_id to create a linked bug whose relatedTo points at the original task (the original task history is preserved). Cancel requires confirm=true. Agents should only accept, close, archive or report a regression when the user explicitly asks. ' + READABLE_GUIDE,
       properties: {
         action: prop('string', 'One of the actions listed in the description.'),
         task_id: prop('string', 'Task id (T-01 …) for update/claim/assign/… operations.'),
-        title: prop('string', 'Title (create/update).'),
-        description: prop('string', 'Description / background.'),
-        acceptance: prop('string', 'Acceptance criteria.'),
+        ids: { type: 'array', items: { type: 'string' }, description: 'For archive_many/restore_many: task ids to archive or restore together.' },
+        title: prop('string', 'Title (create/update). Write the outcome in plain language.'),
+        description: prop('string', 'Description / background. ' + READABLE_GUIDE),
+        acceptance: prop('string', 'Acceptance criteria. ' + READABLE_GUIDE),
         acceptance_steps: { type: 'array', items: { type: 'object', properties: { action: { type: 'string' }, expect: { type: 'string' }, note: { type: 'string' } }, required: ['action', 'expect'] }, description: 'For create/update/set_acceptance: ordered task acceptance steps. Each step needs action (what the reviewer does) and expect (what they should see); note is optional. Sending it replaces the full list. Locked in review/done.' },
         acceptance_note: prop('string', 'For create/update/set_acceptance: optional task-level acceptance note (cleanup, known limits). Empty string clears it.'),
         step_id: prop('string', 'For toggle_acceptance_step: acceptance step id (s1 …) to tick or untick during review.'),
@@ -151,7 +154,7 @@ export function registerTools(ctx, service) {
         const agent = agentOf(exec);
         const action = clean(args.action);
         const payload = compactPayload(args, [
-          'task_id', 'title', 'description', 'acceptance', 'acceptance_steps', 'acceptance_note', 'step_id', 'type', 'priority', 'size', 'tags', 'module_id',
+          'task_id', 'ids', 'title', 'description', 'acceptance', 'acceptance_steps', 'acceptance_note', 'step_id', 'type', 'priority', 'size', 'tags', 'module_id',
           'requirement_id', 'session_id', 'session_label', 'worktree', 'parent_session', 'name', 'host_task_id',
           'reason', 'node', 'note', 'result_summary', 'result_changes', 'result_tests', 'result_risks',
           'result_next', 'memory_candidates', 'confirm', 'stop_session', 'text', 'item_id', 'content',
@@ -221,14 +224,14 @@ export function registerTools(ctx, service) {
     makeTool({
       name: 'hub_session',
       description:
-        'Work with the current session\'s private memory and task collaboration. Actions: note (save a private session memory; content required, optional kind finding|decision|todo|question|note and task_id), share (share private memory id to a task; only an executor or collaborator can share; task_id defaults to the note target), propose (turn private memory id into a project-memory candidate; kind/title/content/scope/module_id optional; candidate needs user confirmation), task_note (append a shared task note; task_id and content required; executor/collaborator only), add_collaborator / remove_collaborator (task_id and session_id; user or current executor only). A collaborator can add shared notes but cannot change task status or submit results. Fork children inherit private memory as a writable copy and task relations read-only; they must not be treated as executor.',
+        'Work with the current session\'s private memory and task collaboration. Actions: note (save a private session memory; content required, optional kind finding|decision|todo|question|note|summary and task_id), share (share private memory id to a task; only an executor or collaborator can share; task_id defaults to the note target), propose (turn private memory id into a project-memory candidate; kind/title/content/scope/module_id optional; candidate needs user confirmation), summarize (create a session-private summary candidate from this session\'s private notes and linked tasks; it is not shared or proposed automatically and reuses an existing identical candidate), task_note (append a shared task note; task_id and content required; executor/collaborator only), add_collaborator / remove_collaborator (task_id and session_id; user or current executor only). A collaborator can add shared notes but cannot change task status or submit results. Fork children inherit private memory as a writable copy and task relations read-only; they must not be treated as executor.',
       properties: {
-        action: prop('string', 'note | share | propose | task_note | add_collaborator | remove_collaborator'),
+        action: prop('string', 'note | share | propose | summarize | task_note | add_collaborator | remove_collaborator'),
         id: prop('string', 'Session memory id (SM-01 …) for share/propose.'),
         task_id: prop('string', 'Task id (T-01 …) for share/propose/task_note/collaborator actions.'),
         session_id: prop('string', 'Target session for add_collaborator/remove_collaborator.'),
         content: prop('string', 'Memory or shared note content.'),
-        kind: prop('string', 'Session memory kind for note (finding|decision|todo|question|note) or project memory kind for propose (convention|decision|architecture|pitfall|summary).'),
+        kind: prop('string', 'Session memory kind for note (finding|decision|todo|question|note|summary) or project memory kind for propose (convention|decision|architecture|pitfall|summary).'),
         title: prop('string', 'Project-memory candidate title for propose.'),
         scope: prop('string', 'For propose: workspace (default) or module.'),
         module_id: prop('string', 'Module id when propose scope=module.'),
@@ -238,6 +241,7 @@ export function registerTools(ctx, service) {
         const agent = agentOf(exec);
         const action = clean(args.action);
         const payload = compactPayload(args, ['id', 'task_id', 'session_id', 'content', 'kind', 'title', 'scope', 'module_id']);
+        if (action === 'summarize') return run(agent, 'session.summarize', payload);
         if (action === 'note' || action === 'share' || action === 'propose') return run(agent, `session.${action === 'note' ? 'add_memory' : `${action}_memory`}`, payload);
         if (action === 'task_note') return run(agent, 'task.add_note', payload);
         if (action === 'add_collaborator') return run(agent, 'task.add_collaborator', payload);

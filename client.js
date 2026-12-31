@@ -914,6 +914,36 @@ window.__ModuleLoader__.load({
       .wh-v4-mem-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--wh-muted); flex: none; }
       .wh-v4-mem-dot.exec { background: var(--wh-accent); }
       .wh-v4-mem-dot.collab { background: var(--wh-purple); }
+      .wh-v4-fork-bind { margin: 4px 0 7px; padding: 7px 8px; border: 1px dashed var(--wh-line); border-radius: 8px; background: var(--wh-soft); }
+      .wh-v4-fork-title { font-size: 10.8px; font-weight: 650; color: var(--wh-amber-text); margin-bottom: 2px; }
+      .wh-v4-fork-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+      .wh-v4-fork-row select { flex: 1 1 150px; min-width: 0; font-size: 10.5px; height: 26px; padding: 0 5px; }
+
+      /* readability: object references named in prose */
+      .wh-refs { margin-top: 9px; padding: 8px 10px; border: 1px solid var(--wh-line); border-radius: 9px; background: var(--wh-soft); }
+      .wh-refs-title { font-size: 10.5px; font-weight: 650; color: var(--wh-text2); margin-bottom: 4px; }
+      .wh-ref-list { display: flex; flex-direction: column; gap: 3px; }
+      .wh-ref-item { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 7px; width: 100%; padding: 3px 5px; border: 1px solid transparent; border-radius: 6px; background: transparent; text-align: left; color: var(--wh-text); font-size: 11.5px; line-height: 1.55; }
+      .wh-ref-item.btn { cursor: pointer; }
+      .wh-ref-item.btn:hover { border-color: var(--wh-border); background: var(--wh-panel); }
+      .wh-ref-kind { flex: none; font-size: 10px; color: var(--wh-muted); }
+      .wh-ref-id { flex: none; font-family: var(--wh-mono); font-size: 10.5px; color: var(--wh-accent-text); }
+      .wh-ref-title { min-width: 0; overflow-wrap: anywhere; }
+      .wh-ref-status { flex: none; font-size: 10px; color: var(--wh-text2); }
+      .wh-desc { font-size: 12px; line-height: 1.72; color: var(--wh-text); overflow-wrap: anywhere; }
+      .wh-desc-heading { margin: 10px 0 3px; font-size: 12.5px; line-height: 1.5; font-weight: 650; color: var(--wh-text); }
+      .wh-desc-heading:first-child { margin-top: 0; }
+      .wh-desc-para { margin: 0 0 6px; white-space: pre-wrap; }
+      .wh-desc-para:last-child { margin-bottom: 0; }
+      .wh-desc-list { display: flex; flex-direction: column; gap: 3px; margin: 0 0 8px 1.5em; padding: 0; }
+      .wh-desc-list li { padding-left: 2px; }
+      .wh-desc-code { padding: 0 3px; border-radius: 4px; background: var(--wh-soft2); font-family: var(--wh-mono); font-size: .92em; }
+
+      /* multi-select batch actions in task lists */
+      .wh-bulk-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 14px 8px 18px; padding: 6px 8px; border: 1px solid var(--wh-line); border-radius: 8px; background: var(--wh-soft); font-size: 10.5px; color: var(--wh-text2); }
+      .wh-bulk-count { margin-right: auto; color: var(--wh-text); font-weight: 600; }
+      .wh-bulk-check { flex: none; width: 13px; height: 13px; margin: 0; accent-color: var(--wh-accent); }
+      .wh-bulk-pad { display: inline-block; flex: none; width: 13px; }
       .wh-collab-sec { margin-top: 4px; }
       .wh-collab-people { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
       .wh-collab-person { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--wh-line); border-radius: 8px; background: var(--wh-soft); padding: 4px 6px; font-size: 10.5px; color: var(--wh-text2); }
@@ -1078,7 +1108,8 @@ window.__ModuleLoader__.load({
       superseded: { label: '已替代', tone: 'muted' },
       archived: { label: '已归档', tone: 'muted' },
     };
-    const SESSION_MEM_KINDS = { finding: '发现', decision: '决策', todo: '待办', question: '存疑', note: '笔记' };
+    const SESSION_MEM_KINDS = { finding: '发现', decision: '决策', todo: '待办', question: '存疑', note: '笔记', summary: '摘要' };
+    const DESCRIPTION_HINT = '写给没看过前文的人：为什么做、要解决什么、做完是什么样；多要点用“任务目标 / 背景描述 / 功能描述”等小节标题和 1. 2. 3. 编号列表，每个要点单独一行。提到编号时带上标题或说明。';
     const SESSION_LINK_REL = {
       reference: { label: '只读引用', tone: '' },
       created: { label: '新建', tone: 'accent' },
@@ -1086,6 +1117,14 @@ window.__ModuleLoader__.load({
       collaborator: { label: '协作者', tone: 'purple' },
       inherited: { label: '只读继承', tone: 'amber' },
     };
+    const TASK_ENDED_STATUS = { done: 1, cancelled: 1, failed: 1 };
+    function sessionLinkDisplay(link, target) {
+      if (link && link.relation === 'executing' && link.targetType === 'task' && target
+        && (target.archivedAt || TASK_ENDED_STATUS[target.status])) {
+        return { label: '曾任执行者', tone: 'muted', ended: true };
+      }
+      return Object.assign({ ended: false }, (SESSION_LINK_REL[link && link.relation] || { label: link && link.relation, tone: '' }));
+    }
     const SESSION_STATUS = {
       running: { label: '在线 · 执行中', short: '执行中', dot: 'run' },
       idle: { label: '在线 · 空闲', short: '空闲', dot: 'done' },
@@ -1248,6 +1287,183 @@ window.__ModuleLoader__.load({
         memMap: new Map(mems.map((m) => [m.id, m])),
         tmMap: new Map(taskMemories.map((t) => [t.id, t])),
       };
+    }
+
+    const REF_KIND_LABELS = { R: '需求', T: '任务', W: '项目记忆', TM: '任务记忆', SM: '会话私有记忆', M: '模块' };
+
+    /** Resolve object ids mentioned in prose into readable reference rows. */
+    function collectMentionedObjects(text, state) {
+      const source = String(text || '');
+      const re = /\b(TM|SM|R|T|W|M)-(\d{2,})\b/gi;
+      const ids = [];
+      const seen = {};
+      let match;
+      while ((match = re.exec(source))) {
+        const id = (match[1] + '-' + match[2]).toUpperCase();
+        if (seen[id]) continue;
+        seen[id] = true;
+        ids.push(id);
+      }
+      if (ids.length === 0) return [];
+      const reqs = asArray(state && state.requirements);
+      const tasks = asArray(state && state.tasks);
+      const mems = asArray(state && state.memories);
+      const taskMems = asArray(state && state.taskMemories);
+      const sessionMems = asArray(state && state.sessionMemories);
+      const modules = asArray(state && state.modules);
+      const trunc = (value, max) => {
+        const s = String(value || '').replace(/\s+/g, ' ').trim();
+        return s.length > max ? s.slice(0, max - 1) + '…' : s;
+      };
+      return ids.map((id) => {
+        const prefix = id.slice(0, id.indexOf('-'));
+        const kindLabel = REF_KIND_LABELS[prefix] || '对象';
+        const missing = (title, status, action, target) => ({
+          id, kindLabel, title, status, action: action || null, target: target || id,
+        });
+        if (prefix === 'R') {
+          const req = reqs.find((r) => r.id === id);
+          if (!req) return missing('未找到对应需求', '', null);
+          return missing(req.title, (REQ_STATUS[req.status]?.label || req.status) + (req.archivedAt ? ' · 已归档' : ''), 'req', id);
+        }
+        if (prefix === 'T') {
+          const task = tasks.find((t) => t.id === id);
+          if (!task) return missing('未找到对应任务', '', null);
+          return missing(task.title, (TASK_STATUS[task.status]?.label || task.status) + (task.archivedAt ? ' · 已归档' : ''), 'task', id);
+        }
+        if (prefix === 'W') {
+          const mem = mems.find((m) => m.id === id);
+          if (!mem) return missing('未找到对应项目记忆', '', null);
+          return missing(mem.title, (MEM_STATUS[mem.status]?.label || mem.status) + (mem.archivedAt ? ' · 已归档' : ''), 'memory', id);
+        }
+        if (prefix === 'TM') {
+          const tm = taskMems.find((m) => m.id === id);
+          if (!tm) return missing('未找到对应任务记忆', '', null);
+          const task = tm.taskId ? tasks.find((t) => t.id === tm.taskId) : null;
+          return missing(tm.title, task ? (TASK_STATUS[task.status]?.label || task.status) + (task.archivedAt ? ' · 已归档' : '') : '', 'tm', id);
+        }
+        if (prefix === 'SM') {
+          const sm = sessionMems.find((m) => m.id === id);
+          if (!sm) return missing('未找到对应会话私有记忆', '', null);
+          return missing(trunc(sm.content, 80), SESSION_MEM_KINDS[sm.kind] || '', 'session', sm.sessionId);
+        }
+        if (prefix === 'M') {
+          const mod = modules.find((m) => m.id === id);
+          if (!mod) return missing('未找到对应模块', '', null);
+          return missing(mod.name, mod.archivedAt ? '已归档' : '生效中', null);
+        }
+        return missing('未找到对应对象', '', null);
+      });
+    }
+
+    function MentionedObjects({ text, state, openTask, openReq, openMemory, openSession }) {
+      const items = collectMentionedObjects(text, state);
+      if (items.length === 0) return null;
+      const open = (item) => {
+        if (item.action === 'task') openTask && openTask(item.target);
+        else if (item.action === 'req') openReq && openReq(item.target);
+        else if (item.action === 'memory') openMemory && openMemory(item.target);
+        else if (item.action === 'tm') openMemory && openMemory('tm:' + item.target);
+        else if (item.action === 'session') openSession && openSession(item.target);
+      };
+      return h('div', { className: 'wh-refs' },
+        h('div', { className: 'wh-refs-title' }, '文中提到的对象'),
+        h('div', { className: 'wh-ref-list' }, items.map((item) => {
+          const body = [
+            h('span', { key: 'k', className: 'wh-ref-kind' }, item.kindLabel),
+            h('span', { key: 'i', className: 'wh-ref-id' }, item.id),
+            h('span', { key: 't', className: 'wh-ref-title', title: item.title }, item.title),
+            item.status ? h('span', { key: 's', className: 'wh-ref-status' }, item.status) : null,
+          ];
+          if (!item.action) return h('div', { key: item.id, className: 'wh-ref-item' }, body);
+          return h('button', {
+            key: item.id, type: 'button', className: 'wh-ref-item btn', title: '打开 ' + item.id,
+            onClick: () => open(item),
+          }, body);
+        })),
+      );
+    }
+
+    const DESC_HEADING_WORDS = /^(任务目标|目标|前期描述|背景描述|背景|功能描述|功能|需求背景|目标与背景|范围|实现范围|功能点|要点|说明|备注|注意事项|验收要点|实现说明)$/;
+
+    /** Turn a plain-text description into readable sections, paragraphs and numbered lists. */
+    function parseDescriptionBlocks(text) {
+      const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+      const heading = (line) => {
+        const s = String(line || '').trim();
+        if (!s) return null;
+        if (/^(?:\d+[.、)]|[-*•·])\s+/.test(s)) return null;
+        let m = s.match(/^#{1,4}\s+(.+?)\s*#*$/);
+        if (m) return m[1].trim();
+        m = s.match(/^\*\*([^*]{1,30})\*\*\s*[：:]?\s*$/);
+        if (m) return m[1].trim();
+        m = s.match(/^([^。！？；;]{1,30})[：:]\s*$/);
+        if (m && !/\d+[.、)]\s*$/.test(m[1])) return m[1].trim();
+        if (DESC_HEADING_WORDS.test(s)) return s;
+        return null;
+      };
+      const listItem = (line) => {
+        const s = String(line || '');
+        let m = s.match(/^\s*(\d+)[.、)]\s+(.+)$/);
+        if (m) return { start: Number(m[1]), text: m[2].trim() };
+        m = s.match(/^\s*[-*•·]\s+(.+)$/);
+        if (m) return { start: 1, text: m[1].trim() };
+        return null;
+      };
+      const blocks = [];
+      let i = 0;
+      while (i < lines.length) {
+        if (!lines[i].trim()) { i += 1; continue; }
+        const h = heading(lines[i]);
+        if (h) {
+          blocks.push({ type: 'heading', text: h });
+          i += 1;
+          continue;
+        }
+        const first = listItem(lines[i]);
+        if (first) {
+          const items = [];
+          const start = first.start;
+          while (i < lines.length) {
+            const item = listItem(lines[i]);
+            if (!item) break;
+            items.push(item.text);
+            i += 1;
+            while (i < lines.length && !lines[i].trim()) i += 1;
+          }
+          blocks.push({ type: 'list', start, items });
+          continue;
+        }
+        const para = [];
+        while (i < lines.length) {
+          const line = lines[i];
+          if (!line.trim()) break;
+          if (para.length > 0 && (heading(line) || listItem(line))) break;
+          para.push(line.trim());
+          i += 1;
+        }
+        if (para.length) blocks.push({ type: 'paragraph', text: para.join('\n') });
+      }
+      return blocks;
+    }
+
+    function inlineDescriptionText(text) {
+      const parts = String(text || '').split(/(\*\*[^*]+\*\*|`[^`]+`)/g).filter((p) => p !== '');
+      return parts.map((part, i) => {
+        if (part.length >= 4 && part.startsWith('**') && part.endsWith('**')) return h('strong', { key: i }, part.slice(2, -2));
+        if (part.length >= 2 && part.startsWith('`') && part.endsWith('`')) return h('code', { key: i, className: 'wh-desc-code' }, part.slice(1, -1));
+        return part;
+      });
+    }
+
+    function StructuredDescription({ text }) {
+      const blocks = parseDescriptionBlocks(text);
+      return h('div', { className: 'wh-desc' }, blocks.map((block, i) => {
+        if (block.type === 'heading') return h('h4', { key: i, className: 'wh-desc-heading' }, inlineDescriptionText(block.text));
+        if (block.type === 'paragraph') return h('p', { key: i, className: 'wh-desc-para' }, inlineDescriptionText(block.text));
+        return h('ol', { key: i, className: 'wh-desc-list', start: block.start || 1 },
+          block.items.map((item, j) => h('li', { key: j }, inlineDescriptionText(item))));
+      }));
     }
     /** All relationships of a project memory, derived from the existing state. */
     function projectRelations(mem, idx) {
@@ -1901,7 +2117,7 @@ window.__ModuleLoader__.load({
           h(Field, { label: '标签', hint: '用逗号分隔，例如：前端, 体验', className: 'span2' },
             h('input', { className: 'wh-input', value: tagsText, placeholder: '前端, 体验', onChange: (e) => setTagsText(e.target.value) }),
           ),
-          h(Field, { label: '目标 / 描述', className: 'span2' },
+          h(Field, { label: '目标 / 描述', hint: DESCRIPTION_HINT, className: 'span2' },
             h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: description, placeholder: '背景、目标或复现步骤（可选）', onChange: (e) => setDescription(e.target.value) }),
           ),
           h(Field, { label: '验收标准', hint: '每行一条；列表里会逐条展示', className: 'span2' },
@@ -1982,7 +2198,7 @@ window.__ModuleLoader__.load({
               ['S', 'M', 'L'].map((s) => h('option', { key: s, value: s }, s)),
             ),
           ),
-          h(Field, { label: '目标 / 描述', className: 'span2' },
+          h(Field, { label: '目标 / 描述', hint: DESCRIPTION_HINT, className: 'span2' },
             h('textarea', { className: 'wh-input wh-textarea', rows: 8, value: description, onChange: (e) => setDescription(e.target.value) }),
           ),
           h('div', { className: 'wh-form-note span2' },
@@ -2151,7 +2367,7 @@ window.__ModuleLoader__.load({
           h(Field, { label: '目标日期（可选）', className: 'span2' },
             h('input', { className: 'wh-input', type: 'date', value: targetDate, onChange: (e) => setTargetDate(e.target.value) }),
           ),
-          h(Field, { label: '目标 / 背景', className: 'span2' },
+          h(Field, { label: '目标 / 背景', hint: DESCRIPTION_HINT, className: 'span2' },
             h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: description, placeholder: '为什么做、要达成什么（可选）', onChange: (e) => setDescription(e.target.value) }),
           ),
           h(Field, { label: '验收标准', hint: '每行一条', className: 'span2' },
@@ -2958,7 +3174,10 @@ window.__ModuleLoader__.load({
       const sections = [];
       sections.push(h('section', { key: 'desc', className: 'wh-sec' },
         h('h3', { className: 'wh-sec-title' }, '目标 / 描述'),
-        h('div', { className: 'wh-text' }, task.description ? task.description : h('span', { className: 'wh-muted' }, '未填写描述。')),
+        task.description
+          ? h(StructuredDescription, { text: task.description })
+          : h('div', { className: 'wh-text' }, h('span', { className: 'wh-muted' }, '未填写描述。')),
+        h(MentionedObjects, { text: task.description, state, openTask, openReq, openMemory, openSession }),
       ));
       const addCollab = async () => {
         if (!collabPick) return;
@@ -3471,6 +3690,12 @@ window.__ModuleLoader__.load({
       const labels = { in_progress: '进行中', review: '待验收', unclaimed: '待认领', assigned: '待接取', blocked: '阻塞', failed: '失败', done: '已完成', cancelled: '已取消' };
       return order.filter((s) => counts[s]).map((s) => counts[s] + ' ' + labels[s]).join(' / ');
     }
+    function canBulkArchiveTask(task) {
+      return !!task && !task.archivedAt && ['done', 'cancelled', 'failed'].includes(task.status);
+    }
+    function canBulkRestoreTask(task) {
+      return !!task && !!task.archivedAt;
+    }
     function segClassOf(status) {
       if (status === 'in_progress' || status === 'assigned') return 'run';
       if (status === 'review') return 'review';
@@ -3492,6 +3717,9 @@ window.__ModuleLoader__.load({
       const [priorityFilter, setPriorityFilter] = React.useState('all');
       const [execFilter, setExecFilter] = React.useState('all');
       const [showArchived, setShowArchived] = React.useState(false);
+      const [bulkMode, setBulkMode] = React.useState(false);
+      const [selectedIds, setSelectedIds] = React.useState({});
+      const [bulkDialog, setBulkDialog] = React.useState(null);
       const [collapsedGroups, setCollapsedGroups] = React.useState({});
       const tasks = asArray(state && state.tasks);
       const idx = indexState(state);
@@ -3528,6 +3756,30 @@ window.__ModuleLoader__.load({
       const noReqTasks = sortTasks(visible.filter((t) => !t.requirementId || !idx.reqMap.get(t.requirementId)));
       const selectedTask = selectedTaskId ? tasks.find((t) => t.id === selectedTaskId) || null : null;
       const visibleKey = visible.map((t) => t.id).join('|');
+      const bulkKey = visible.map((t) => t.id + ':' + t.status + ':' + (t.archivedAt ? '1' : '0')).join('|');
+      const selectableVisible = visible.filter((t) => canBulkArchiveTask(t) || canBulkRestoreTask(t));
+      const selectedVisible = visible.filter((t) => selectedIds[t.id]);
+      const selectedToArchive = selectedVisible.filter(canBulkArchiveTask);
+      const selectedToRestore = selectedVisible.filter(canBulkRestoreTask);
+      const toggleSelected = (id) => setSelectedIds((prev) => {
+        const next = Object.assign({}, prev);
+        if (next[id]) delete next[id]; else next[id] = true;
+        return next;
+      });
+
+      React.useEffect(() => {
+        if (!bulkMode) {
+          setSelectedIds((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+          return;
+        }
+        setSelectedIds((prev) => {
+          const next = {};
+          for (const t of visible) {
+            if (prev[t.id] && (canBulkArchiveTask(t) || canBulkRestoreTask(t))) next[t.id] = true;
+          }
+          return Object.keys(next).length === Object.keys(prev).length ? prev : next;
+        });
+      }, [bulkMode, bulkKey]);
 
       React.useEffect(() => {
         if (!selectedTaskId) {
@@ -3557,6 +3809,17 @@ window.__ModuleLoader__.load({
         const execTone = t.attachedToTaskId ? 'amber' : (ex && ex.kind === 'subagent' ? 'purple' : 'accent');
         const accSteps = acceptanceStepsOf(t);
         const accDone = accSteps.filter((s) => s.done).length;
+        const selectControl = bulkMode
+          ? ((canBulkArchiveTask(t) || canBulkRestoreTask(t))
+              ? h('input', {
+                  type: 'checkbox', className: 'wh-bulk-check', checked: !!selectedIds[t.id],
+                  'aria-label': '选择任务 ' + t.id + ' ' + t.title + ' 用于批量操作',
+                  onClick: (e) => e.stopPropagation(),
+                  onChange: (e) => { e.stopPropagation(); toggleSelected(t.id); },
+                  onKeyDown: (e) => e.stopPropagation(),
+                })
+              : h('span', { className: 'wh-bulk-pad', 'aria-hidden': true }))
+          : null;
         return h('div', {
           key: t.id,
           className: 'wh-trow child' + (selectedTaskId === t.id ? ' selected' : '') + (t.archivedAt ? ' archived' : '') + (t.status === 'unclaimed' && !t.archivedAt ? ' unclaimed' : ''),
@@ -3564,6 +3827,7 @@ window.__ModuleLoader__.load({
           onClick: () => onSelectTask(t.id), onKeyDown: onEnterKey(() => onSelectTask(t.id)),
         },
           h('div', { className: 'wh-trow-l1' },
+            selectControl,
             h('span', { className: 'wh-t-id' }, t.id),
             t.status === 'unclaimed' && !t.archivedAt ? h('span', { className: 'wh-claim-pill' }, '待认领') : null,
             h('span', { className: 'wh-t-title', title: t.title }, t.title),
@@ -3662,12 +3926,84 @@ window.__ModuleLoader__.load({
           h('input', { type: 'checkbox', checked: showArchived, onChange: (e) => setShowArchived(e.target.checked) }),
           h('span', {}, '含归档'),
         ),
+        h('button', {
+          type: 'button', className: 'wh-btn xs' + (bulkMode ? ' primary' : ''), style: { marginLeft: 'auto' },
+          title: '批量归档或恢复当前筛选下的任务', onClick: () => { setBulkDialog(null); setBulkMode((v) => !v); },
+        }, bulkMode ? '退出批量' : '批量操作'),
       );
+
+      const archiveEligibleCount = visible.filter(canBulkArchiveTask).length;
+      const restoreEligibleCount = visible.filter(canBulkRestoreTask).length;
+      const bulkBar = bulkMode
+        ? h('div', { className: 'wh-bulk-bar' },
+            h('span', { className: 'wh-bulk-count' },
+              '批量操作：可归档 ' + archiveEligibleCount + ' · 可恢复 ' + restoreEligibleCount + ' · 已选 ' + selectedVisible.length),
+            h('button', {
+              type: 'button', className: 'wh-btn xs', disabled: selectableVisible.length === 0,
+              onClick: () => {
+                const next = {};
+                for (const t of selectableVisible) next[t.id] = true;
+                setSelectedIds(next);
+              },
+            }, '全选可操作'),
+            h('button', {
+              type: 'button', className: 'wh-btn xs ghost', disabled: selectedVisible.length === 0,
+              onClick: () => setSelectedIds({}),
+            }, '清空'),
+            h('button', {
+              type: 'button', className: 'wh-btn xs danger', disabled: busy || selectedToArchive.length === 0,
+              title: '只归档已经结束的任务', onClick: () => setBulkDialog({ type: 'archive' }),
+            }, '归档所选（' + selectedToArchive.length + '）'),
+            h('button', {
+              type: 'button', className: 'wh-btn xs', disabled: busy || selectedToRestore.length === 0,
+              title: '恢复已归档的任务', onClick: () => setBulkDialog({ type: 'restore' }),
+            }, '恢复所选（' + selectedToRestore.length + '）'),
+          )
+        : null;
 
       const detailProps = {
         task: selectedTask, state, modules, sessions, agentStatus, act, busy,
         openReq, openMemory, openMemoryTab, openSession, openTask: onSelectTask,
       };
+
+      let bulkDialogNode = null;
+      if (bulkDialog) {
+        const isArchive = bulkDialog.type === 'archive';
+        const targets = isArchive ? selectedToArchive : selectedToRestore;
+        const ids = targets.map((t) => t.id);
+        const shown = targets.slice(0, 12);
+        bulkDialogNode = h(ConfirmDialog, {
+          title: (isArchive ? '批量归档任务 · ' : '批量恢复任务 · ') + targets.length + ' 个',
+          confirmLabel: isArchive ? '确认归档' : '确认恢复',
+          danger: isArchive,
+          onClose: () => setBulkDialog(null),
+          onConfirm: async () => {
+            if (ids.length === 0) return false;
+            const res = await act(
+              isArchive ? 'task.archive_many' : 'task.restore_many',
+              { ids },
+              isArchive ? '已批量归档 ' + ids.length + ' 个任务' : '已批量恢复 ' + ids.length + ' 个任务',
+            );
+            if (res) {
+              setBulkMode(false);
+              setSelectedIds({});
+              setBulkDialog(null);
+              return true;
+            }
+            return false;
+          },
+        },
+          h('div', { className: 'wh-dialog-text' },
+            isArchive
+              ? '以下已结束的任务会一起归档；归档后从默认列表、看板和计数中隐藏，可在「含归档」下找回。'
+              : '以下已归档任务会一起恢复到默认列表；随需求归档的任务会解除随需求恢复的联动。',
+          ),
+          h('ul', { className: 'wh-bullets' },
+            shown.map((t) => h('li', { key: t.id }, t.id + ' · ' + t.title + '（' + ((TASK_STATUS[t.status] || {}).label || t.status) + (t.archivedAt ? ' · 已归档' : '') + '）')),
+            targets.length > shown.length ? h('li', {}, '… 还有 ' + (targets.length - shown.length) + ' 个') : null,
+          ),
+        );
+      }
 
       if (taskView === 'board') {
         const extraCols = ['failed', 'cancelled'].filter((s) => visible.some((t) => t.status === s));
@@ -3677,12 +4013,24 @@ window.__ModuleLoader__.load({
           const branch = t.worktree && t.worktree.branch;
           const stc = TASK_STATUS[t.status] || TASK_STATUS.unclaimed;
           const execTone = t.attachedToTaskId ? 'amber' : (ex && ex.kind === 'subagent' ? 'purple' : 'accent');
+          const selectControl = bulkMode
+            ? ((canBulkArchiveTask(t) || canBulkRestoreTask(t))
+                ? h('input', {
+                    type: 'checkbox', className: 'wh-bulk-check', checked: !!selectedIds[t.id],
+                    'aria-label': '选择任务 ' + t.id + ' ' + t.title + ' 用于批量操作',
+                    onClick: (e) => e.stopPropagation(),
+                    onChange: (e) => { e.stopPropagation(); toggleSelected(t.id); },
+                    onKeyDown: (e) => e.stopPropagation(),
+                  })
+                : h('span', { className: 'wh-bulk-pad', 'aria-hidden': true }))
+            : null;
           return h('div', {
             key: t.id, role: 'button', tabIndex: 0, 'aria-pressed': selectedTaskId === t.id,
             className: 'wh-bcard' + (selectedTaskId === t.id ? ' selected' : '') + (t.status === 'unclaimed' ? ' unclaimed' : '') + (t.archivedAt ? ' archived' : ''),
             onClick: () => onSelectTask(t.id), onKeyDown: onEnterKey(() => onSelectTask(t.id)),
           },
             h('div', { className: 'wh-bcard-top' },
+              selectControl,
               h(TypeTag, { type: t.type }),
               h('span', { className: 'wh-t-id' }, t.id),
               t.archivedAt ? h('span', { className: 'wh-status is-muted' }, '已归档') : null,
@@ -3707,6 +4055,7 @@ window.__ModuleLoader__.load({
               paneHead,
               quickChips,
               filterRow,
+              bulkBar,
               visible.length === 0
                 ? h('div', { className: 'wh-inline-note' },
                     h('span', { className: 'wh-inline-note-main' }, hasFilters ? '没有符合当前筛选条件的任务。' : '还没有任务。可在右上角「＋ 新建任务」，或在会话中让 Agent 拆任务。'),
@@ -3728,14 +4077,17 @@ window.__ModuleLoader__.load({
               ),
             ),
           ),
+          bulkDialogNode,
         );
       }
 
-      return h('div', { className: 'wh-body' },
+      return h(React.Fragment, null,
+        h('div', { className: 'wh-body' },
         h('section', { className: 'wh-list-pane' },
           paneHead,
           quickChips,
           filterRow,
+          bulkBar,
           h('div', { className: 'wh-scroll' },
             visible.length === 0
               ? h(Empty, {
@@ -3752,6 +4104,8 @@ window.__ModuleLoader__.load({
           ),
         ),
         h(TaskDetail, detailProps),
+        ),
+        bulkDialogNode,
       );
     }
 
@@ -3759,7 +4113,7 @@ window.__ModuleLoader__.load({
     // Requirement detail + requirements view
     // ------------------------------------------------------------------
     function RequirementDetail(props) {
-      const { req, state, modules, sessions, agentStatus, act, busy, openTask, openMemory, openMemoryTab, openSession, onEdit, onLink, onPlan } = props;
+      const { req, state, modules, sessions, agentStatus, act, busy, openTask, openReq, openMemory, openMemoryTab, openSession, onEdit, onLink, onPlan } = props;
       const [dlg, setDlg] = React.useState(null);
       const [subView, setSubView] = React.useState('overview');
       const [accTaskId, setAccTaskId] = React.useState(null);
@@ -4170,7 +4524,10 @@ window.__ModuleLoader__.load({
             h('div', { className: 'wh-detail-main' },
               h('section', { className: 'wh-sec' },
                 h('h3', { className: 'wh-sec-title' }, '目标 / 背景'),
-                h('div', { className: 'wh-text' }, req.description ? req.description : h('span', { className: 'wh-muted' }, '未填写目标 / 背景。')),
+                req.description
+                  ? h(StructuredDescription, { text: req.description })
+                  : h('div', { className: 'wh-text' }, h('span', { className: 'wh-muted' }, '未填写目标 / 背景。')),
+                h(MentionedObjects, { text: req.description, state, openTask, openReq, openMemory, openSession }),
               ),
               h('section', { className: 'wh-sec' },
                 h('h3', { className: 'wh-sec-title' }, '验收标准'),
@@ -4269,7 +4626,7 @@ window.__ModuleLoader__.load({
     }
 
     function RequirementsView(props) {
-      const { state, modules, sessions, agentStatus, moduleFilter, query, selectedReqId, onSelectReq, act, busy, openTask, openMemory, openMemoryTab, openSession, clearQuery } = props;
+      const { state, modules, sessions, agentStatus, moduleFilter, query, selectedReqId, onSelectReq, act, busy, openTask, openReq, openMemory, openMemoryTab, openSession, clearQuery } = props;
       const [statusFilter, setStatusFilter] = React.useState('all');
       const [priorityFilter, setPriorityFilter] = React.useState('all');
       const [showArchived, setShowArchived] = React.useState(false);
@@ -4399,7 +4756,7 @@ window.__ModuleLoader__.load({
             ),
           ),
           h(RequirementDetail, {
-            req: selected, state, modules, sessions, agentStatus, act, busy, openTask, openMemory, openMemoryTab, openSession,
+            req: selected, state, modules, sessions, agentStatus, act, busy, openTask, openReq, openMemory, openMemoryTab, openSession,
             onEdit: () => setModal({ type: 'edit' }),
             onLink: () => setModal({ type: 'link' }),
             onPlan: () => setModal({ type: 'task-form' }),
@@ -6129,7 +6486,13 @@ window.__ModuleLoader__.load({
       const sessionLinkRows = (sessionId) => links
         .filter((l) => l.sessionId === sessionId)
         .slice()
-        .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+        .sort((a, b) => {
+          const ta = a.targetType === 'task' ? idx.taskMap.get(a.targetId) : idx.reqMap.get(a.targetId);
+          const tb = b.targetType === 'task' ? idx.taskMap.get(b.targetId) : idx.reqMap.get(b.targetId);
+          const endedA = sessionLinkDisplay(a, ta).ended ? 1 : 0;
+          const endedB = sessionLinkDisplay(b, tb).ended ? 1 : 0;
+          return (endedA - endedB) || String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+        });
       const sessionMemoryRows = (sessionId) => memories
         .filter((m) => m.sessionId === sessionId && !m.archivedAt)
         .slice()
@@ -6143,10 +6506,10 @@ window.__ModuleLoader__.load({
       });
 
       const linkNode = (link) => {
-        const info = SESSION_LINK_REL[link.relation] || { label: link.relation, tone: '' };
         const target = link.targetType === 'task' ? idx.taskMap.get(link.targetId) : idx.reqMap.get(link.targetId);
+        const info = sessionLinkDisplay(link, target);
         const title = target ? target.title : '（对象未找到）';
-        const label = link.targetId + ' · ' + info.label;
+        const label = link.targetId + ' · ' + (info.label || link.relation);
         if (!target) return h('span', { key: link.id, className: 'wh-chip ' + info.tone, title }, label);
         return h('button', {
           key: link.id, type: 'button', className: 'wh-chip btn ' + info.tone, title: title + '（' + info.label + '）',
@@ -6173,6 +6536,8 @@ window.__ModuleLoader__.load({
                       h('div', { className: 'wh-session-meta' },
                         h(Chip, { tone: r.archivedAt ? 'amber' : (r.ignored ? 'amber' : (r.modeAtStart === 'auto' ? 'good' : 'accent')) }, r.archivedAt ? '已归档' : (r.ignored ? '不跟踪' : (r.modeAtStart === 'auto' ? '持续记录' : '手动台账'))),
                         r.isFork ? h(Chip, { tone: 'purple', title: r.forkOf ? '父会话 ' + r.forkOf : '' }, r.forkOf ? 'Fork 自 ' + shortId(r.forkOf) : 'Fork · 来源待识别') : null,
+                        r.forkOf && r.forkResolvedBy === 'manual' ? h(Chip, { tone: 'amber', title: '父会话由用户手动确认' }, '人工确认来源') : null,
+                        r.source === 'dispatch' ? h(Chip, { tone: 'accent', title: '由任务中心派发给独立会话执行' }, 'Hub 派发') : null,
                         r.modeAtStart ? h('span', {}, r.modeAtStart === 'auto' ? '自动记录' : '手动') : null,
                         h('span', { title: r.id }, '会话 ' + shortId(r.id)),
                         h('span', {}, '· ' + (Number(r.turnCount) || 0) + ' 条用户消息'),
@@ -6544,7 +6909,7 @@ window.__ModuleLoader__.load({
         body = h(RequirementsView, {
           state, modules, sessions, agentStatus, moduleFilter: effectiveModule, query,
           selectedReqId, onSelectReq: setSelectedReqId,
-          act: runAction, busy, openTask, openMemory, openMemoryTab, openSession, clearQuery,
+          act: runAction, busy, openTask, openReq, openMemory, openMemoryTab, openSession, clearQuery,
         });
       } else if (tab === 'sessions') {
         body = h(SessionsView, { state, query, openTask, openReq, openSession });
@@ -6936,6 +7301,7 @@ window.__ModuleLoader__.load({
       const [regPriority, setRegPriority] = React.useState('P2');
       const [regReq, setRegReq] = React.useState('none');
       const [regNewReq, setRegNewReq] = React.useState('');
+      const [forkParentId, setForkParentId] = React.useState('');
 
       const showToast = (text, isError) => {
         if (toastTimer.current) clearTimeout(toastTimer.current);
@@ -6946,6 +7312,7 @@ window.__ModuleLoader__.load({
         }, isError ? 4500 : 2800);
       };
       React.useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
+      React.useEffect(() => { setForkParentId(''); }, [sessionId]);
 
       // resolve which workspace this session belongs to, then poll its state
       React.useEffect(() => {
@@ -7134,7 +7501,17 @@ window.__ModuleLoader__.load({
 
       const v4Records = asArray(state.sessionRecords);
       const v4Record = v4Records.find((r) => r.id === sessionId) || null;
-      const v4Links = asArray(state.sessionLinks).filter((l) => l.sessionId === sessionId);
+      const forkNeedsParent = !!(v4Record && v4Record.isFork && !v4Record.forkOf);
+      const forkCandidates = forkNeedsParent
+        ? v4Records.filter((r) => r.id !== sessionId && !r.isFork && !r.archivedAt).slice().sort(byUpdatedDesc)
+        : [];
+      const v4Links = asArray(state.sessionLinks).filter((l) => l.sessionId === sessionId).slice().sort((a, b) => {
+        const ta = a.targetType === 'task' ? idx.taskMap.get(a.targetId) : idx.reqMap.get(a.targetId);
+        const tb = b.targetType === 'task' ? idx.taskMap.get(b.targetId) : idx.reqMap.get(b.targetId);
+        const endedA = sessionLinkDisplay(a, ta).ended ? 1 : 0;
+        const endedB = sessionLinkDisplay(b, tb).ended ? 1 : 0;
+        return (endedA - endedB) || String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+      });
       const v4Memories = asArray(state.sessionMemories)
         .filter((m) => m.sessionId === sessionId && !m.archivedAt)
         .slice()
@@ -7205,6 +7582,23 @@ window.__ModuleLoader__.load({
       const ignoreThisSession = async () => {
         if (!v4Record) { showToast('当前会话还没有进入会话台账', true); return; }
         await act('session.ignore', { session_id: sessionId }, '已停止跟踪本次会话');
+      };
+      const summarizeSession = async () => {
+        const res = await act('session.summarize', { session_id: sessionId });
+        if (res) showToast(res.already ? '已存在内容相同的会话摘要候选' : '已生成会话摘要候选', false);
+      };
+      const resolveForkParent = async () => {
+        const parentId = forkParentId;
+        if (!parentId) { showToast('请选择父会话', true); return false; }
+        const res = await act('session.resolve_fork', { session_id: sessionId, parent_session_id: parentId });
+        if (res && res.linked) {
+          showToast(res.already ? '该 Fork 已确认父会话' : '已确认父会话：私有记忆副本 ' + (res.copiedMemoryIds || []).length + ' 条，只读关联 ' + (res.inheritedLinks || 0) + ' 项', false);
+          setForkParentId('');
+          setV4Modal(null);
+          return true;
+        }
+        if (res) showToast('未能确认父会话：' + (res.reason || '未知原因'), true);
+        return false;
       };
 
       const claim = async (t) => {
@@ -7342,13 +7736,13 @@ window.__ModuleLoader__.load({
       }
 
       const v4LinkButtons = v4Links.map((l) => {
-        const info = SESSION_LINK_REL[l.relation] || { label: l.relation, tone: '' };
         const target = l.targetType === 'task' ? idx.taskMap.get(l.targetId) : idx.reqMap.get(l.targetId);
+        const info = sessionLinkDisplay(l, target);
         const tip = (target ? target.title : '对象未找到') + ' · ' + info.label;
         return h('button', {
           key: l.id, type: 'button', className: 'wh-chip btn ' + info.tone, title: tip,
           onClick: () => { if (l.targetType === 'task') jumpTask(l.targetId); else jumpReq(l.targetId); },
-        }, l.targetId + ' · ' + info.label);
+        }, l.targetId + ' · ' + (info.label || l.relation));
       });
       const v4MemoryCards = v4Memories.map((m) => {
         const role = m.targetTaskId ? taskRoleFor(m.targetTaskId) : null;
@@ -7357,6 +7751,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wh-v4-mem-top' },
             h(Chip, { tone: 'purple' }, SESSION_MEM_KINDS[m.kind] || m.kind || '笔记'),
             h('span', { style: { fontFamily: 'var(--wh-mono)', fontSize: '10px', color: 'var(--wh-muted)' } }, m.id),
+            m.autoSummary ? h(Chip, { tone: 'good', title: '任务提交时自动生成的私有摘要候选' }, '自动摘要') : null,
             m.inheritedFrom ? h(Chip, { tone: 'amber' }, '继承自 ' + shortId(m.inheritedFrom)) : null,
             m.targetTaskId ? h('span', { className: 'wh-v4-em' }, '关联 ' + m.targetTaskId) : null,
             m.sharedToTaskId ? h(Chip, { tone: 'accent' }, '已共享 ' + m.sharedToTaskId) : null,
@@ -7370,16 +7765,34 @@ window.__ModuleLoader__.load({
           ),
         );
       });
+      const forkInfoNode = v4Record && v4Record.isFork
+        ? (forkNeedsParent
+            ? h('div', { className: 'wh-v4-fork-bind' },
+                h('div', { className: 'wh-v4-fork-title' }, 'Fork 来源待识别'),
+                h('div', { className: 'wh-v4-em' }, '选择父会话后，会补继承父会话当前的私有记忆可写副本与只读任务/需求关联；不继承执行权，之后父子也不互通。'),
+                h('div', { className: 'wh-v4-fork-row' },
+                  h('select', { className: 'wh-input', value: forkParentId, 'aria-label': '选择 Fork 的父会话', onChange: (e) => setForkParentId(e.target.value) },
+                    h('option', { value: '' }, forkCandidates.length > 0 ? '选择父会话…' : '暂无可选父会话'),
+                    forkCandidates.map((r) => h('option', { key: r.id, value: r.id }, (r.title || '未命名会话') + ' · ' + shortId(r.id))),
+                  ),
+                  h('button', { type: 'button', className: 'wh-btn xs primary', disabled: busy || !forkParentId, onClick: () => setV4Modal({ type: 'fork-parent' }) }, '确认父会话'),
+                ),
+              )
+            : h('div', { className: 'wh-v4-em', style: { marginBottom: '5px' } },
+                'Fork 来源：' + shortId(v4Record.forkOf) + (v4Record.forkResolvedBy === 'manual' ? ' · 人工确认' : ' · 自动识别') + '；任务与需求为只读继承，不继承执行权。'))
+        : null;
       const v4BlockNode = h('div', { className: 'wh-v4-block' },
         h('div', { className: 'wh-v4-head' }, '会话台账与关联',
           h('span', { className: 'hint' }, v4Record ? (v4Record.ignored ? '已不跟踪 · ' : '持续记录 · ') + (v4Record.modeAtStart === 'auto' ? '自动记录' : '手动') : '尚未建立会话台账'),
         ),
+        forkInfoNode,
         v4LinkButtons.length > 0
           ? h('div', { className: 'wh-v4-links' }, v4LinkButtons)
           : h('div', { className: 'wh-v4-em' }, '本会话暂无任务/需求关联。询问不会自动创建任务；实际工作再登记或认领。'),
         h('div', { className: 'wh-v4-mem-actions', style: { marginTop: '8px' } },
           h('button', { type: 'button', className: 'wh-btn xs primary', disabled: busy || !workspaceId, onClick: openRegisterModal, title: '只登记当前工作段，不会把整条会话变成任务' }, '登记当前工作段…'),
           h('button', { type: 'button', className: 'wh-btn xs', disabled: busy || !workspaceId, onClick: openPrivateModal }, '＋ 私有笔记'),
+          v4Record && !v4Record.archivedAt ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy || !workspaceId, onClick: summarizeSession, title: '把本会话私有笔记和关联任务整理成本会话可见的摘要候选' }, '生成摘要候选') : null,
           v4Record && !v4Record.ignored ? h('button', { type: 'button', className: 'wh-btn xs ghost', disabled: busy, onClick: ignoreThisSession }, '不跟踪') : null,
         ),
         h('div', { className: 'wh-v4-note' }, h('b', {}, '边界：'), '同一会话可关联多个任务；只有一个当前执行者，协作者可补共享笔记但不能提交结果。Fork 继承私有记忆可写副本与只读任务关联，不继承执行权。'),
@@ -7399,7 +7812,7 @@ window.__ModuleLoader__.load({
         },
           h('div', { className: 'wh-form-note' }, '登记后只创建这一段工作的任务并绑定当前会话为执行者；之前的询问、引用和其他任务保留。只能关联已确认/进行中的需求或明确新建需求。'),
           h(Field, { label: '任务标题', required: true }, h('input', { className: 'wh-input', value: regTitle, onChange: (e) => setRegTitle(e.target.value), placeholder: '一句话说明这段工作要做什么' })),
-          h(Field, { label: '目标 / 描述' }, h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: regDesc, onChange: (e) => setRegDesc(e.target.value), placeholder: '默认来自本会话最近一条用户消息，可修改' })),
+          h(Field, { label: '目标 / 描述', hint: DESCRIPTION_HINT }, h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: regDesc, onChange: (e) => setRegDesc(e.target.value), placeholder: '默认来自本会话最近一条用户消息，可修改' })),
           h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
             h(Field, { label: '类型', className: 'wh-v4-field' }, h('select', { className: 'wh-input', value: regType, onChange: (e) => setRegType(e.target.value) },
               [['feature', '功能'], ['bug', '缺陷'], ['research', '调研'], ['refactor', '重构'], ['docs', '文档'], ['chore', '杂务']].map(([v, l]) => h('option', { key: v, value: v }, l)),
@@ -7430,6 +7843,13 @@ window.__ModuleLoader__.load({
             h('option', { value: '' }, '不关联任务'),
             noteTargets.map((t) => h('option', { key: t.id, value: t.id }, t.id + ' · ' + t.title)),
           )),
+        );
+      } else if (v4Modal && v4Modal.type === 'fork-parent') {
+        const parent = v4Records.find((r) => r.id === forkParentId);
+        v4ModalNode = h(ConfirmDialog, {
+          title: '确认 Fork 父会话', confirmLabel: '补继承父会话', onClose: () => setV4Modal(null), onConfirm: resolveForkParent,
+        },
+          h('div', { className: 'wh-dialog-text' }, '将把父会话「' + (parent ? parent.title : shortId(forkParentId)) + '」当前的私有记忆复制为本会话的可写副本，并只读继承它的任务/需求关联。不会继承执行权，之后父子私有记忆互不同步。'),
         );
       }
 
@@ -7581,6 +8001,14 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.input.dock', () =>
           ctx.slots.register({ name: 'conversation.input.dock', id: 'workspace-hub-req', order: 15, label: '需求上下文' }, SessionRequirementDock),
         );
+      },
+      // Pure helpers exposed only for the offline client regression test; DSH ignores this field.
+      __test: {
+        sessionLinkDisplay,
+        collectMentionedObjects,
+        parseDescriptionBlocks,
+        canBulkArchiveTask,
+        canBulkRestoreTask,
       },
     };
   },

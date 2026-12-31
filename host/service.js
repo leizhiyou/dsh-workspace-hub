@@ -474,6 +474,8 @@ export class HubService {
       case 'task.retry': return this.retryTask(c);
       case 'task.archive': return this.archiveTask(c);
       case 'task.restore': return this.restoreTask(c);
+      case 'task.archive_many': return this.archiveTasks(c);
+      case 'task.restore_many': return this.restoreTasks(c);
       case 'task.cleanup': return this.cleanupTaskAction(c);
       case 'task.checklist_add': return this.addChecklist(c);
       case 'task.checklist_toggle': return this.toggleChecklist(c);
@@ -492,6 +494,7 @@ export class HubService {
       case 'session.share_memory': return this.shareSessionMemory(c);
       case 'session.register_task': return this.registerSessionTask(c);
       case 'session.auto_task': return this.bridgeAutoTask(c);
+      case 'session.summarize': return this.summarizeSession(c);
       case 'session.resolve_fork': return this.resolveForkLink(c);
       // ---- memory ----
       case 'memory.remember': return this.rememberMemory(c);

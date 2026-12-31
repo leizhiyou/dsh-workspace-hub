@@ -119,6 +119,7 @@ export const SESSION_MEMORY_KINDS = {
   todo: '待办',
   question: '存疑',
   note: '笔记',
+  summary: '摘要',
 };
 
 export const SESSION_LINK_RELATIONS = ['reference', 'created', 'executing', 'collaborator', 'inherited'];

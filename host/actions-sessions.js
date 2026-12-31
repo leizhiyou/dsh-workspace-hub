@@ -36,6 +36,13 @@ function isSkippedAgent(agent) {
 }
 
 const REL_STRENGTH = { reference: 0, inherited: 1, created: 2, collaborator: 3, executing: 4 };
+const SESSION_ROLE_LABELS = { reference: '只读引用', created: '创建', executing: '执行者', collaborator: '协作者', inherited: '只读继承' };
+const ENDED_TASK_STATUS = new Set(['done', 'cancelled', 'failed']);
+
+function sessionTaskRoleLabel(link, task) {
+  if (link?.relation === 'executing' && task && (task.archivedAt || ENDED_TASK_STATUS.has(task.status))) return '曾任执行者';
+  return SESSION_ROLE_LABELS[link?.relation] || '只读引用';
+}
 
 export function installSessionActions(HubService) {
   Object.assign(HubService.prototype, {
@@ -141,10 +148,15 @@ export function installSessionActions(HubService) {
     recordTaskLink(c, task, relation, opts = {}) {
       if (!task || !task.id) return null;
       const state = c.state;
-      if (c.agent && !this.isTrackableAgent(c.agent)) return null;
+      const explicitOtherSession = Boolean(opts.sessionId && c.agent && opts.sessionId !== c.agent.id);
+      if (c.agent && !this.isTrackableAgent(c.agent) && !explicitOtherSession) return null;
       const sessionId = clean(opts.sessionId) || c.agent?.id || c.sessionId || clean(c.payload?.session_id) || '';
       if (!sessionId) return null;
-      const rec = this.ensureSessionRecord(state, sessionId, { workspaceId: c.ws.id, source: opts.source || 'task' });
+      const rec = this.ensureSessionRecord(state, sessionId, {
+        workspaceId: c.ws.id,
+        source: opts.source || 'task',
+        title: opts.title || task.executor?.label || undefined,
+      });
       this.ensureSessionLink(state, sessionId, 'task', task.id, relation, {
         turn: opts.turn ?? rec.lastTurn ?? null,
         source: opts.source || 'task',
@@ -195,19 +207,23 @@ export function installSessionActions(HubService) {
     },
 
     /**
-     * One-time compatibility pass for tasks claimed before v4 introduced the
-     * session ledger. Only explicit executor links of ordinary user sessions
-     * are recovered; subagent executors and Hub-created task sessions are not
-     * turned into auto-recorded sessions.
+     * Compatibility pass for tasks that predate the session ledger or were
+     * Hub-dispatched before dispatch recorded its own session. Subagent
+     * executors are still excluded. Hub-dispatched top-level sessions are now
+     * recorded with source "dispatch"; this never triggers narrow-B auto tasks.
      */
     backfillSessionLedger(state, workspaceId) {
       let changed = false;
       for (const task of state.tasks || []) {
         const ex = task.executor;
-        if (!ex || ex.kind !== 'session' || !ex.sessionId || ex.createdByHub) continue;
+        if (!ex || ex.kind !== 'session' || !ex.sessionId) continue;
         const rec = this.sessionRecord(state, ex.sessionId);
         if (!rec) {
-          this.ensureSessionRecord(state, ex.sessionId, { workspaceId, source: 'backfill', title: ex.label || undefined });
+          this.ensureSessionRecord(state, ex.sessionId, {
+            workspaceId,
+            source: ex.createdByHub ? 'dispatch' : 'backfill',
+            title: ex.label || undefined,
+          });
           changed = true;
         }
         if (task.status !== 'cancelled' && task.status !== 'failed') {
@@ -269,13 +285,15 @@ export function installSessionActions(HubService) {
         for (const task of tasks.slice(0, 6)) {
           const link = links.find((l) => l.targetType === 'task' && l.targetId === task.id);
           const tm = (state.taskMemories || []).find((m) => m.taskId === task.id);
-          lines.push(`- ${task.id}「${task.title}」状态：${TASK_STATUS_LABELS[task.status] || task.status}；会话角色：${link?.relation || 'reference'}${task.requirementId ? '；需求 ' + task.requirementId : ''}`);
+          lines.push(`- ${task.id}「${task.title}」状态：${TASK_STATUS_LABELS[task.status] || task.status}；会话角色：${sessionTaskRoleLabel(link, task)}${task.requirementId ? '；需求 ' + task.requirementId : ''}`);
           if (tm?.content) lines.push(`  任务记忆 ${tm.id}：${truncate(tm.content, 700)}`);
           for (const note of (state.taskNotes || []).filter((n) => n.taskId === task.id).slice(-4)) {
             const who = note.authorSessionId ? shortSession(note.authorSessionId) : '你';
             lines.push(`  共享笔记 ${note.id}（${who}）：${truncate(note.content, 300)}`);
           }
-          if (link?.relation === 'executing') lines.push('  你是该任务执行者：完成后调用 hub_task action=submit 提交结果；可用 hub_task action=add_note 补充共享笔记。');
+          if (link?.relation === 'executing' && !task.archivedAt && !ENDED_TASK_STATUS.has(task.status)) {
+            lines.push('  你是该任务执行者：完成后调用 hub_task action=submit 提交结果；可用 hub_task action=add_note 补充共享笔记。');
+          }
         }
       }
       if (projectMemories.length > 0 || tasks.length > 0) {
@@ -406,6 +424,108 @@ export function installSessionActions(HubService) {
     },
 
     // ---------------------------------------------------------------- session memories
+    sessionSummaryContent(state, sessionId) {
+      const rec = this.sessionRecord(state, sessionId);
+      if (!rec) return null;
+      const notes = (state.sessionMemories || [])
+        .filter((m) => m.sessionId === sessionId && !m.archivedAt && m.kind !== 'summary')
+        .slice()
+        .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+      const taskIds = [];
+      for (const link of (state.sessionLinks || [])) {
+        if (link.sessionId === sessionId && link.targetType === 'task' && !taskIds.includes(link.targetId)) taskIds.push(link.targetId);
+      }
+      const tasks = taskIds.map((id) => this.findTask(state, id)).filter(Boolean);
+      if (notes.length === 0 && tasks.length === 0) return null;
+      const lines = [];
+      lines.push('会话摘要候选（由系统整理，供本会话决定是否共享或提议）');
+      lines.push('会话：' + (rec.title || '未命名会话'));
+      lines.push('本会话私有笔记：');
+      if (notes.length === 0) {
+        lines.push('- 暂无私有笔记');
+      } else {
+        for (const note of notes.slice(-8)) {
+          lines.push(`- ${SESSION_MEMORY_KINDS[note.kind] || note.kind || '笔记'}：${truncate(note.content, 280)}`);
+        }
+      }
+      lines.push('关联任务：');
+      if (tasks.length === 0) {
+        lines.push('- 暂无关联任务');
+      } else {
+        for (const task of tasks.slice(0, 8)) {
+          lines.push(`- 「${task.title}」：${TASK_STATUS_LABELS[task.status] || task.status}${task.archivedAt ? '（已归档）' : ''}`);
+          if (task.result?.summary) lines.push(`  结果：${truncate(task.result.summary, 220)}`);
+        }
+      }
+      return lines.join('\n').slice(0, 7800);
+    },
+
+    createSessionSummaryCandidate(c, opts = {}) {
+      const state = c.state;
+      const sessionId = clean(opts.sessionId) || c.agent?.id || c.sessionId || '';
+      if (!sessionId) return { created: false, already: false, reason: 'no-session' };
+      const rec = this.sessionRecord(state, sessionId);
+      if (!rec) return { created: false, already: false, reason: 'not-recorded' };
+      const content = this.sessionSummaryContent(state, sessionId);
+      if (!content) {
+        if (opts.allowEmpty) return { created: false, already: false, reason: 'empty' };
+        throw new HubError('当前会话还没有私有笔记或关联任务，没有可总结的内容。', 'session/summary-empty', 400);
+      }
+      const existing = (state.sessionMemories || []).find(
+        (m) => m.sessionId === sessionId && m.kind === 'summary' && !m.archivedAt && m.content === content,
+      );
+      if (existing) {
+        return { memory: { ...existing }, created: false, already: true, brief: this.sessionMemoryBrief(state, sessionId) };
+      }
+      let targetTaskId = clean(opts.targetTaskId) || null;
+      if (!targetTaskId) {
+        const link = (state.sessionLinks || []).find(
+          (l) => l.sessionId === sessionId && l.targetType === 'task' && this.findTask(state, l.targetId),
+        );
+        targetTaskId = link ? link.targetId : null;
+      }
+      const now = nowIso();
+      const memory = {
+        id: store.nextId(state, 'SM'),
+        sessionId,
+        kind: 'summary',
+        content,
+        targetTaskId,
+        sharedToTaskId: null,
+        sharedAt: null,
+        candidateMemoryId: null,
+        inheritedFrom: null,
+        inheritedFromMemoryId: null,
+        sourceTurn: rec.lastTurn || null,
+        autoSummary: Boolean(opts.auto),
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+      };
+      state.sessionMemories.push(memory);
+      rec.updatedAt = now;
+      this.log(state, c, {
+        type: 'session',
+        action: 'summary',
+        level: 'detail',
+        label: '会话 · 摘要候选',
+        title: `生成会话摘要候选 ${memory.id}`,
+        description: '由本会话的私有笔记和关联任务整理；仅本会话可见，未自动共享或提议。',
+        sessionId,
+        taskId: targetTaskId || undefined,
+        actor: opts.actor || undefined,
+      });
+      return { memory: { ...memory }, created: true, already: false, brief: this.sessionMemoryBrief(state, sessionId) };
+    },
+
+    async summarizeSession(c) {
+      const p = c.payload || {};
+      const sid = this.actorSessionId(c, p);
+      await this.sessionInWorkspace(c, sid);
+      const result = this.createSessionSummaryCandidate(c, { sessionId: sid, auto: false });
+      return { ...result, sessionId: sid };
+    },
+
     async addSessionMemory(c) {
       const p = c.payload;
       const sid = this.actorSessionId(c, p);
@@ -796,6 +916,7 @@ export function installSessionActions(HubService) {
       if (!childAgent) return { linked: false, reason: 'child-agent-unavailable' };
       childRec.forkResolveAttempts = (Number(childRec.forkResolveAttempts) || 0) + 1;
       let parentId = clean(p.parent_session_id) || null;
+      const manualParent = Boolean(parentId);
       if (!parentId) {
         const count = Number(childAgent.session?.inheritedEventCount) || 0;
         if (count <= 0) return { linked: false, reason: 'no-inherited-events', attempts: childRec.forkResolveAttempts };
@@ -846,6 +967,7 @@ export function installSessionActions(HubService) {
         if (added) inheritedLinks += 1;
       }
       childRec.forkOf = parentId;
+      childRec.forkResolvedBy = manualParent ? 'manual' : 'auto';
       childRec.isFork = true;
       childRec.forkLinkedAt = now;
       childRec.forkInheritedMemoryCount = copied.length;
@@ -857,13 +979,14 @@ export function installSessionActions(HubService) {
         level: 'key',
         label: '会话 · Fork 继承',
         title: `Fork 会话 ${shortSession(childId)} 继承自 ${shortSession(parentId)}`,
-        description: `私有会话记忆副本 ${copied.length} 条；任务/需求只读关联 ${inheritedLinks} 项；不继承执行权`,
+        description: `${manualParent ? '人工确认父会话' : '自动识别父会话'}；私有会话记忆副本 ${copied.length} 条；任务/需求只读关联 ${inheritedLinks} 项；不继承执行权`,
         sessionId: childId,
         actor: { kind: 'system', label: '会话桥' },
       });
       return {
         linked: true,
         forkOf: parentId,
+        resolvedBy: manualParent ? 'manual' : 'auto',
         copiedMemoryIds: copied,
         inheritedLinks,
         brief: this.sessionMemoryBrief(state, childId),

@@ -211,7 +211,7 @@ check('narrow B derives title from current session and anchors the turn', bTask?
 const bAgain = await call(W1, 'session.auto_task', { session_id: s3, description: '第二次写入' }, agent3);
 check('narrow B does nothing once a work link exists', bAgain.skipped === 'already-linked' && (await store.loadState(W1.id)).tasks.length === countBeforeB + 1);
 
-// ---------------------------------------------------------------- manual mode does not auto-record; Hub-dispatched session is skipped
+// ---------------------------------------------------------------- manual mode does not auto-record ordinary sessions; Hub task sessions do enter the ledger
 service.setWorkspaceModes({ [W1.id]: 'manual' });
 const s4 = 'session-v4-manual';
 const agent4 = fakeAgent(s4);
@@ -226,9 +226,11 @@ const agent5 = fakeAgent(s5);
 state = await store.loadState(W1.id);
 state.tasks.push({ id: 'T-9001', title: 'Hub dispatched task', description: '', status: 'in_progress', type: 'feature', priority: 'P2', size: 'M', nodes: [], memoryRefs: { cited: [], produced: [] }, executor: { kind: 'session', sessionId: s5, label: 'Hub task', createdByHub: true }, sourceSessionId: s5 });
 await store.saveState(state);
-await call(W1, 'session.turn', { messages: [{ id: 'uh1', text: 'Hub 派发会话的第一条消息' }], turn: 1 }, agent5);
+const hubTurn = await call(W1, 'session.turn', { messages: [{ id: 'uh1', text: 'Hub 派发会话的第一条消息' }], turn: 1 }, agent5);
 state = await store.loadState(W1.id);
-check('Hub-dispatched sessions are not auto-recorded as new sessions', !state.sessionRecords.some((r) => r.id === s5));
+const hubRec = state.sessionRecords.find((r) => r.id === s5);
+check('Hub-dispatched task sessions enter the ledger through backfill', !!hubRec && hubRec.source === 'dispatch' && hubRec.title === 'Hub task' && state.sessionLinks.some((l) => l.sessionId === s5 && l.targetId === 'T-9001' && l.relation === 'executing'), hubRec);
+check('Hub-dispatched session turns are recorded without creating extra tasks', hubTurn.recorded === 1 && state.tasks.filter((t) => t.executor?.sessionId === s5).length === 1, { recorded: hubTurn.recorded });
 const subAgent = fakeAgent('session-v4-sub', { origin: 'subagent' });
 check('subagent sessions are excluded from session bridge', !isTrackableSessionAgent(subAgent) && isTrackableSessionAgent(agent1));
 const filtered = userMessagesForLedger([
