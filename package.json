@@ -32,7 +32,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "test": "node tests/acceptance.test.mjs && node tests/v4.test.mjs && node tests/archive.test.mjs && node tests/v05.test.mjs && node tests/v06.test.mjs && node tests/client.test.mjs"
+    "test": "node tests/acceptance.test.mjs && node tests/v4.test.mjs && node tests/archive.test.mjs && node tests/v05.test.mjs && node tests/v06.test.mjs && node tests/t46.test.mjs && node tests/client.test.mjs"
   },
   "files": [
     "host",

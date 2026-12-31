@@ -355,5 +355,96 @@ check('session panel shows current task and queue with pause/resume/clear contro
   && /'恢复队列'/.test(source) && /'清空队列'/.test(source) && /task\.queue_pause/.test(source) && /task\.queue_resume/.test(source)
   && /task\.queue_clear/.test(source) && /'当前任务：'/.test(source));
 
+// T-46: acceptance reminders, readable results and separate automation evidence
+const stepsMixed = [{ id: 's1', action: '步骤一', expect: '结果一', done: true }, { id: 's2', action: '步骤二', expect: '结果二', done: false }];
+const remindPartial = test.acceptanceReminderInfo({ status: 'review', acceptanceSteps: stepsMixed });
+check('review reminder counts remaining manual steps from the shared state', remindPartial.state === 'review-partial' && remindPartial.remaining === 1
+  && remindPartial.text === '还有 1 项人工验收步骤未确认。', remindPartial);
+const remindAll = test.acceptanceReminderInfo({ status: 'review', acceptanceSteps: stepsMixed.map((s) => ({ ...s, done: true })) });
+check('all manual steps checked still means awaiting user acceptance, not accepted', remindAll.state === 'review-all-checked' && remindAll.remaining === 0
+  && remindAll.text === '人工步骤已全部确认，待用户验收。', remindAll);
+check('done task reminder says acceptance finished while in-progress has pre-submit wording',
+  test.acceptanceReminderInfo({ status: 'done', acceptanceSteps: stepsMixed }).state === 'done'
+  && test.acceptanceReminderInfo({ status: 'in_progress', acceptanceSteps: stepsMixed }).state === 'pre-submit'
+  && test.acceptanceReminderInfo({ status: 'review', acceptanceSteps: [] }).state === 'none');
+const partialNote = test.AcceptanceStepsNote({ task: { status: 'review', acceptanceSteps: stepsMixed } });
+check('acceptance dialog note lists only remaining manual steps and keeps full-check separate from acceptance', textOf(partialNote).includes('还有 1 项人工验收步骤未确认') && textOf(partialNote).includes('步骤二') && !textOf(partialNote).includes('步骤一'));
+const allNote = test.AcceptanceStepsNote({ task: { status: 'review', acceptanceSteps: stepsMixed.map((s) => ({ ...s, done: true })) } });
+check('acceptance note for all checked says confirmation is still needed', textOf(allNote).includes('人工步骤已全部确认，待用户验收') && textOf(allNote).includes('确认验收后任务才完成'));
+
+const keyPoints = test.resultKeyPointsOf({ keyPoints: '1. 第一点\n- 第二点\n\n2、第三点' });
+check('result key points accept numbered and bulleted lines without rewriting content', keyPoints.join('|') === '第一点|第二点|第三点', keyPoints);
+check('evidence scope tags surface mock and real-environment caveats', test.evidenceScopeTags('node tests/x 3/3 通过（模拟/组件替身）').includes('模拟/组件替身')
+  && test.evidenceScopeTags('未实机验证').includes('未实机验证')
+  && test.evidenceScopeTags('实机环境复测通过').includes('实机/真实环境'));
+check('submission version derives from explicit version or history without guessing by time',
+  test.resultSubmissionVersionOf({ evidenceHistory: [{ submissionVersion: 1 }, { submissionVersion: 2 }] }, {}) === 3
+  && test.resultSubmissionVersionOf({ evidenceHistory: [{ submissionVersion: 9 }] }, { submissionVersion: 4 }) === 4);
+
+const resultTree = test.ResultFields({
+  result: {
+    summary: '对用户可见的结果摘要',
+    keyPoints: '1. 关键要点一\n2. 关键要点二',
+    changes: '改动了任务详情展示',
+    risks: '',
+    nextSteps: '继续补充实机验收',
+    tests: '这段旧测试文本不应出现在结果分区',
+    submittedAt: '2027-01-01T00:00:00.000Z',
+    submittedByLabel: '执行者会话',
+    submissionVersion: 2,
+  },
+  task: { id: 'T-100', evidenceHistory: [{ submissionVersion: 1 }] },
+});
+const resultText = textOf(resultTree);
+check('result fields render summary, key points, risk, changes and next steps in readable blocks',
+  resultText.includes('对用户可见的结果摘要') && resultText.includes('关键要点') && resultText.includes('关键要点一')
+  && resultText.includes('风险与限制') && resultText.includes('未记录已知阻断风险')
+  && resultText.includes('改动') && resultText.includes('后续建议') && resultText.includes('继续补充实机验收'), resultText);
+check('result fields keep automation tests out of the result blocks and fold technical trace',
+  !resultText.includes('这段旧测试文本不应出现在结果分区') && !!findElement(resultTree, (n) => n && n.type === 'details')
+  && resultText.includes('第 2 稿') && resultText.includes('执行者会话'));
+
+const evidenceTree = test.AutomationEvidenceSection({
+  task: {
+    id: 'T-100',
+    status: 'review',
+    archivedAt: null,
+    submittedAt: '2027-01-01T00:00:00.000Z',
+    result: {
+      tests: 'node tests/x.test.mjs 3/3 通过（模拟/组件替身）',
+      submittedAt: '2027-01-01T00:00:00.000Z',
+      submittedByLabel: '执行者会话',
+      submissionVersion: 2,
+      lateEvidence: [{ id: 'EV-L1', content: '提交后补录：实机复测 5/5', addedAt: '2027-01-01T00:10:00.000Z', addedByLabel: '用户' }],
+    },
+    evidenceHistory: [{ submissionVersion: 1, submittedAt: '2026-12-31T23:00:00.000Z', tests: '旧稿证据 2/2 通过', lateEvidence: [] }],
+  },
+  onAddLate: () => {},
+});
+const evidenceText = textOf(evidenceTree);
+check('evidence section separates current-bound evidence, late supplement and history', evidenceText.includes('自动化验证证据')
+  && evidenceText.includes('只读') && evidenceText.includes('无需人工执行') && evidenceText.includes('不计入人工验收步骤')
+  && evidenceText.includes('绑定当前提交 · 第 2 稿') && evidenceText.includes('模拟/组件替身')
+  && evidenceText.includes('提交后补录') && evidenceText.includes('未绑定本次提交')
+  && evidenceText.includes('历史验证记录（1）') && evidenceText.includes('旧稿证据 2/2 通过'), evidenceText);
+check('evidence section only folds history, not the current binding', (() => {
+  const details = [];
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'details') details.push(node);
+    for (const c of node.children || []) walk(c);
+  };
+  walk(evidenceTree);
+  return details.length === 1 && textOf(details[0]).includes('历史验证记录（1）');
+})());
+check('task detail wires separate evidence and result, late evidence dialog and evidence API', /function AutomationEvidenceSection/.test(source)
+  && /function ResultFields/.test(source) && /task\.add_evidence/.test(source) && /key: 'evidence'/.test(source) && /key: 'result'/.test(source)
+  && /'补录验证证据…'/.test(source) && /'关键要点'/.test(source) && /'风险与限制'/.test(source)
+  && /result_key_points/.test(source) && /includeTests: true/.test(source));
+check('multi-entry acceptance reminders share helper and conversation card no longer quick-accepts without step state',
+  (source.match(/h\(AcceptanceStepsNote, \{/g) || []).length >= 2
+  && /本卡片不显示实时勾选进度/.test(source) && /'前往验收'/.test(source)
+  && !/action: 'task\.accept', payload: \{ id: taskId \}/.test(source));
+
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);

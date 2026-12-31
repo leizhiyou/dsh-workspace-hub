@@ -474,6 +474,7 @@ export class HubService {
       case 'task.unblock': return this.unblockTask(c);
       case 'task.update_node': return this.updateTaskNode(c);
       case 'task.submit': return this.submitTask(c);
+      case 'task.add_evidence': return this.addTaskEvidence(c);
       case 'task.accept': return this.acceptTask(c);
       case 'task.return': return this.returnTask(c);
       case 'task.reopen': return this.reopenTask(c);
@@ -892,6 +893,16 @@ export class HubService {
       failure: task.failure ? { ...task.failure } : null,
       worktree: task.worktree ? { ...task.worktree } : null,
       result: task.result ? { ...task.result } : null,
+      evidenceHistory: (Array.isArray(task.submissions) ? task.submissions : [])
+        .map((sub, index) => ({
+          submissionVersion: Number(sub && sub.submissionVersion) || (index + 1),
+          submittedAt: (sub && sub.submittedAt) || null,
+          submittedByLabel: (sub && sub.submittedByLabel) || null,
+          tests: (sub && sub.tests) || '',
+          keyPoints: (sub && sub.keyPoints) || '',
+          lateEvidence: Array.isArray(sub && sub.lateEvidence) ? sub.lateEvidence.map((x) => ({ ...x })) : [],
+        }))
+        .slice(-20),
       memoryRefs: { cited: [...(task.memoryRefs?.cited || [])], produced: [...(task.memoryRefs?.produced || [])] },
       checklist: Array.isArray(task.checklist) ? task.checklist.map((i) => ({ ...i })) : [],
       acceptanceSteps: Array.isArray(task.acceptanceSteps) ? task.acceptanceSteps.map((s) => ({ ...s })) : [],

@@ -281,6 +281,31 @@ window.__ModuleLoader__.load({
       .wh-result-cell { background: var(--wh-soft); border-radius: 8px; padding: 6px 8px 7px; min-width: 0; }
       .wh-result-cell .wh-kv-label { margin-bottom: 2px; }
       .wh-result-val { font-size: 11.5px; color: var(--wh-text); white-space: pre-wrap; word-break: break-word; line-height: 1.55; }
+      .wh-result-stack { display: flex; flex-direction: column; gap: 9px; }
+      .wh-result-block { border-top: 1px solid var(--wh-line); padding-top: 8px; }
+      .wh-result-block:first-child { border-top: none; padding-top: 0; }
+      .wh-result-block h4 { margin: 0 0 4px; font-size: 11.5px; font-weight: 650; color: var(--wh-text); }
+      .wh-result-block.risk { background: var(--wh-amber-soft); border: 1px solid color-mix(in srgb, var(--wh-amber) 22%, transparent); border-radius: 9px; padding: 8px 10px; }
+      .wh-result-block.risk h4 { color: var(--wh-amber-text); }
+      .wh-result-text { font-size: 11.5px; line-height: 1.65; color: var(--wh-text); white-space: pre-wrap; word-break: break-word; }
+      .wh-result-points { margin: 0; padding-left: 18px; font-size: 11.5px; line-height: 1.65; color: var(--wh-text); display: flex; flex-direction: column; gap: 3px; }
+      .wh-result-trace { margin-top: 9px; border-top: 1px dashed var(--wh-line); padding-top: 7px; font-size: 10.5px; color: var(--wh-muted); }
+      .wh-result-trace summary { cursor: pointer; color: var(--wh-accent-text); }
+      .wh-result-trace-grid { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 4px 8px; margin-top: 6px; }
+      .wh-result-trace-grid dt { color: var(--wh-muted); }
+      .wh-result-trace-grid dd { margin: 0; color: var(--wh-text2); overflow-wrap: anywhere; }
+      .wh-evidence-card { border: 1px solid var(--wh-line); border-radius: 10px; background: var(--wh-panel); padding: 9px 10px; }
+      .wh-evidence-card + .wh-evidence-card { margin-top: 7px; }
+      .wh-evidence-card.current { border-color: color-mix(in srgb, var(--wh-accent) 28%, var(--wh-line)); background: color-mix(in srgb, var(--wh-accent-soft) 45%, var(--wh-panel)); }
+      .wh-evidence-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 5px; }
+      .wh-evidence-text { font-size: 11.5px; line-height: 1.65; color: var(--wh-text); white-space: pre-wrap; word-break: break-word; }
+      .wh-evidence-meta { margin-top: 5px; font-size: 10.5px; color: var(--wh-muted); line-height: 1.5; }
+      .wh-evidence-late { margin-top: 8px; padding: 8px 9px; border: 1px dashed color-mix(in srgb, var(--wh-amber) 35%, var(--wh-line)); border-radius: 9px; background: var(--wh-amber-soft); }
+      .wh-evidence-late .wh-evidence-text { color: var(--wh-text); }
+      .wh-evidence-history { margin-top: 8px; border-top: 1px dashed var(--wh-line); padding-top: 7px; }
+      .wh-evidence-history summary { cursor: pointer; color: var(--wh-text2); font-size: 11px; }
+      .wh-evidence-history-item { margin-top: 7px; padding-top: 7px; border-top: 1px dashed var(--wh-line); }
+      .wh-msgcard-reminder { margin: 6px 0 0; padding: 6px 8px; border-radius: 7px; background: var(--wh-amber-soft); color: var(--wh-amber-text); font-size: 11px; line-height: 1.5; }
       .wh-mem-group { display: flex; align-items: center; gap: 4px; margin-top: 8px; font-size: 9.5px; color: var(--wh-muted); letter-spacing: .3px; }
       .wh-mem-group:first-of-type { margin-top: 2px; }
       .wh-mem-group.amber { color: var(--wh-amber-text); }
@@ -2128,19 +2153,54 @@ window.__ModuleLoader__.load({
     function acceptanceStepsOf(task) {
       return asArray(task && task.acceptanceSteps);
     }
+    function acceptanceReminderInfo(task) {
+      const steps = acceptanceStepsOf(task);
+      const total = steps.length;
+      const done = steps.filter((s) => s.done).length;
+      const remaining = Math.max(0, total - done);
+      if (!task) return { state: 'none', total: 0, done: 0, remaining: 0, text: '未选择任务。' };
+      if (total === 0) {
+        return { state: 'none', total, done, remaining, text: '本任务未填写人工验收步骤；可依据验收标准核查，如需补充请先退回修改。' };
+      }
+      if (task.status === 'done') {
+        return { state: 'done', total, done, remaining, text: '验收已完成；人工验收步骤与勾选保留为记录。' };
+      }
+      if (task.status === 'review') {
+        if (remaining > 0) {
+          return { state: 'review-partial', total, done, remaining, text: '还有 ' + remaining + ' 项人工验收步骤未确认。' };
+        }
+        return { state: 'review-all-checked', total, done, remaining: 0, text: '人工步骤已全部确认，待用户验收。' };
+      }
+      if (task.status === 'in_progress' || task.status === 'assigned') {
+        return {
+          state: 'pre-submit', total, done, remaining,
+          text: remaining > 0 ? '提交前可编辑或补充人工验收步骤。' : '人工验收步骤已填写；提交后锁定步骤正文，待验收时再逐项确认。',
+        };
+      }
+      return {
+        state: 'locked', total, done, remaining,
+        text: '提交后人工验收步骤正文已锁定；' + (remaining > 0 ? '还有 ' + remaining + ' 项待确认。' : '全部已确认。'),
+      };
+    }
     function AcceptanceStepsNote({ task }) {
       const steps = acceptanceStepsOf(task);
-      if (steps.length === 0) {
-        return h('div', { className: 'wh-acc-callout none' }, '本任务未填写验收步骤；可依据验收标准核查。');
+      const info = acceptanceReminderInfo(task);
+      if (info.state === 'none') {
+        return h('div', { className: 'wh-acc-callout none' }, info.text);
       }
       const open = steps.filter((s) => !s.done);
-      if (open.length === 0) {
-        return h('div', { className: 'wh-acc-callout ok' }, h('b', {}, '验收步骤 ' + steps.length + ' / ' + steps.length + ' 已全部确认。'), ' 步骤与勾选状态将保留在任务中作为验收记录。');
+      if (info.remaining === 0) {
+        return h('div', { className: 'wh-acc-callout ok' },
+          h('b', {}, info.text + '（' + info.done + ' / ' + info.total + ' 已确认）'),
+          info.state === 'done'
+            ? ' 步骤与勾选状态保留在任务中作为验收记录。'
+            : ' 全部确认只表示人工步骤已核对；确认验收后任务才完成。',
+        );
       }
       return h('div', { className: 'wh-acc-callout warn' },
-        h('b', {}, '验收步骤确认：' + (steps.length - open.length) + ' / ' + steps.length + '，还有 ' + open.length + ' 项未确认'),
+        h('b', {}, info.text + '（已确认 ' + info.done + ' / ' + info.total + '）'),
         h('ul', {}, open.map((s) => h('li', { key: s.id }, s.action))),
-        h('div', { className: 'wnote' }, '仍可验收，但请确认这些步骤已无必要。'),
+        h('div', { className: 'wnote' }, '可继续验收，但请先核对这些人工步骤是否无需执行；确认验收后任务才完成。'),
       );
     }
     const SEARCH_FIELD_CHOICES = [
@@ -2361,19 +2421,144 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'wh-art-row' }, h('span', {}, label), h('span', {}, children));
     }
 
-    function ResultFields({ result }) {
+    function resultKeyPointsOf(result) {
+      if (!result || !result.keyPoints) return [];
+      return String(result.keyPoints)
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.、)])\s*/, '').trim())
+        .filter(Boolean)
+        .slice(0, 8);
+    }
+    function evidenceScopeTags(text) {
+      const tags = [];
+      const t = String(text || '');
+      if (!t.trim()) return tags;
+      if (/模拟|组件替身|mock|stub|替身/i.test(t)) tags.push('模拟/组件替身');
+      if (/未实机|未验证|未运行/.test(t)) tags.push('未实机验证');
+      if (/实机|真实环境|真实库/.test(t)) tags.push('实机/真实环境');
+      return tags;
+    }
+    function resultSubmissionVersionOf(task, result) {
+      const explicit = Number(result && result.submissionVersion);
+      if (Number.isFinite(explicit) && explicit > 0) return explicit;
+      const history = asArray(task && task.evidenceHistory);
+      const highestHistory = history.reduce((max, item) => Math.max(max, Number(item && item.submissionVersion) || 0), 0);
+      return Math.max(1, highestHistory + 1);
+    }
+    function AutomationEvidenceSection({ task, onAddLate }) {
+      const result = task && task.result;
       if (!result) return null;
-      const cells = [
-        ['改动', result.changes],
-        ['测试', result.tests],
-        ['风险', result.risks],
-        ['下一步', result.nextSteps],
-      ].filter((c) => c[1]);
+      const history = asArray(task && task.evidenceHistory).filter((item) => item && (item.tests || asArray(item.lateEvidence).length));
+      const version = resultSubmissionVersionOf(task, result);
+      const late = asArray(result.lateEvidence);
+      const tags = evidenceScopeTags(result.tests);
+      return h('section', { key: 'evidence', className: 'wh-sec' },
+        h('div', { className: 'wh-sec-head' },
+          h('h3', { className: 'wh-sec-title' }, '自动化验证证据'),
+          h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '只读 · 无需人工执行 · 不计入人工验收步骤'),
+          onAddLate ? h('span', { className: 'wh-acc-head-actions' }, h('button', { type: 'button', className: 'wh-btn xs ghost', onClick: onAddLate }, '补录验证证据…')) : null,
+        ),
+        result.tests
+          ? h('div', { className: 'wh-evidence-card current' },
+              h('div', { className: 'wh-evidence-top' },
+                h(Chip, { tone: 'accent' }, '绑定当前提交 · 第 ' + version + ' 稿'),
+                tags.map((tag, idx) => h(Chip, { key: 'tag-' + idx, tone: 'amber' }, tag)),
+              ),
+              h('div', { className: 'wh-evidence-text' }, result.tests),
+              h('div', { className: 'wh-evidence-meta' },
+                '提交于 ' + fmtDateTime(result.submittedAt || task.submittedAt)
+                + (result.submittedByLabel ? ' · ' + result.submittedByLabel : '')
+                + ' · 无需人工执行',
+              ),
+            )
+          : (!late.length ? h('div', { className: 'wh-form-note' }, '本次提交未记录自动化验证证据。') : null),
+        late.length
+          ? h('div', { className: 'wh-evidence-late' },
+              late.map((ev, idx) => h('div', { key: ev.id || ('late-' + idx), className: idx ? 'wh-evidence-history-item' : '' },
+                h('div', { className: 'wh-evidence-top' },
+                  h(Chip, { tone: 'amber' }, '提交后补录'),
+                  h(Chip, {}, '未绑定本次提交'),
+                ),
+                h('div', { className: 'wh-evidence-text' }, ev.content || ''),
+                h('div', { className: 'wh-evidence-meta' },
+                  (ev.addedAt ? fmtDateTime(ev.addedAt) : '未记录时间')
+                  + (ev.addedByLabel ? ' · ' + ev.addedByLabel : '')
+                  + ' · 单独保留，不计入提交时证据',
+                ),
+              )),
+            )
+          : null,
+        history.length
+          ? h('details', { className: 'wh-evidence-history' },
+              h('summary', {}, '历史验证记录（' + history.length + '）'),
+              history.map((item, idx) => {
+                const histLate = asArray(item.lateEvidence);
+                return h('div', { key: 'hist-' + (item.submissionVersion || idx + 1), className: 'wh-evidence-history-item' },
+                  h('div', { className: 'wh-evidence-top' },
+                    h(Chip, { tone: 'plain' }, '历史记录 · 第 ' + (item.submissionVersion || idx + 1) + ' 稿'),
+                    item.submittedAt ? h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '提交于 ' + fmtDateTime(item.submittedAt)) : null,
+                  ),
+                  item.tests ? h('div', { className: 'wh-evidence-text' }, item.tests) : null,
+                  histLate.map((ev, j) => h('div', { key: 'hl-' + j, style: { marginTop: '5px' } },
+                    h(Chip, { tone: 'amber' }, '当时提交后补录'),
+                    h('div', { className: 'wh-evidence-text' }, ev.content || ''),
+                  )),
+                );
+              }),
+            )
+          : null,
+        h('div', { className: 'wh-form-note', style: { marginTop: '6px' } }, '自动化证据与人工验收步骤分开：证据只读，不计入人工步骤完成数；提交后补录不会冒充本次提交绑定证据。'),
+      );
+    }
+    function ResultFields({ result, task, includeTests }) {
+      if (!result) return null;
+      const keyPoints = resultKeyPointsOf(result);
+      const riskText = result.risks || '未记录已知阻断风险；验证边界请以本次提交证据为准。';
+      const version = resultSubmissionVersionOf(task || {}, result);
       return h(
         React.Fragment,
         null,
         result.summary ? h('div', { className: 'wh-result-summary' }, result.summary) : null,
-        cells.length ? h('div', { className: 'wh-result-grid' }, cells.map((c) => h('div', { key: c[0], className: 'wh-result-cell' }, h('div', { className: 'wh-kv-label' }, c[0]), h('div', { className: 'wh-result-val' }, c[1])))) : null,
+        h('div', { className: 'wh-result-stack' },
+          keyPoints.length
+            ? h('div', { key: 'kp', className: 'wh-result-block' },
+                h('h4', {}, '关键要点'),
+                h('ul', { className: 'wh-result-points' }, keyPoints.map((line, i) => h('li', { key: i }, line))),
+              )
+            : null,
+          h('div', { key: 'risk', className: 'wh-result-block risk' },
+            h('h4', {}, '风险与限制'),
+            h('div', { className: 'wh-result-text' }, riskText),
+          ),
+          result.changes
+            ? h('div', { key: 'changes', className: 'wh-result-block' },
+                h('h4', {}, '改动'),
+                h('div', { className: 'wh-result-text' }, result.changes),
+              )
+            : null,
+          result.nextSteps
+            ? h('div', { key: 'next', className: 'wh-result-block' },
+                h('h4', {}, '后续建议'),
+                h('div', { className: 'wh-result-text' }, result.nextSteps),
+              )
+            : null,
+          includeTests && result.tests
+            ? h('div', { key: 'tests', className: 'wh-result-block' },
+                h('h4', {}, '验证记录'),
+                h('div', { className: 'wh-result-text' }, result.tests),
+              )
+            : null,
+        ),
+        h('details', { className: 'wh-result-trace' },
+          h('summary', {}, '技术追溯'),
+          h('dl', { className: 'wh-result-trace-grid' },
+            h('dt', {}, '所属任务'), h('dd', {}, task && task.id ? task.id : '—'),
+            h('dt', {}, '提交稿次'), h('dd', {}, '第 ' + version + ' 稿'),
+            h('dt', {}, '提交时间'), h('dd', {}, result.submittedAt ? fmtDateTime(result.submittedAt) : '未记录'),
+            h('dt', {}, '提交人'), h('dd', {}, result.submittedByLabel || '未记录'),
+            h('dt', {}, '验证证据'), h('dd', {}, '当前提交证据、提交后补录与历史记录分开展示；证据不计入人工验收步骤'),
+          ),
+        ),
       );
     }
 
@@ -3072,6 +3257,7 @@ window.__ModuleLoader__.load({
 
     function SubmitResultModal({ task, act, onClose }) {
       const [summary, setSummary] = React.useState('');
+      const [keyPoints, setKeyPoints] = React.useState('');
       const [changes, setChanges] = React.useState('');
       const [tests, setTests] = React.useState('');
       const [risks, setRisks] = React.useState('');
@@ -3111,6 +3297,7 @@ window.__ModuleLoader__.load({
         const payload = {
           id: task.id,
           result_summary: summary.trim(),
+          result_key_points: keyPoints.trim(),
           result_changes: changes.trim(),
           result_tests: tests.trim(),
           result_risks: risks.trim(),
@@ -3149,8 +3336,13 @@ window.__ModuleLoader__.load({
           h(Field, { label: '结果摘要', required: true, className: 'span2' },
             h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: summary, placeholder: '完成了什么、是否满足验收标准、需要确认什么', onChange: (e) => setSummary(e.target.value), 'data-autofocus': true }),
           ),
+          h(Field, { label: '关键要点（可选，每行一条）', className: 'span2' },
+            h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: keyPoints, placeholder: '例如：\n验收步骤与自动化证据已分开\n协作等待计数与失败状态已修正', onChange: (e) => setKeyPoints(e.target.value) }),
+          ),
           h(Field, { label: '改动' }, h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: changes, placeholder: '例如：3 个文件，+142 / -18', onChange: (e) => setChanges(e.target.value) })),
-          h(Field, { label: '测试' }, h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: tests, placeholder: '例如：12 / 12 通过', onChange: (e) => setTests(e.target.value) })),
+          h(Field, { label: '自动化验证证据', hint: '绑定本次提交；只读、无需人工执行，不计入人工验收步骤。可写命令、结果、覆盖范围与环境；提交后补录另行记录。' },
+            h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: tests, placeholder: '例如：node tests/xxx.test.mjs 12 / 12 通过（隔离环境）', onChange: (e) => setTests(e.target.value) }),
+          ),
           h(Field, { label: '风险 / 待确认' }, h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: risks, placeholder: '需要验收人决定或注意的事项', onChange: (e) => setRisks(e.target.value) })),
           h(Field, { label: '下一步 / 后续' }, h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: next, placeholder: '可选的后续建议', onChange: (e) => setNext(e.target.value) })),
           h(Field, {
@@ -3698,6 +3890,7 @@ window.__ModuleLoader__.load({
       const checklistDone = checklist.filter((i) => i.done).length;
       const acceptanceSteps = acceptanceStepsOf(task);
       const acceptanceDone = acceptanceSteps.filter((s) => s.done).length;
+      const acceptanceInfo = acceptanceReminderInfo(task);
       const acceptanceEditable = !task.archivedAt && !['review', 'done'].includes(task.status);
       const ex = task.executor || null;
       const execSessionId = ex && ex.sessionId ? ex.sessionId : null;
@@ -3873,7 +4066,7 @@ window.__ModuleLoader__.load({
               : null,
           )
         : null;
-      sections.push(h('section', { key: 'collab', className: 'wh-sec wh-collab-sec' },
+      const collabSection = h('section', { key: 'collab', className: 'wh-sec wh-collab-sec' },
         h('div', { className: 'wh-sec-head' },
           h('h3', { className: 'wh-sec-title' }, '协同与共享笔记'),
           h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '一个执行者 · 被邀请方接受后才可见共享内容 · 协作者只能补笔记'),
@@ -4017,7 +4210,7 @@ window.__ModuleLoader__.load({
           h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: noteDraft, placeholder: '添加任务共享笔记（用户）…', 'aria-label': '添加任务共享笔记', onChange: (e) => setNoteDraft(e.target.value), style: { flex: '1 1 220px' } }),
           h('button', { type: 'button', className: 'wh-btn sm', disabled: busy || !noteDraft.trim(), onClick: addTaskSharedNote }, '添加共享笔记'),
         ),
-      ));
+      );
       sections.push(h('section', { key: 'accept', className: 'wh-sec' },
         h('h3', { className: 'wh-sec-title' }, '验收标准'),
         task.acceptance
@@ -4071,7 +4264,7 @@ window.__ModuleLoader__.load({
             )
           : null,
       ));
-      sections.push(h('section', { key: 'checklist', className: 'wh-sec' },
+      const checklistSection = h('section', { key: 'checklist', className: 'wh-sec' },
         h('div', { className: 'wh-sec-head' },
           h('h3', { className: 'wh-sec-title' }, '检查项'),
           h('span', { className: 'wh-muted' }, checklist.length ? checklistDone + ' / ' + checklist.length + ' 已完成' : '暂无检查项'),
@@ -4105,25 +4298,36 @@ window.__ModuleLoader__.load({
               }),
               h('button', { type: 'button', className: 'wh-btn sm', onClick: addChecklist, disabled: busy || !newItem.trim() }, '添加'),
             ),
-      ));
+      );
+      if (task.result) {
+        sections.push(h(AutomationEvidenceSection, {
+          key: 'evidence',
+          task,
+          onAddLate: task.archivedAt ? null : () => setDlg({ type: 'late-evidence' }),
+        }));
+      }
       if (task.result) {
         const r = task.result;
+        const resultVersion = resultSubmissionVersionOf(task, r);
         sections.push(h('section', { key: 'result', className: 'wh-sec' },
           h('div', { className: 'wh-result-card' },
             h('div', { className: 'wh-sec-head' },
               h('h3', { className: 'wh-sec-title' }, '执行结果'),
-              h(Chip, { tone: task.status === 'done' ? 'good' : 'amber' }, (task.status === 'done' ? '已验收' : '已提交') + ' · ' + fmtDateTime(r.submittedAt || task.submittedAt)),
-              r.submittedByLabel ? h('span', { className: 'wh-muted' }, r.submittedByLabel) : null,
+              h(Chip, { tone: 'amber' }, (task.status === 'review' ? '当前提交快照' : '提交快照') + ' · 第 ' + resultVersion + ' 稿'),
+              h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '提交于 ' + fmtDateTime(r.submittedAt || task.submittedAt) + (r.submittedByLabel ? ' · ' + r.submittedByLabel : '')),
+              h(Chip, { tone: task.status === 'done' ? 'good' : 'accent', className: 'wh-result-state-chip' }, '任务当前：' + ((TASK_STATUS[task.status] || {}).label || task.status)),
             ),
-            h(ResultFields, { result: r }),
+            h(ResultFields, { result: r, task }),
           ),
         ));
       } else {
         sections.push(h('section', { key: 'result-empty', className: 'wh-sec' },
           h('h3', { className: 'wh-sec-title' }, '执行结果'),
-          h('div', { className: 'wh-muted', style: { fontSize: '11.5px', lineHeight: 1.6 } }, '尚未提交结果。执行者提交后将在这里显示结果摘要、改动、测试、风险与后续事项。'),
+          h('div', { className: 'wh-muted', style: { fontSize: '11.5px', lineHeight: 1.6 } }, '尚未提交结果。执行者提交后将在这里显示结果摘要、关键要点、风险、改动与后续建议；自动化验证证据单独展示。'),
         ));
       }
+      sections.push(checklistSection);
+      sections.push(collabSection);
       if (taskEvents.length > 0) {
         sections.push(h('section', { key: 'events', className: 'wh-sec' },
           h('h3', { className: 'wh-sec-title' }, '活动'),
@@ -4162,19 +4366,11 @@ window.__ModuleLoader__.load({
           ),
           acceptanceSteps.length
             ? [
-                h('div', { key: 'num', className: 'wh-acc-aside-num' }, h('b', {}, String(acceptanceDone)), h('span', {}, '/ ' + acceptanceSteps.length + ' 步已确认')),
-                h('div', { key: 'bar', className: 'wh-acc-bar' + (acceptanceDone === acceptanceSteps.length ? ' ok' : '') },
-                  h('i', { style: { width: Math.round((acceptanceDone / acceptanceSteps.length) * 100) + '%' } }),
+                h('div', { key: 'num', className: 'wh-acc-aside-num' }, h('b', {}, String(acceptanceInfo.done)), h('span', {}, '/ ' + acceptanceInfo.total + ' 步已确认')),
+                h('div', { key: 'bar', className: 'wh-acc-bar' + (acceptanceInfo.remaining === 0 ? ' ok' : '') },
+                  h('i', { style: { width: Math.round((acceptanceInfo.done / acceptanceInfo.total) * 100) + '%' } }),
                 ),
-                h('div', { key: 'note', className: 'wh-muted', style: { fontSize: '10.5px', lineHeight: 1.55 } },
-                  task.status === 'review'
-                    ? (acceptanceDone === acceptanceSteps.length ? '全部步骤已确认，可以验收。' : '在验收步骤区逐项确认；未确认项会在验收弹窗中提示。')
-                    : task.status === 'done'
-                      ? '验收已完成，勾选状态保留为记录。'
-                      : acceptanceEditable
-                        ? '提交前可编辑或补充验收步骤。'
-                        : '验收步骤已锁定。',
-                ),
+                h('div', { key: 'note', className: 'wh-muted', style: { fontSize: '10.5px', lineHeight: 1.55 } }, acceptanceInfo.text),
               ]
             : h('div', { className: 'wh-muted', style: { fontSize: '10.5px', lineHeight: 1.55 } }, '尚未填写验收步骤。'),
         ),
@@ -4281,6 +4477,17 @@ window.__ModuleLoader__.load({
           });
         } else if (dlg.type === 'acceptance') {
           dialog = h(AcceptanceStepsModal, { task, act, onClose: closeDlg });
+        } else if (dlg.type === 'late-evidence') {
+          dialog = h(ReasonDialog, {
+            title: '补录验证证据 · ' + task.id,
+            label: '补录内容',
+            placeholder: '例如：提交后补跑某测试的命令、通过数与覆盖范围',
+            required: true,
+            confirmLabel: '保存补录',
+            intro: '提交后补录会与“绑定当前提交”的验证证据分开显示，保留原提交时间，不改变人工验收步骤完成数。',
+            onClose: closeDlg,
+            onSubmit: async (v) => !!(await act('task.add_evidence', { id: task.id, content: v.reason }, '已补录验证证据')),
+          });
         } else if (dlg.type === 'assign') {
           dialog = h(AssignModal, { task, sessions, agentStatus, act, onClose: closeDlg, queueMode: !!dlg.queue });
         } else if (dlg.type === 'dispatch-session') {
@@ -4438,6 +4645,10 @@ window.__ModuleLoader__.load({
           task.status === 'blocked' && task.blocked ? h('div', { className: 'wh-banner warn' }, h('b', {}, '阻塞原因：'), task.blocked.reason || '未填写', h('span', { className: 'wh-muted' }, '（自 ' + fmtDateTime(task.blocked.since) + '）')) : null,
           task.status === 'failed' && task.failure ? h('div', { className: 'wh-banner red' }, h('b', {}, '失败原因：'), task.failure.reason || '未填写', h('span', { className: 'wh-muted' }, '（' + fmtDateTime(task.failure.at) + '）')) : null,
           task.status === 'review' && task.result ? h('div', { className: 'wh-banner warn' }, '结果已于 ' + fmtDateTime(task.result.submittedAt || task.submittedAt) + ' 提交，等待验收；验收通过后会归集到需求并触发清理检查。') : null,
+          task.status === 'review' && acceptanceInfo.state !== 'none' ? h('div', { className: 'wh-banner ' + (acceptanceInfo.remaining > 0 ? 'warn' : 'info') },
+            h('b', {}, acceptanceInfo.text),
+            acceptanceInfo.remaining > 0 ? '（已确认 ' + acceptanceInfo.done + ' / ' + acceptanceInfo.total + '）' : '（' + acceptanceInfo.done + ' / ' + acceptanceInfo.total + '）；全部确认不等于用户验收，仍请在任务进度卡片逐项核对并确认验收。',
+          ) : null,
         ),
         h('div', { className: 'wh-meta-strip' },
           metaCell('执行者', (ex || task.attachedToTaskId)
@@ -8003,41 +8214,17 @@ window.__ModuleLoader__.load({
     function TaskResultCardItem({ card, sessionId }) {
       const [status, setStatus] = React.useState(card.status || 'review');
       const [expanded, setExpanded] = React.useState(false);
-      const [confirming, setConfirming] = React.useState(false);
-      const [busy, setBusy] = React.useState(false);
       const [error, setError] = React.useState('');
       const taskId = card.taskId || '';
+      const keyPoints = resultKeyPointsOf({ keyPoints: card.keyPoints });
       const details = [
         ['改动', card.changes],
-        ['测试', card.tests],
         ['风险', card.risks],
         ['下一步', card.nextSteps],
       ].filter((pair) => pair[1]);
       const openHub = () => {
         requestHubNav({ workspaceId: card.workspaceId, tab: 'tasks', taskId, sourceSessionId: sessionId });
         if (!tryOpenPanel() && !openTaskSidebar(sessionId)) setError('无法打开任务中心，请从左侧栏进入。');
-      };
-      const accept = async () => {
-        if (busy) return;
-        if (!card.workspaceId || !taskId) { setError('任务卡片缺少工作区或任务标识。'); return; }
-        setBusy(true);
-        setError('');
-        try {
-          await postJson('/action', { workspaceId: card.workspaceId, action: 'task.accept', payload: { id: taskId } });
-          setStatus('done');
-          setConfirming(false);
-          refreshHubBadge();
-        } catch (e) {
-          const msg = errText(e);
-          if (msg.indexOf('已完成') >= 0) {
-            setStatus('done');
-            setConfirming(false);
-          } else {
-            setError(msg);
-          }
-        } finally {
-          setBusy(false);
-        }
       };
       return h('div', { className: 'wh-msgcard', role: 'group', 'aria-label': '任务结果 ' + taskId },
         h('div', { className: 'wh-msgcard-top' },
@@ -8048,14 +8235,32 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'wh-msgcard-title' }, card.title || '未命名任务'),
         h('div', { className: 'wh-msgcard-summary' }, card.summary || '（未提供结果摘要）'),
+        status === 'review'
+          ? h('div', { className: 'wh-msgcard-reminder' }, '人工验收步骤状态请前往任务中心核对；本卡片不显示实时勾选进度，也不能直接确认验收。')
+          : null,
         expanded
           ? h('div', { className: 'wh-msgcard-details' },
-              details.length
-                ? h('div', { className: 'wh-msgcard-grid' }, details.map((pair) => h('div', { key: pair[0], className: 'wh-msgcard-cell' },
-                    h('div', { className: 'k' }, pair[0]),
-                    h('div', { className: 'v' }, pair[1]),
-                  )))
+              keyPoints.length || details.length
+                ? h('div', { className: 'wh-result-stack' },
+                    keyPoints.length
+                      ? h('div', { className: 'wh-result-block' },
+                          h('h4', {}, '关键要点'),
+                          h('ul', { className: 'wh-result-points' }, keyPoints.map((line, i) => h('li', { key: i }, line))),
+                        )
+                      : null,
+                    details.map((pair) => h('div', { key: pair[0], className: 'wh-result-block' + (pair[0] === '风险' ? ' risk' : '') },
+                      h('h4', {}, pair[0]),
+                      h('div', { className: 'wh-result-text' }, pair[1]),
+                    )),
+                  )
                 : h('div', { className: 'wh-muted', style: { fontSize: '11px' } }, '没有更多结果字段。'),
+              card.tests
+                ? h('div', { className: 'wh-evidence-card', style: { marginTop: '8px' } },
+                    h('div', { className: 'wh-evidence-top' }, h(Chip, { tone: 'accent' }, '自动化验证证据 · 提交时记录')),
+                    h('div', { className: 'wh-evidence-text' }, card.tests),
+                    h('div', { className: 'wh-evidence-meta' }, '只读，无需人工执行；不计入人工验收步骤。'),
+                  )
+                : null,
               card.submittedAt
                 ? h('div', { className: 'wh-muted', style: { fontSize: '10.5px', marginTop: '6px' } },
                     '提交于 ' + fmtDateTime(card.submittedAt) + (card.submittedByLabel ? ' · ' + card.submittedByLabel : ''),
@@ -8063,17 +8268,10 @@ window.__ModuleLoader__.load({
                 : null,
             )
           : null,
-        confirming
-          ? h('div', { className: 'wh-msgcard-confirm' },
-              h('span', { className: 'txt' }, '确认验收并归集 ' + taskId + '？验收后将完成验收节点，并按规则清理安全项。'),
-              h('button', { type: 'button', className: 'wh-btn sm', disabled: busy, onClick: () => setConfirming(false) }, '取消'),
-              h('button', { type: 'button', className: 'wh-btn sm primary', disabled: busy, onClick: accept }, busy ? '验收中…' : '确认验收'),
-            )
-          : null,
         h('div', { className: 'wh-msgcard-actions' },
           h('button', { type: 'button', className: 'wh-btn sm ghost', onClick: () => setExpanded((v) => !v) }, expanded ? '收起结果' : '查看结果'),
           status === 'review'
-            ? h('button', { type: 'button', className: 'wh-btn sm primary', disabled: busy, onClick: () => setConfirming(true) }, '验收并归集')
+            ? h('button', { type: 'button', className: 'wh-btn sm primary', onClick: openHub }, '前往验收')
             : h('span', { className: 'wh-chip good' }, '已完成'),
           h('button', { type: 'button', className: 'wh-btn sm linklike', onClick: openHub }, '在任务中心查看 ↗'),
         ),
@@ -8635,7 +8833,7 @@ window.__ModuleLoader__.load({
               h('span', {}, '提交于 ' + fmtDateTime(r.submittedAt || mt.submittedAt) + (r.submittedByLabel ? ' · ' + r.submittedByLabel : '')),
             ),
             r.summary || r.changes || r.tests || r.risks || r.nextSteps
-              ? h(ResultFields, { result: r })
+              ? h(ResultFields, { result: r, task: mt, includeTests: true })
               : h('div', { className: 'wh-form-note' }, '该任务尚未提交结果详情。'),
           );
         } else if (modal.type === 'regression') {
@@ -8661,6 +8859,7 @@ window.__ModuleLoader__.load({
           },
             h('div', { className: 'wh-dialog-text' }, '确认验收任务「' + mt.title + '」？'),
             mt.result && mt.result.summary ? h('div', { className: 'wh-quote' }, mt.result.summary) : null,
+            h(AcceptanceStepsNote, { task: mt }),
             h(IncompleteChecklistNote, { task: mt }),
             h('ul', { className: 'wh-bullets' },
               h('li', {}, '任务变为「已完成」，结果归集到需求（如已关联）并通知发起会话。'),
@@ -9111,6 +9310,14 @@ window.__ModuleLoader__.load({
         SessionMemoryCard,
         canBulkArchiveTask,
         canBulkRestoreTask,
+        acceptanceStepsOf,
+        acceptanceReminderInfo,
+        resultKeyPointsOf,
+        evidenceScopeTags,
+        resultSubmissionVersionOf,
+        ResultFields,
+        AutomationEvidenceSection,
+        AcceptanceStepsNote,
       },
     };
   },

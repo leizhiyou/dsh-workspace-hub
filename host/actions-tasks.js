@@ -1297,21 +1297,31 @@ export function installTaskActions(HubService) {
       const summary = clean(p.result_summary ?? p.summary);
       if (!summary) throw new HubError('提交结果需要填写摘要（result_summary）', 'task/result-required', 400);
       const now = nowIso();
+      const priorSubmissions = Array.isArray(task.submissions) ? task.submissions : [];
+      let highestSubmissionVersion = priorSubmissions.reduce((max, item) => Math.max(max, Number(item && item.submissionVersion) || 0), 0);
+      if (task.result) {
+        if (!Number.isFinite(Number(task.result.submissionVersion)) || Number(task.result.submissionVersion) < 1) {
+          task.result.submissionVersion = Math.max(priorSubmissions.length + 1, highestSubmissionVersion + 1, 1);
+        }
+        task.submissions = [...priorSubmissions, task.result].slice(-20);
+        highestSubmissionVersion = Math.max(highestSubmissionVersion, Number(task.result.submissionVersion) || 0);
+      } else {
+        task.submissions = priorSubmissions;
+      }
+      const submissionVersion = Math.max(highestSubmissionVersion + 1, (task.submissions.length || 0) + 1);
       const result = {
         summary,
+        keyPoints: clean(p.result_key_points ?? p.result_keypoints ?? p.result_keyPoints),
         changes: clean(p.result_changes),
         tests: clean(p.result_tests),
         risks: clean(p.result_risks),
         nextSteps: clean(p.result_next),
         submittedAt: now,
+        submissionVersion,
         submittedBySessionId: c.agent?.id || c.sessionId || task.executor?.sessionId || null,
         submittedByLabel: c.actor?.label || task.executor?.label || null,
+        lateEvidence: [],
       };
-      if (task.result) {
-        task.submissions = Array.isArray(task.submissions) ? task.submissions : [];
-        task.submissions.push(task.result);
-        if (task.submissions.length > 20) task.submissions = task.submissions.slice(-20);
-      }
       task.result = result;
       task.status = 'review';
       task.submittedAt = now;
@@ -1436,6 +1446,7 @@ export function installTaskActions(HubService) {
         requirementId: task.requirementId || null,
         status: 'review',
         summary,
+        keyPoints: result.keyPoints,
         changes: result.changes,
         tests: result.tests,
         risks: result.risks,
@@ -1461,6 +1472,41 @@ export function installTaskActions(HubService) {
           ? { memory: sessionSummary.memory, created: sessionSummary.created, already: sessionSummary.already }
           : null,
       };
+    },
+
+    async addTaskEvidence(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id || p.task_id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复后再补录验证证据。', 'task/archived', 400);
+      this.assertExecutor(c, task, '补录验证证据');
+      if (!task.result) throw new HubError('任务尚未提交结果，不能补录提交后的验证证据。', 'task/result-required', 400);
+      const content = clean(p.content ?? p.text);
+      if (!content) throw new HubError('请填写补录的验证证据内容。', 'task/evidence-required', 400);
+      const now = nowIso();
+      task.result.lateEvidence = Array.isArray(task.result.lateEvidence) ? task.result.lateEvidence : [];
+      const evidence = {
+        id: 'EV-L' + String(task.result.lateEvidence.length + 1),
+        content: content.slice(0, 12000),
+        addedAt: now,
+        addedBySessionId: c.agent?.id || null,
+        addedByLabel: c.actor?.label || (c.agent ? '执行者' : '用户'),
+        addedByRole: c.agent ? 'executor' : 'user',
+      };
+      task.result.lateEvidence.push(evidence);
+      task.updatedAt = now;
+      this.log(state, c, {
+        type: 'task',
+        action: 'evidence-added',
+        level: 'detail',
+        label: '任务 · 验证证据补录',
+        title: `${task.id} 补录提交后的验证证据`,
+        description: clipText(evidence.content, 1600),
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+        sessionId: task.executor?.sessionId || undefined,
+      });
+      return { task: this.compactTask(state, task), evidence: { ...evidence } };
     },
 
     async acceptTask(c) {
