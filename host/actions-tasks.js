@@ -1332,19 +1332,7 @@ export function installTaskActions(HubService) {
         (note) => note.taskId === task.id && ['visible', 'confirmed'].includes(taskNoteVisibility(note)),
       );
       if (visibleSharedNotes.length === 0) {
-        const handoff = [];
-        if (result.changes) handoff.push(`1. 改动：${clipText(result.changes, 800)}`);
-        if (result.tests) handoff.push(`${handoff.length + 1}. 验证：${clipText(result.tests, 800)}`);
-        if (result.risks) handoff.push(`${handoff.length + 1}. 风险：${clipText(result.risks, 800)}`);
-        if (result.nextSteps) handoff.push(`${handoff.length + 1}. 下一步：${clipText(result.nextSteps, 800)}`);
-        if (handoff.length === 0) handoff.push('1. 无额外交接说明；请查看任务结果。');
-        const fallbackContent = [
-          '## 结果',
-          clipText(summary, 1600),
-          '',
-          '## 交接',
-          ...handoff,
-        ].join('\n');
+        const fallbackContent = this.buildFallbackSharedNoteContent(result);
         const fallbackNote = this.appendTaskNoteRecord(state, {
           task,
           authorSessionId: task.executor?.sessionId || null,

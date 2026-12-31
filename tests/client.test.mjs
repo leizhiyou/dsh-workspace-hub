@@ -475,6 +475,10 @@ check('memory detail exposes a narrow-screen back control wired from MemoryView'
 // T-47 follow-up: sentence-by-sentence reading for results and shared notes
 const readableSentences = test.splitReadableSentences('第一句。第二句；第三句！\n4. 第四句。第五句');
 check('long readable text splits into one sentence/clause per line without rewriting stored text', readableSentences.join('|') === '第一句。|第二句；|第三句！|第四句。|第五句', readableSentences);
+const protectedSentences = test.splitReadableSentences('处理（保留；括号内的分号）并继续；查看 `a；b` 代码；done. Next sentence.');
+check('client sentence splitting keeps clauses inside parentheses and inline code together', protectedSentences.length === 4
+  && protectedSentences[0] === '处理（保留；括号内的分号）并继续；' && protectedSentences[1] === '查看 `a；b` 代码；'
+  && protectedSentences[2] === 'done.' && protectedSentences[3] === 'Next sentence.', protectedSentences);
 const readableNote = test.StructuredDescription({
   text: '## 结果\n完成第一件事。完成第二件事；还有第三句。\n\n## 交接\n1. 第一项包含两句。第二句在这里。\n2. 第二项。',
   sentenceReading: true,

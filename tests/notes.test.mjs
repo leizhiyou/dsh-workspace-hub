@@ -6,6 +6,7 @@ const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wh-notes-'));
 process.env.DSH_HOME = tempRoot;
 
 const store = await import('../host/store.js');
+const { splitReadableItems } = await import('../host/constants.js');
 const { HubService } = await import('../host/service.js');
 const { installSharedActions } = await import('../host/actions-shared.js');
 const { installRequirementActions } = await import('../host/actions-requirements.js');
@@ -145,9 +146,37 @@ const task2 = current.tasks.find((t) => t.id === t2);
 const t2Notes = current.taskNotes.filter((n) => n.taskId === t2);
 const fallback = t2Notes.find((n) => n.source === 'submit-fallback');
 const tm2 = current.taskMemories.find((m) => m.taskId === t2);
-check('submitting without a visible shared note creates a result-and-handoff fallback note', submitted2.task?.status === 'review' && Boolean(fallback) && fallback.visibility === 'visible' && fallback.auto === true
-  && fallback.content.includes('## 结果') && fallback.content.includes('## 交接') && fallback.content.includes('完成任务并验证了主流程')
-  && fallback.content.includes('改动：修改了导出模块') && fallback.content.includes('验证：tests pass'), fallback);
+const expectedFallback = [
+  '## 结果',
+  '1. 完成任务并验证了主流程。',
+  '2. 补充了交接说明。',
+  '',
+  '## 交接',
+  '1. 改动',
+  '   1.1 修改了导出模块',
+  '   1.2 补充回滚脚本。',
+  '2. 验证',
+  '   2.1 tests pass',
+  '   2.2 手工验证通过。',
+  '3. 风险',
+  '   3.1 无已知风险',
+  '4. 下一步',
+  '   4.1 上线后观察一次',
+].join('\n');
+check('submitting without a visible shared note creates a structured result-and-handoff fallback note', submitted2.task?.status === 'review' && Boolean(fallback) && fallback.visibility === 'visible' && fallback.auto === true
+  && fallback.content === expectedFallback, fallback && fallback.content);
+const splitProtected = splitReadableItems('处理（保留；括号内的分号）并继续；查看 `a；b` 代码；done. 收尾。');
+check('readable item splitting keeps clauses inside parentheses/inline code and splits independent sentences', splitProtected.length === 3
+  && splitProtected[0] === '处理（保留；括号内的分号）并继续' && splitProtected[1] === '查看 `a；b` 代码' && splitProtected[2] === 'done. 收尾。', splitProtected);
+const nestedHandoff = service.buildFallbackSharedNoteContent({
+  summary: '完成界面与权限调整。\n补充回归测试。',
+  changes: '改动：client.js（结构展示；窄屏返回）；host/service.js（权限过滤）；README.md、docs/DETAIL.md。旧数据未改写。',
+  tests: '验证：13 个套件通过。\nclient.test.mjs 新增逐句断言。',
+  risks: '未做手工界面走查。',
+  nextSteps: '请复核共享笔记与结果区。',
+});
+check('fallback handoff gives each file/change/verification its own nested item under the labelled category',
+  nestedHandoff.includes('## 交接\n1. 改动\n   1.1 client.js（结构展示；窄屏返回）\n   1.2 host/service.js（权限过滤）\n   1.3 README.md、docs/DETAIL.md。\n   1.4 旧数据未改写。\n2. 验证\n   2.1 13 个套件通过。\n   2.2 client.test.mjs 新增逐句断言。\n3. 风险\n   3.1 未做手工界面走查。\n4. 下一步\n   4.1 请复核共享笔记与结果区。'), nestedHandoff);
 check('the fallback is logged as an automatic note event', current.events.some((e) => e.action === 'note-fallback' && e.taskId === t2));
 check('task memory uses the confirmed labelled sections with one point per line', tm2.content.startsWith('## 结果\n1. 完成任务并验证了主流程。\n2. 补充了交接说明。')
   && tm2.content.includes('## 改动\n1. 修改了导出模块\n2. 补充回滚脚本。')

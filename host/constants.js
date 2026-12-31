@@ -186,6 +186,52 @@ export function splitPointLines(value) {
   return out;
 }
 
+/**
+ * Split result/handoff prose into readable list items without breaking clauses
+ * inside parentheses, brackets or inline code. One point per line/sentence/semicolon.
+ */
+export function splitReadableItems(value) {
+  const text = String(value ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!text) return [];
+  const out = [];
+  const push = (raw) => {
+    const cleaned = String(raw || '')
+      .replace(/^[ \t]*(?:[-*•·]|\d+(?:\.\d+)*[.、)]?)[ \t]+/, '')
+      .replace(/[；;]+$/, '')
+      .trim();
+    if (cleaned) out.push(cleaned);
+  };
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const body = line.replace(/^[ \t]*(?:[-*•·]|\d+(?:\.\d+)*[.、)]?)[ \t]+/, '').trim();
+    if (!body) continue;
+    let buffer = '';
+    let depth = 0;
+    let inCode = false;
+    for (let i = 0; i < body.length; i += 1) {
+      const ch = body[i];
+      if (ch === '`') inCode = !inCode;
+      if (!inCode) {
+        if ('（(【[]'.includes(ch)) depth += 1;
+        else if ('）)】]'.includes(ch)) depth = Math.max(0, depth - 1);
+      }
+      buffer += ch;
+      const boundary = !inCode && depth === 0 && '。！？!?；;'.includes(ch);
+      if (boundary) {
+        while (i + 1 < body.length && '”’」』'.includes(body[i + 1])) {
+          i += 1;
+          buffer += body[i];
+        }
+        push(buffer);
+        buffer = '';
+      }
+    }
+    push(buffer);
+  }
+  return out;
+}
+
 export class HubError extends Error {
   constructor(message, code = 'HUB_ERROR', status = 400) {
     super(message);

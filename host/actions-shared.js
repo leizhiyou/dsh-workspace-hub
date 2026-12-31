@@ -12,7 +12,7 @@ import {
   TASK_NOTE_SOURCES,
   taskNoteVisibility,
   taskNoteSource,
-  splitPointLines,
+  splitReadableItems,
   HubError,
   nowIso,
   isClosedStatus,
@@ -22,6 +22,18 @@ const execFileAsync = promisify(execFile);
 
 function cleanName(value) {
   return String(value ?? '').trim();
+}
+
+function clipTextKeepLines(value, max) {
+  const text = String(value ?? '').replace(/\r\n?/g, '\n').trim();
+  return text.length > max ? text.slice(0, max - 1).trimEnd() + '…' : text;
+}
+
+function stripCategoryLabel(items, label) {
+  if (!Array.isArray(items) || items.length === 0) return items;
+  const escaped = String(label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`^${escaped}[：:]\\s*`);
+  return items.map((item) => String(item || '').replace(pattern, '').trim()).filter(Boolean);
 }
 
 function shortSessionId(value) {
@@ -241,7 +253,7 @@ export function installSharedActions(HubService) {
         sharedNoteIds: sharedNotes.map((note) => note.id),
       };
       const blocks = [];
-      const summaryPoints = splitPointLines(details.summary);
+      const summaryPoints = splitReadableItems(details.summary);
       blocks.push('## 结果');
       if (summaryPoints.length > 0) {
         blocks.push(...summaryPoints.map((point, index) => `${index + 1}. ${point}`));
@@ -249,13 +261,13 @@ export function installSharedActions(HubService) {
         blocks.push('1. 未填写结果摘要。');
       }
       for (const [label, value] of [['改动', details.changes], ['验证', details.tests]]) {
-        const points = splitPointLines(value);
+        const points = stripCategoryLabel(splitReadableItems(value), label);
         if (points.length === 0) continue;
         blocks.push('', `## ${label}`, ...points.map((point, index) => `${index + 1}. ${point}`));
       }
       const leftoverPoints = [];
-      for (const point of splitPointLines(details.risks)) leftoverPoints.push(`风险：${point}`);
-      for (const point of splitPointLines(details.nextSteps)) leftoverPoints.push(`下一步：${point}`);
+      for (const point of stripCategoryLabel(splitReadableItems(details.risks), '风险')) leftoverPoints.push(`风险：${point}`);
+      for (const point of stripCategoryLabel(splitReadableItems(details.nextSteps), '下一步')) leftoverPoints.push(`下一步：${point}`);
       if (leftoverPoints.length > 0) {
         blocks.push('', '## 遗留', ...leftoverPoints.map((point, index) => `${index + 1}. ${point}`));
       }
@@ -293,6 +305,34 @@ export function installSharedActions(HubService) {
         state.taskMemories.push(memory);
       }
       return memory;
+    },
+
+    buildFallbackSharedNoteContent(result) {
+      const r = result || {};
+      const summaryItems = splitReadableItems(clipTextKeepLines(r.summary, 1600));
+      const lines = ['## 结果'];
+      if (summaryItems.length > 0) {
+        lines.push(...summaryItems.map((item, index) => `${index + 1}. ${item}`));
+      } else {
+        lines.push('1. 未填写结果摘要。');
+      }
+      const groups = [
+        ['改动', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.changes, 800)), '改动')],
+        ['验证', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.tests, 800)), '验证')],
+        ['风险', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.risks, 800)), '风险')],
+        ['下一步', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.nextSteps, 800)), '下一步')],
+      ].filter(([, items]) => items.length > 0);
+      lines.push('', '## 交接');
+      if (groups.length === 0) {
+        lines.push('1. 无额外交接说明；请查看任务结果。');
+      } else {
+        groups.forEach(([label, items], index) => {
+          const top = index + 1;
+          lines.push(`${top}. ${label}`);
+          items.forEach((item, sub) => lines.push(`   ${top}.${sub + 1} ${item}`));
+        });
+      }
+      return lines.join('\n');
     },
 
     refreshTaskMemoryFromNotes(state, task) {

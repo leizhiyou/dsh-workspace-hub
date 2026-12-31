@@ -2503,13 +2503,39 @@ window.__ModuleLoader__.load({
     function splitReadableSentences(text) {
       const source = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
       const out = [];
+      const push = (raw) => {
+        const cleaned = String(raw || '').replace(/^\s*(?:[-*•·]|\d+[.、)])\s*/, '').trim();
+        if (cleaned) out.push(cleaned);
+      };
       for (const rawLine of source.split('\n')) {
-        for (const rawSegment of rawLine.split(/(?<=[。！？!?；;])/)) {
-          const segment = rawSegment.replace(/^\s*(?:[-*•·]|\d+[.、)])\s*/, '').trim();
-          if (!segment) continue;
-          const parts = segment.split(/(?<=[.!?])\s+(?=[A-Z0-9`"“])/).map((part) => part.trim()).filter(Boolean);
-          out.push(...parts);
+        const line = rawLine.trim();
+        if (!line) continue;
+        let buffer = '';
+        let depth = 0;
+        let inCode = false;
+        for (let i = 0; i < line.length; i += 1) {
+          const ch = line[i];
+          if (ch === '`') inCode = !inCode;
+          if (!inCode) {
+            if ('（(【['.includes(ch)) depth += 1;
+            else if ('）)】]'.includes(ch)) depth = Math.max(0, depth - 1);
+          }
+          buffer += ch;
+          let boundary = false;
+          if (!inCode && depth === 0) {
+            if ('。！？!?；;'.includes(ch)) boundary = true;
+            else if (ch === '.' && /\s/.test(line[i + 1] || '') && /[A-Z0-9`"“]/.test(line[i + 2] || '')) boundary = true;
+          }
+          if (boundary) {
+            while (i + 1 < line.length && '”’」』'.includes(line[i + 1])) {
+              i += 1;
+              buffer += line[i];
+            }
+            push(buffer);
+            buffer = '';
+          }
         }
+        push(buffer);
       }
       return out;
     }
