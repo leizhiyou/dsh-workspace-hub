@@ -1576,6 +1576,16 @@ window.__ModuleLoader__.load({
       'requirement-complete': '需求收口',
       'system-notice': '系统通知',
     };
+    const INBOX_SYNC_ACTIONS = new Set([
+      'task.confirm_note', 'task.reject_note', 'task.add_note', 'task.toggle_acceptance_step', 'task.accept',
+      'task.return', 'task.reopen', 'task.cancel', 'task.fail', 'task.block', 'task.unblock', 'task.retry',
+      'task.claim', 'task.assign', 'task.release', 'task.submit', 'task.archive', 'task.restore',
+      'task.add_collaborator', 'task.remove_collaborator', 'task.accept_invite', 'task.decline_invite',
+      'task.withdraw_invite', 'task.leave_collaboration', 'task.cancel_wait', 'task.retry_wake',
+      'memory.confirm', 'memory.edit', 'memory.supersede', 'memory.archive', 'memory.restore',
+      'requirement.complete', 'requirement.cancel', 'requirement.hold', 'requirement.resume',
+      'requirement.archive', 'requirement.restore',
+    ]);
     function inboxPendingKey(item) {
       if (!item) return '';
       const target = item.taskId || item.memoryId || item.requirementId || '';
@@ -1595,6 +1605,30 @@ window.__ModuleLoader__.load({
         closeable: '需求下的任务已全部结束，可前往需求页核对并收口。',
       };
       return fallback[item.kind] || '前往对应处理位置继续处理。';
+    }
+    function inboxPendingPresentation(item, state) {
+      if (!item) return { detail: '', done: 0, total: 0, allDone: false };
+      let detail = inboxPendingDetail(item);
+      let total = item.acceptanceTotal != null ? (Number(item.acceptanceTotal) || 0) : 0;
+      let done = item.acceptanceDone != null ? (Number(item.acceptanceDone) || 0) : 0;
+      let allDone = item.acceptanceAllDone != null ? !!item.acceptanceAllDone : (total > 0 && done === total);
+      if (item.kind === 'review' && item.taskId) {
+        const task = asArray(state && state.tasks).find((t) => t.id === item.taskId);
+        if (task) {
+          const steps = asArray(task.acceptanceSteps);
+          if (item.acceptanceTotal == null || item.acceptanceDone == null) {
+            total = steps.length;
+            done = steps.filter((step) => step && step.done).length;
+            allDone = total > 0 && done === total;
+          }
+          if (!item.detail) {
+            detail = total > 0
+              ? (allDone ? '人工步骤已全部确认，待用户验收。' : `还有 ${total - done} 项人工验收步骤未确认。`)
+              : '已提交结果，等待验收。';
+          }
+        }
+      }
+      return { detail, done, total, allDone };
     }
     function inboxReportTarget(message) {
       if (!message) return null;
@@ -8054,6 +8088,9 @@ window.__ModuleLoader__.load({
           if (Array.isArray(res && res.workspaces)) setWorkspaces(res.workspaces);
           if (Array.isArray(res && res.allWorkspaces)) setAllWorkspaces(res.allWorkspaces);
           refreshHubBadge();
+          if (INBOX_SYNC_ACTIONS.has(action) && !(res && Object.prototype.hasOwnProperty.call(res, 'inbox'))) {
+            refreshWorkspace();
+          }
           if (okMsg) showToast(okMsg, false);
           return res;
         } catch (e) {
@@ -8174,7 +8211,12 @@ window.__ModuleLoader__.load({
       const inboxCount = inbox.pendingCount != null ? inbox.pendingCount : inboxItems.length;
       const inboxUnreadCount = inbox.unreadMessageCount != null ? inbox.unreadMessageCount : inboxMessages.filter((message) => !message.readAt).length;
       const inboxBadgeCount = inbox.attentionCount != null ? inbox.attentionCount : (inboxCount + inboxUnreadCount);
-      const inboxDismissedMessages = asArray(inbox.dismissedMessages);
+      const inboxDismissedMessages = Array.isArray(inbox.dismissedMessages)
+        ? inbox.dismissedMessages
+        : asArray(state.inboxMessages)
+          .filter((message) => message && message.dismissedAt)
+          .slice()
+          .sort((a, b) => String(b.dismissedAt || b.createdAt || '').localeCompare(String(a.dismissedAt || a.createdAt || '')));
       const selectedPending = inboxItems.find((item) => inboxPendingKey(item) === inboxPendingId) || inboxItems[0] || null;
       const selectedPendingKey = selectedPending ? inboxPendingKey(selectedPending) : null;
       const allInboxReports = inboxMessages.concat(inboxDismissedMessages.filter((message) => !inboxMessages.some((active) => active.id === message.id)));
@@ -8360,9 +8402,8 @@ window.__ModuleLoader__.load({
             h('h2', { className: 'wh-inbox-detail-title' }, message.title || '未命名汇报'),
             h('div', { className: 'wh-inbox-detail-meta' }, inboxReportSnapshotLabel(message) + ' · 汇报于 ' + fmtDateTime(message.createdAt)),
             h('div', { className: 'wh-inbox-detail-actions' },
-              h('button', { type: 'button', className: 'wh-btn sm' + (message.readAt ? '' : ' primary'), disabled: busy, onClick: () => readInboxReport(message) }, '读全文'),
               !message.readAt
-                ? h('button', { type: 'button', className: 'wh-btn sm', disabled: busy, onClick: () => runAction('inbox.mark_read', { id: message.id }, '已标为已读') }, '标为已读')
+                ? h('button', { type: 'button', className: 'wh-btn sm primary', disabled: busy, onClick: () => runAction('inbox.mark_read', { id: message.id }, '已标为已读') }, '标为已读')
                 : null,
               targetReady
                 ? h('button', { type: 'button', className: 'wh-btn sm', disabled: busy, onClick: () => openInboxReportObject(message) }, '查看关联对象 →')
@@ -8393,6 +8434,7 @@ window.__ModuleLoader__.load({
         const objId = item.taskId || item.memoryId || item.requirementId || '';
         const kindLabel = item.label || INBOX_KIND_LABEL[item.kind] || item.kind || '待处理';
         const goLabel = item.kind === 'candidate' ? '前往候选记忆详情 →' : item.kind === 'review' ? '前往验收步骤 →' : item.kind === 'note-review' ? '前往待确认笔记 →' : '前往对应处理位置 →';
+        const pendingInfo = inboxPendingPresentation(item, state);
         return h(React.Fragment, null,
           h('div', { className: 'wh-inbox-detail-head' },
             h('button', { type: 'button', className: 'wh-btn xs wh-inbox-mobile-back', onClick: () => setInboxMobilePane('list') }, '← 返回待处理列表'),
@@ -8407,10 +8449,10 @@ window.__ModuleLoader__.load({
             ),
           ),
           h('div', { className: 'wh-inbox-detail-content', ref: inboxContentRef },
-            h('div', { className: 'wh-inbox-snapshot-note' }, inboxPendingDetail(item)),
-            item.acceptanceTotal
-              ? h('div', { className: 'wh-inbox-pending-progress' }, '人工验收步骤已确认 ' + item.acceptanceDone + ' / ' + item.acceptanceTotal
-                  + (item.acceptanceAllDone ? '；全部勾选仍只是待用户验收，需实际验收成功后才会移出待办。' : '。'))
+            h('div', { className: 'wh-inbox-snapshot-note' }, pendingInfo.detail),
+            pendingInfo.total
+              ? h('div', { className: 'wh-inbox-pending-progress' }, '人工验收步骤已确认 ' + pendingInfo.done + ' / ' + pendingInfo.total
+                  + (pendingInfo.allDone ? '；全部勾选仍只是待用户验收，需实际验收成功后才会移出待办。' : '。'))
               : null,
           ),
         );
@@ -8428,21 +8470,11 @@ window.__ModuleLoader__.load({
         setInboxMobilePane('detail');
       };
 
-      const readInboxReport = (message) => {
-        if (!message) return;
-        setInboxReportId(message.id);
-        setInboxMobilePane('detail');
-        if (!message.readAt) {
-          runAction('inbox.mark_read', { id: message.id }, '已读全文；未自动跳转或移出收件箱');
-        } else {
-          showToast('已读全文；未自动跳转或移出收件箱', false);
-        }
-      };
-
       const dismissInboxReport = async (message) => {
         const next = inboxMessages.find((item) => item.id !== message.id) || null;
         const res = await runAction('inbox.dismiss', { id: message.id }, '已移出收件箱；可在“已移出收件箱”回查');
         if (!res) return;
+        if (!res.inbox || !Array.isArray(res.inbox.dismissedMessages)) await refreshWorkspace();
         if (selectedReport && selectedReport.id === message.id) {
           if (next) {
             setInboxReportId(next.id);
@@ -9911,6 +9943,7 @@ window.__ModuleLoader__.load({
         INBOX_MESSAGE_KIND_LABEL,
         inboxPendingKey,
         inboxPendingDetail,
+        inboxPendingPresentation,
         inboxReportTarget,
         inboxReportTargetExists,
         inboxReportSnapshotLabel,

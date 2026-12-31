@@ -359,9 +359,10 @@ check('inbox report full text uses the stored body before the summary fallback',
 const reportDetailSrc = source.slice(source.indexOf('const renderInboxReportDetail = () => {'), source.indexOf('const renderInboxPendingDetail = () => {'));
 const reportCardSrc = source.slice(source.indexOf('const renderInboxReportCard = (message, dismissed) => {'), source.indexOf('const renderInboxReports = () => {'));
 const pendingCardSrc = source.slice(source.indexOf('const renderInboxPending = () => {'), source.indexOf('const renderInboxReportCard = (message, dismissed) => {'));
-check('inbox report UI puts all three actions in the fixed detail header and shows full content by default',
+check('inbox report UI keeps actions in the fixed detail header, removes the redundant read-full button, and shows full content by default',
   /renderInboxReportDetail/.test(source) && /wh-inbox-detail-head/.test(source) && /wh-inbox-detail-actions/.test(source)
-  && /'读全文'/.test(reportDetailSrc) && /'查看关联对象 →'/.test(reportDetailSrc) && /'移出收件箱'/.test(reportDetailSrc)
+  && !/'读全文'/.test(source) && !/readInboxReport/.test(source) && /'标为已读'/.test(reportDetailSrc)
+  && /'查看关联对象 →'/.test(reportDetailSrc) && /'移出收件箱'/.test(reportDetailSrc)
   && /'已移出收件箱'/.test(reportDetailSrc) && /'汇报时进度'/.test(reportDetailSrc) && /inboxReportSnapshotLabel\(message\)/.test(reportDetailSrc)
   && /h\(MemoryStructuredText, \{ text: fullText, collapsible: false, sentenceReading: true \}\)/.test(reportDetailSrc)
   && /h\('div', \{ className: 'wh-inbox-detail-content', ref: inboxContentRef \}/.test(reportDetailSrc)
@@ -381,7 +382,7 @@ check('inbox reading preserves list state and object navigation exposes a return
   && /'← 返回汇报列表（保持原位）'/.test(source) && /openInboxReportObject/.test(source)
   && /setInboxReturn\(ret\)/.test(source) && /inboxRestoreRef/.test(source));
 check('inbox dismissed history keeps read state and body available from dismissedMessages',
-  /asArray\(inbox\.dismissedMessages\)/.test(source) && /renderInboxReportCard\(message, true\)/.test(source)
+  /Array\.isArray\(inbox\.dismissedMessages\)/.test(source) && /asArray\(state\.inboxMessages\)/.test(source) && /renderInboxReportCard\(message, true\)/.test(source)
   && /已移出/.test(reportCardSrc) && /已移出收件箱，可继续回查/.test(reportDetailSrc));
 check('inbox pending UI goes straight to acceptance steps, pending note controls or candidate detail',
   /renderInboxPendingDetail/.test(source) && /goToPending/.test(source)
@@ -409,6 +410,27 @@ check('pending items expose a concrete handling hint even without server detail'
   && test.inboxPendingKey({ kind: 'note-review', taskId: 'T-9', noteIds: ['TN-1'] }) === 'note-review:T-9:TN-1'
   && /验收步骤/.test(pendingFallbackDetail) && test.inboxPendingDetail({ kind: 'candidate', detail: '自定义说明' }) === '自定义说明',
   pendingFallbackDetail);
+const fallbackReviewAll = test.inboxPendingPresentation(
+  { kind: 'review', taskId: 'T-9' },
+  { tasks: [{ id: 'T-9', acceptanceSteps: [{ id: 's1', done: true }, { id: 's2', done: true }] }] },
+);
+const fallbackReviewPartial = test.inboxPendingPresentation(
+  { kind: 'review', taskId: 'T-9' },
+  { tasks: [{ id: 'T-9', acceptanceSteps: [{ id: 's1', done: true }, { id: 's2', done: false }] }] },
+);
+const serverReviewItem = test.inboxPendingPresentation(
+  { kind: 'review', taskId: 'T-9', acceptanceDone: 2, acceptanceTotal: 2, acceptanceAllDone: true, detail: '人工步骤已全部确认，待用户验收。' },
+  { tasks: [{ id: 'T-9', acceptanceSteps: [{ id: 's1', done: true }, { id: 's2', done: true }] }] },
+);
+check('inbox pending review presentation derives acceptance progress from task state when server fields are absent',
+  fallbackReviewAll.detail === '人工步骤已全部确认，待用户验收。' && fallbackReviewAll.done === 2 && fallbackReviewAll.total === 2 && fallbackReviewAll.allDone === true
+  && fallbackReviewPartial.detail === '还有 1 项人工验收步骤未确认。' && fallbackReviewPartial.done === 1 && fallbackReviewPartial.total === 2 && !fallbackReviewPartial.allDone
+  && serverReviewItem.detail === '人工步骤已全部确认，待用户验收。' && serverReviewItem.allDone === true,
+  { fallbackReviewAll, fallbackReviewPartial, serverReviewItem });
+check('inbox UI tolerates an older host snapshot for dismissed history and refreshes after inbox-affecting actions',
+  /Array\.isArray\(inbox\.dismissedMessages\)/.test(source) && /asArray\(state\.inboxMessages\)/.test(source)
+  && /INBOX_SYNC_ACTIONS/.test(source) && /INBOX_SYNC_ACTIONS\.has\(action\)/.test(source)
+  && /await refreshWorkspace\(\)/.test(source) && /Array\.isArray\(res\.inbox\.dismissedMessages\)/.test(source));
 check('requirement detail shows and lets the user reassign the coordinating session', /coordinatorId = req\.coordinatorSessionId \|\| req\.sourceSessionId/.test(source)
   && /coordinatorChoices/.test(source) && /'协调会话'/.test(source) && /requirement\.set_coordinator/.test(source)
   && /'改派需求协调会话'/.test(source) && /'打开协调会话'/.test(source));
