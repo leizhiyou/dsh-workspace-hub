@@ -356,18 +356,33 @@ check('inbox snapshot labels use report-time wording and never current-state wor
 check('inbox report full text uses the stored body before the summary fallback',
   test.inboxReportFullText({ body: '完整正文', summary: '摘要' }) === '完整正文' && test.inboxReportFullText({ summary: '只有摘要' }) === '只有摘要'
   && test.inboxReportFullText({}) === '（此汇报没有正文）');
-check('inbox report UI separates 读全文 / 查看关联对象 / 移出收件箱 and renders full reports in a detail pane',
-  /renderInboxReportDetail/.test(source) && /'读全文'/.test(source) && /'查看关联对象'/.test(source) && /'移出收件箱'/.test(source)
-  && /'已移出收件箱'/.test(source) && /'汇报时进度'/.test(source) && /inboxReportSnapshotLabel\(message\)/.test(source)
-  && /h\(MemoryStructuredText, \{ text: fullText, collapsible: false, sentenceReading: true \}\)/.test(source)
+const reportDetailSrc = source.slice(source.indexOf('const renderInboxReportDetail = () => {'), source.indexOf('const renderInboxPendingDetail = () => {'));
+const reportCardSrc = source.slice(source.indexOf('const renderInboxReportCard = (message, dismissed) => {'), source.indexOf('const renderInboxReports = () => {'));
+const pendingCardSrc = source.slice(source.indexOf('const renderInboxPending = () => {'), source.indexOf('const renderInboxReportCard = (message, dismissed) => {'));
+check('inbox report UI puts all three actions in the fixed detail header and shows full content by default',
+  /renderInboxReportDetail/.test(source) && /wh-inbox-detail-head/.test(source) && /wh-inbox-detail-actions/.test(source)
+  && /'读全文'/.test(reportDetailSrc) && /'查看关联对象 →'/.test(reportDetailSrc) && /'移出收件箱'/.test(reportDetailSrc)
+  && /'已移出收件箱'/.test(reportDetailSrc) && /'汇报时进度'/.test(reportDetailSrc) && /inboxReportSnapshotLabel\(message\)/.test(reportDetailSrc)
+  && /h\(MemoryStructuredText, \{ text: fullText, collapsible: false, sentenceReading: true \}\)/.test(reportDetailSrc)
+  && /h\('div', \{ className: 'wh-inbox-detail-content', ref: inboxContentRef \}/.test(reportDetailSrc)
+  && !/reportFullOpen/.test(source) && !/wh-inbox-preview/.test(source) && !/摘要预览/.test(source)
+  && !/inboxReadFullId/.test(source)
+  && /const selectInboxReport = \(message\) => \{/.test(source) && /const selectPendingItem = \(item\) => \{/.test(source)
   && /inbox\.dismiss/.test(source));
+check('inbox report list stays compact with no summary or per-card action buttons',
+  !/message\.summary/.test(reportCardSrc) && !/wh-inbox-report-actions/.test(reportCardSrc) && !/wh-btn/.test(reportCardSrc)
+  && /onClick: \(\) => selectInboxReport\(message\)/.test(reportCardSrc)
+  && /wh-inbox-history-tag/.test(reportCardSrc)
+  && !/wh-inbox-report-actions/.test(pendingCardSrc) && !/wh-btn/.test(pendingCardSrc) && !/inboxPendingDetail/.test(pendingCardSrc)
+  && /\.wh-inbox-list \{ width: 330px;/.test(source) && /\.wh-inbox-detail \{ flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; \}/.test(source)
+  && /\.wh-inbox-detail-head \{ flex-shrink: 0;/.test(source) && /\.wh-inbox-detail-content \{ flex: 1; min-height: 0; overflow-y: auto;/.test(source));
 check('inbox reading preserves list state and object navigation exposes a return path with scroll restoration',
   /inboxListRef/.test(source) && /scrollTop/.test(source) && /inboxReturn/.test(source) && /returnToInbox/.test(source)
   && /'← 返回汇报列表（保持原位）'/.test(source) && /openInboxReportObject/.test(source)
   && /setInboxReturn\(ret\)/.test(source) && /inboxRestoreRef/.test(source));
 check('inbox dismissed history keeps read state and body available from dismissedMessages',
   /asArray\(inbox\.dismissedMessages\)/.test(source) && /renderInboxReportCard\(message, true\)/.test(source)
-  && /正文与已读状态保留/.test(source) && /已移出收件箱，可继续回查/.test(source));
+  && /已移出/.test(reportCardSrc) && /已移出收件箱，可继续回查/.test(reportDetailSrc));
 check('inbox pending UI goes straight to acceptance steps, pending note controls or candidate detail',
   /renderInboxPendingDetail/.test(source) && /goToPending/.test(source)
   && /setTaskFocus\(\{ taskId: task\.id, target: 'note', noteId: pendingNote\.id, nonce: Date\.now\(\) \}\)/.test(source)
