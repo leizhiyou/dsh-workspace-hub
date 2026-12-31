@@ -71,6 +71,10 @@ const description = [
   '1. 【目标1】把收口总结改成按信息点分行的结构。',
   '2. 【目标2】每个决策、任务各占一个小节。',
   '',
+  '本轮范围',
+  '1. 【范围1】保留收口总结的完整分节并逐点排版。',
+  '2. 【范围2】任务记忆按标签分行编号。',
+  '',
   '完成后的样子',
   '1. 【样子1】打开总结能先看到目标和背景。',
   '2. 【样子2】每个决策和任务下面都有分行要点。',
@@ -172,12 +176,28 @@ const leftoverLines = numbered(sectionText('遗留'));
 
 check('a completed requirement still creates a candidate summary memory', Boolean(completed.memory) && completed.memory.status === 'candidate' && completed.memory.kind === 'summary' && completed.memory.sourceRequirementId === reqId, completed.memory && { status: completed.memory.status, kind: completed.memory.kind });
 check('the summary uses the confirmed section structure', content.startsWith(`需求 ${reqId}「导出稳定性改进」已收口。`) && content.includes('\n## 目标达成情况\n目标：导出稳定性改进') && content.includes('\n## 关键决策\n') && content.includes('\n## 任务\n') && content.includes('\n## 遗留\n'), content);
-check('the target section keeps the requirement description and normalizes its subheadings', content.includes('\n### 背景描述\n1. 【背景1】') && content.includes('\n### 任务目标\n1. 【目标1】') && content.includes('\n### 完成后的样子\n1. 【样子1】') && !content.includes('一、目标达成情况') && !content.includes('二、关键决策') && !content.includes('三、遗留项'), content.slice(0, 800));
+check('the target section keeps the requirement description and normalizes its optional scope subheading', content.includes('\n### 背景描述\n1. 【背景1】') && content.includes('\n### 任务目标\n1. 【目标1】') && content.includes('\n### 本轮范围\n1. 【范围1】') && content.includes('\n### 完成后的样子\n1. 【样子1】') && !content.includes('一、目标达成情况') && !content.includes('二、关键决策') && !content.includes('三、遗留项'), content.slice(0, 900));
 check('the decisions section has one heading per decision and labelled points underneath', (decisions.match(/^### 决策 \d+：/gm) || []).length === 5 && decisions.includes('### 决策 1：导出约定 1') && decisions.includes('### 决策 5：导出约定 5') && decisions.includes('1. 决定：') && decisions.includes('2. 原因：') && decisions.includes('3. 影响与边界：') && decisions.includes('【关键点5】'), decisions);
 check('the tasks section has one heading per completed task and one sentence per line', (taskSection.match(/^### T-\d+「/gm) || []).length === 5 && taskSection.includes('### T-01「导出稳定性任务 1」') && taskSection.includes('### T-05「导出稳定性任务 5」') && !taskSection.includes('T-06') && numbered(taskSection).some((line) => line.includes('【结果1】')) && (taskSection.match(/^2\. 任务 1 的提交结果说明，应独立成行。$/gm) || []).length >= 1, taskSection);
 check('summary-type references are kept as one-line background conclusions', backgrounds.includes(`${background.memory.id}「前期收口摘要」：已完成基础平台与数据迁移。`) && !backgrounds.includes('## 目标达成情况'), backgrounds);
 check('leftovers are one point per line, capped at six, and state where the rest can be found', leftoverLines.length === 6 && content.includes('其余遗留项请在任务中心查看。') && content.includes('T-06'), leftoverLines);
 check('the old goal/decision/leftover headings and the old raw decision blobs are not copied', !content.includes('W-03「需求 R-02 总结：') && !content.includes('W-02「v4 实现进度') && !content.includes('【完整需求描述不应被复制】'), content.slice(0, 1200));
+
+const plainReq = await call('requirement.create', { title: '没有范围清单的需求', description: '背景描述\n1. 这里只有背景，没有本轮范围。' });
+await call('requirement.confirm', { id: plainReq.requirement.id });
+await call('requirement.start', { id: plainReq.requirement.id });
+const plainTask = await call('task.create', { title: '简单完成任务', description: '用于验证可选范围小节', requirement_id: plainReq.requirement.id });
+{
+  const state = await store.loadState(ws.id);
+  const live = state.tasks.find((t) => t.id === plainTask.task.id);
+  live.status = 'done';
+  live.completedAt = iso();
+  live.updatedAt = iso();
+  live.result = { summary: '完成简单任务。', changes: '', tests: '', risks: '', nextSteps: '', submittedAt: iso(), submittedByLabel: 'test' };
+  await store.saveState(state);
+}
+const plainCompleted = await call('requirement.complete', { id: plainReq.requirement.id });
+check('a requirement without an explicit scope list omits the optional 本轮范围 section', !plainCompleted.memory.content.includes('### 本轮范围') && !plainCompleted.memory.content.includes('### 不在本轮范围'), plainCompleted.memory.content);
 
 const afterState = await store.loadState(ws.id);
 const oldPlainAfter = afterState.memories.find((m) => m.id === oldPlain.memory.id);

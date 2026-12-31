@@ -48,7 +48,7 @@ function parseAcceptanceOrderInput(value) {
 }
 
 const SUMMARY_MAX_LEFTOVERS = 6;
-const SUMMARY_DESCRIPTION_HEADINGS = /^(背景描述|任务目标|完成后的样子|功能描述|功能要求|需求背景|目标与背景|本轮范围|实现范围|范围|验收要点|完成后的体验)$/;
+const SUMMARY_DESCRIPTION_HEADINGS = /^(背景描述|任务目标|完成后的样子|功能描述|功能要求|需求背景|目标与背景|本轮范围|不在本轮范围|本轮不包含|实现范围|范围|验收要点|完成后的体验)$/;
 const DECISION_SECTION_LABELS = {
   decision: ['决定', '原因', '影响与边界'],
   convention: ['规则', '适用', '例外'],
