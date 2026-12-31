@@ -632,5 +632,111 @@ check('shared note and result renderers use sentence-level readable lines',
   && /h\(ReadableLines, \{ text: result\.tests, className: 'wh-evidence-lines' \}\)/.test(source)
   && /sentenceReading: true/.test(source) && /splitReadableSentences\(block\.text\)/.test(source));
 
+// T-50: candidate confirmation destination, draft/supersede separation and archive/restore state
+const confirmFlow = test.memoryFlowInfo({ id: 'W-9', key: 'p:W-9', kind: 'confirmed', to: 'active' });
+check('confirmed candidate flow points to active list with destination copy and action',
+  confirmFlow.to === 'active' && confirmFlow.tone === 'good' && confirmFlow.banner === '已确认生效，已移入项目记忆·生效中'
+  && confirmFlow.emptyTitle === '已移入生效中' && confirmFlow.actionLabel === '查看生效中', confirmFlow);
+const ignoredFlow = test.memoryFlowInfo({ id: 'W-10', key: 'p:W-10', kind: 'archived', ignored: true, to: 'archived' });
+check('archived candidate flow points to archived list and promises candidate status on restore',
+  ignoredFlow.to === 'archived' && ignoredFlow.actionLabel === '查看已归档'
+  && ignoredFlow.banner.includes('已忽略并归档') && ignoredFlow.banner.includes('恢复后仍是待确认候选'), ignoredFlow);
+const restoredCandidateFlow = test.memoryFlowInfo({ id: 'W-10', key: 'p:W-10', kind: 'restored', to: 'candidate' });
+const restoredSupersededFlow = test.memoryFlowInfo({ id: 'W-11', key: 'p:W-11', kind: 'restored', to: 'superseded' });
+const restoredActiveFlow = test.memoryFlowInfo({ id: 'W-12', key: 'p:W-12', kind: 'restored', to: 'active' });
+check('restored flow returns each prior state to its own list without activating candidates or superseded history',
+  restoredCandidateFlow.to === 'candidate' && restoredCandidateFlow.banner.includes('仍不会自动生效') && restoredCandidateFlow.actionLabel === '查看待确认'
+  && restoredSupersededFlow.to === 'superseded' && restoredSupersededFlow.banner.includes('不参与匹配或注入') && restoredSupersededFlow.actionLabel === '查看已替代'
+  && restoredActiveFlow.to === 'active' && restoredActiveFlow.actionLabel === '查看生效中', { restoredCandidateFlow, restoredSupersededFlow, restoredActiveFlow });
+const editedDraftFlow = test.memoryFlowInfo({ id: 'W-13', kind: 'edited', status: 'candidate' });
+const editedActiveFlow = test.memoryFlowInfo({ id: 'W-14', kind: 'edited', status: 'active' });
+const supersededNewFlow = test.memoryFlowInfo({ id: 'W-15', key: 'p:W-15', kind: 'superseded-new', oldId: 'W-14', to: 'active' });
+check('draft edit remains candidate, active edit stays active, and direct supersede reports the newly active entry and stopped old one',
+  editedDraftFlow.banner.includes('仍为待确认候选，不会生效') && editedDraftFlow.to === 'candidate'
+  && editedActiveFlow.banner.includes('仍为生效中') && editedActiveFlow.to === 'active'
+  && supersededNewFlow.banner.includes('立即生效，新条目进入匹配') && supersededNewFlow.banner.includes('W-14') && supersededNewFlow.banner.includes('已替代')
+  && supersededNewFlow.to === 'active', { editedDraftFlow, editedActiveFlow, supersededNewFlow });
+check('memory flow helper ignores missing input and card DOM ids are safe for all keys',
+  test.memoryFlowInfo(null) === null && test.memoryFlowInfo({ id: 'W-16' }) === null
+  && test.memoryCardDomId('p:W-10') === 'wh-mem-card-p-W-10' && test.memoryCardDomId('tm:TM-1') === 'wh-mem-card-tm-TM-1');
+
+check('candidate detail separates edit draft, ignore, direct supersede and the confirm layer',
+  source.includes("addAction('编辑草稿', () => onEdit(mem)")
+  && source.includes("addAction('忽略（归档）', () => setDlg({ type: 'archive' })")
+  && source.includes("addAction('标记替代（直接生效）', () => onSupersede(mem)")
+  && source.includes("addAction('确认生效', () => setDlg({ type: 'confirm' })")
+  && !source.includes("addAction('确认生效', () => act('memory.confirm'"));
+check('confirm layer shows effective scope and post-confirm behavior, and only confirms after user approval',
+  source.includes("title: '确认生效 · ' + mem.id")
+  && source.includes("h('b', {}, '生效范围：'), scopeLabelOf(mem, modules)")
+  && source.includes("'这条记忆会从「待确认」变为「生效中」，参与派发/交接时的记忆匹配与注入。'")
+  && source.includes("'取消不会改变任何状态。确认后仍可编辑、标记替代或归档，记忆不会被自动删除。'")
+  && source.includes("const res = await act('memory.confirm', { id: mem.id }, '已确认生效，已移入项目记忆·生效中');")
+  && source.includes("if (!res) return false;")
+  && source.includes("kind: 'confirmed', to: 'active'"));
+check('candidate banner and confirm copy state the effective range and matching/injection behavior',
+  source.includes("'这是候选记忆：不参与派发匹配。生效范围：' + scopeLabelOf(mem, modules)")
+  && source.includes('确认后会转为「生效中」，参与派发/交接时的记忆匹配与注入'));
+check('confirm, archive and restore notice keeps the same detail selected and offers destination buttons',
+  source.includes("flowInfo ? h('div', { className: 'wh-banner ' + flowInfo.tone + ' wh-mem-flow-banner', role: 'status' }")
+  && source.includes("onClick: () => { if (typeof onGoStatus === 'function') onGoStatus(flowInfo.to, pKeyOf(mem.id)); }")
+  && source.includes('onGoStatus: goToMemoryStatus')
+  && source.includes("kind: 'archived', ignored: wasCandidate, to: 'archived'")
+  && source.includes("kind: 'restored', to: status")
+  && source.includes("(restored && restored.status) || 'active'")
+  && source.includes("addAction('恢复记忆', restoreMemory"));
+check('destination jump switches status list, leaves hidden narrow detail, selects and focuses the visible card',
+  source.includes("if (view !== 'list' && onViewChange) onViewChange('list');")
+  && source.includes('setStatusFilter(targetStatus);')
+  && source.includes('setMobileDetail(false);')
+  && source.includes('setFocusTarget(targetKey ? { key: targetKey, status: targetStatus, nonce: Date.now() } : null);')
+  && source.includes("if (view !== 'list' || !focusTarget || mobileDetail) return;")
+  && source.includes('if (statusFilter !== focusTarget.status) return;')
+  && source.includes('if (listKeys.indexOf(focusTarget.key) < 0) return;')
+  && source.includes('const el = document.getElementById(memoryCardDomId(focusTarget.key));')
+  && source.includes('el.scrollIntoView({ block: \'nearest\', behavior: \'smooth\' })')
+  && source.includes('el.focus({ preventScroll: true })')
+  && source.includes('setFocusTarget(null);'));
+check('filtered list keeps the selected detail and shows moved/empty destination copy with the same action',
+  source.includes('const allMemKeys = memories.map((m) => pKeyOf(m.id)).concat(taskMemories.map((tm) => tKeyOf(tm.id)));')
+  && source.includes('const selectionExists = !!selectedMemKey && allMemKeys.indexOf(selectedMemKey) >= 0;')
+  && source.includes('const selectionVisible = !!selectedMemKey && listKeys.indexOf(selectedMemKey) >= 0;')
+  && source.includes('const keepHiddenFlowSelection = selectionExists && !!memoryFlow && memoryFlow.key === selectedMemKey;')
+  && source.includes('if (!selectionVisible && !keepHiddenFlowSelection && listKeys.length > 0) onSelectMem(listKeys[0]);')
+  && !source.includes('if (!selectedMemKey || listKeys.indexOf(selectedMemKey) < 0)')
+  && source.includes("const movedNotice = flowHidden && flowInfo && memoryFlow")
+  && source.includes("className: 'wh-mem-moved'")
+  && source.includes('同一条详情仍保持选中')
+  && source.includes('title: flowInfo.emptyTitle')
+  && source.includes('onClick: () => goToMemoryStatus(flowInfo.to, memoryFlow.key)'));
+check('memory list cards are native keyboard buttons with stable focus targets',
+  source.split("type: 'button', id: memoryCardDomId(item.key), 'aria-pressed': selected").length - 1 >= 2
+  && source.includes("className: 'wh-mem-card wh-mem-card-button'")
+  && source.includes(".wh-mem-card.wh-mem-card-button { display: block; width: 100%;")
+  && !source.includes("onClick: () => openListMemory(item.key), onKeyDown"));
+check('edit draft and direct supersede dialogs are clearly separated in title, copy, button and feedback',
+  source.includes("const isDraftEdit = isEdit && memory.status === 'candidate';")
+  && source.includes("? '编辑草稿 · ' + memory.id")
+  && source.includes("? '标记替代（直接生效） · ' + memory.id")
+  && source.includes("? '保存草稿（仍为候选）'")
+  && source.includes("isDraftEdit ? '草稿已保存，仍为待确认候选，不会生效'")
+  && source.includes("'立即替代并生效'")
+  && source.includes("'新条目已立即生效并进入匹配；旧条目已标记为「已替代」并停止匹配'")
+  && source.includes("'这会立即改变生效结论：'")
+  && source.includes('不会生成新的待确认候选')
+  && source.includes('如果只想修改内容、保持当前状态，请取消并使用「编辑草稿」')
+  && source.includes("? '编辑记忆 · ' + memory.id"));
+check('superseded group and filter remain available as read-only history that does not match or inject',
+  source.includes("groups.push({ id: 'superseded', title: '已替代'")
+  && source.includes("h('option', { value: 'superseded' }, '已替代')")
+  && source.includes('仅作历史查阅') && source.includes('不再参与记忆匹配或注入')
+  && /else if \(mem\.status === 'superseded'\) \{\s*addAction\('归档'/.test(source));
+check('memory actions refresh workspace state when a host response omits state',
+  source.includes("'memory.remember', 'memory.propose', 'memory.confirm', 'memory.edit',")
+  && source.includes("'memory.supersede', 'memory.archive', 'memory.restore',")
+  && source.includes('if (MEMORY_SYNC_ACTIONS.has(action) && !(res && res.state)) refreshWorkspace();'));
+check('T-50 moved strip, flow banner and warning styles exist',
+  source.includes('.wh-mem-moved {') && source.includes('.wh-mem-flow-banner {') && source.includes('.wh-form-warning {') && source.includes('.wh-confirm-facts {'));
+
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);

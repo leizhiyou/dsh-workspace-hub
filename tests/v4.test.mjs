@@ -279,6 +279,91 @@ const briefAfterConfirm = await call(W1, 'session.turn', { messages: [{ id: 'u5'
 check('confirmed project memory enters the brief for scope sessions', briefAfterConfirm.brief.includes(proposed.memory.id) && briefAfterConfirm.brief.includes('导出日志需要结构化字段'));
 check('project memories are shared across sessions; private notes are not', briefAfterConfirm.brief.includes(activeMemory.memory.id) && !briefAfterConfirm.brief.includes('S2 私有笔记'));
 
+// ---------------------------------------------------------------- project memory lifecycle: draft, confirm, supersede, archive/restore
+const draftCandidate = await call(W1, 'memory.propose', {
+  title: 'T-50 草稿候选', content: '草稿内容第一版', kind: 'convention', scope: 'workspace',
+});
+const editedDraft = await call(W1, 'memory.edit', {
+  id: draftCandidate.memory.id, title: 'T-50 编辑后的草稿', content: '草稿内容第二版',
+});
+check('editing a candidate draft keeps it candidate and does not silently activate it',
+  editedDraft.memory.status === 'candidate' && editedDraft.memory.title === 'T-50 编辑后的草稿'
+  && !editedDraft.memory.confirmedAt
+  && (await store.loadState(W1.id)).memories.find((m) => m.id === draftCandidate.memory.id)?.status === 'candidate',
+  editedDraft.memory);
+const briefDraft = await call(W1, 'session.turn', { messages: [{ id: 'u-t50-draft', text: '检查草稿候选。' }], turn: 7 }, agent1);
+check('a candidate draft is not injected into the memory brief before confirmation',
+  !briefDraft.brief.includes(draftCandidate.memory.id) && !briefDraft.brief.includes('草稿内容第二版'));
+const confirmedDraft = await call(W1, 'memory.confirm', { id: draftCandidate.memory.id });
+check('confirming a candidate activates the same memory with a confirmation timestamp',
+  confirmedDraft.memory.id === draftCandidate.memory.id && confirmedDraft.memory.status === 'active' && Boolean(confirmedDraft.memory.confirmedAt),
+  confirmedDraft.memory);
+const briefConfirmed = await call(W1, 'session.turn', { messages: [{ id: 'u-t50-confirm', text: '确认后是否参与匹配？' }], turn: 8 }, agent1);
+check('a confirmed memory enters matching and injection with its edited title',
+  briefConfirmed.brief.includes(draftCandidate.memory.id) && briefConfirmed.brief.includes('T-50 编辑后的草稿'));
+
+const oldRule = await call(W1, 'memory.remember', { title: 'T-50 旧结论（直接生效）', content: '旧结论正文：始终允许并发导出。', kind: 'decision' });
+const candidateCountBeforeSupersede = (await store.loadState(W1.id)).memories.filter((m) => m.status === 'candidate').length;
+const replacedRule = await call(W1, 'memory.supersede', {
+  id: oldRule.memory.id, title: 'T-50 新结论（直接生效）', content: '新结论正文：导出必须串行执行。', kind: 'decision', scope: 'workspace',
+});
+state = await store.loadState(W1.id);
+const oldAfterSupersede = state.memories.find((m) => m.id === oldRule.memory.id);
+check('marking supersede immediately activates the new memory and keeps the old one as superseded history',
+  replacedRule.memory.status === 'active' && Boolean(replacedRule.memory.confirmedAt)
+  && replacedRule.memory.supersedes === oldRule.memory.id
+  && oldAfterSupersede.status === 'superseded' && oldAfterSupersede.supersededBy === replacedRule.memory.id
+  && oldAfterSupersede.title === 'T-50 旧结论（直接生效）' && oldAfterSupersede.content.includes('始终允许并发导出'),
+  { new: replacedRule.memory, old: oldAfterSupersede });
+check('marking supersede does not create a new candidate', state.memories.filter((m) => m.status === 'candidate').length === candidateCountBeforeSupersede,
+  { before: candidateCountBeforeSupersede, after: state.memories.filter((m) => m.status === 'candidate').length });
+const briefAfterSupersede = await call(W1, 'session.turn', { messages: [{ id: 'u-t50-supersede', text: '旧结论还参与匹配吗？' }], turn: 9 }, agent1);
+check('superseded memory stops matching/injecting while the new active memory is injected',
+  !briefAfterSupersede.brief.includes(oldRule.memory.id) && !briefAfterSupersede.brief.includes('T-50 旧结论（直接生效）')
+  && briefAfterSupersede.brief.includes(replacedRule.memory.id) && briefAfterSupersede.brief.includes('T-50 新结论（直接生效）'));
+
+const archiveCandidate = await call(W1, 'memory.propose', {
+  title: 'T-50 待归档候选', content: '归档前候选正文：保留原文。', kind: 'convention',
+});
+const archivedCandidate = await call(W1, 'memory.archive', { id: archiveCandidate.memory.id });
+state = await store.loadState(W1.id);
+const archivedCandidateRaw = state.memories.find((m) => m.id === archiveCandidate.memory.id);
+check('archiving a candidate records its previous status and keeps the original content',
+  archivedCandidate.memory.status === 'archived' && archivedCandidateRaw.statusBeforeArchive === 'candidate'
+  && Boolean(archivedCandidateRaw.archivedAt) && archivedCandidateRaw.content === '归档前候选正文：保留原文。',
+  archivedCandidateRaw);
+const restoredCandidate = await call(W1, 'memory.restore', { id: archiveCandidate.memory.id });
+state = await store.loadState(W1.id);
+const restoredCandidateRaw = state.memories.find((m) => m.id === archiveCandidate.memory.id);
+check('restoring an archived candidate returns it to candidate without activating it',
+  restoredCandidate.memory.status === 'candidate' && restoredCandidateRaw.archivedAt === null
+  && restoredCandidateRaw.statusBeforeArchive === null && !restoredCandidateRaw.confirmedAt
+  && restoredCandidateRaw.content === '归档前候选正文：保留原文。',
+  restoredCandidateRaw);
+const briefRestoredCandidate = await call(W1, 'session.turn', { messages: [{ id: 'u-t50-restored', text: '恢复后的候选生效了吗？' }], turn: 10 }, agent1);
+check('a restored candidate stays out of matching and injection until confirmed',
+  !briefRestoredCandidate.brief.includes(archiveCandidate.memory.id) && !briefRestoredCandidate.brief.includes('归档前候选正文：保留原文。'));
+
+const archivedSuperseded = await call(W1, 'memory.archive', { id: oldRule.memory.id });
+const restoredSuperseded = await call(W1, 'memory.restore', { id: oldRule.memory.id });
+state = await store.loadState(W1.id);
+const supersededAfterRestore = state.memories.find((m) => m.id === oldRule.memory.id);
+check('restoring an archived superseded memory keeps it superseded and does not reactivate it',
+  archivedSuperseded.memory.status === 'archived' && restoredSuperseded.memory.status === 'superseded'
+  && supersededAfterRestore.status === 'superseded' && supersededAfterRestore.supersededBy === replacedRule.memory.id
+  && supersededAfterRestore.archivedAt === null && supersededAfterRestore.statusBeforeArchive === null,
+  supersededAfterRestore);
+const briefAfterSupersededRestore = await call(W1, 'session.turn', { messages: [{ id: 'u-t50-superseded-restore', text: '恢复后的已替代条目参与匹配吗？' }], turn: 11 }, agent1);
+check('a restored superseded memory still does not match or inject',
+  !briefAfterSupersededRestore.brief.includes(oldRule.memory.id) && briefAfterSupersededRestore.brief.includes(replacedRule.memory.id));
+
+const activeToArchive = await call(W1, 'memory.remember', { title: 'T-50 生效后归档', content: '生效正文保持不变。', kind: 'architecture' });
+await call(W1, 'memory.archive', { id: activeToArchive.memory.id });
+const restoredActive = await call(W1, 'memory.restore', { id: activeToArchive.memory.id });
+check('restoring an archived active memory returns it to active with its original content',
+  restoredActive.memory.status === 'active' && restoredActive.memory.title === 'T-50 生效后归档'
+  && restoredActive.memory.content === '生效正文保持不变。' && Boolean(restoredActive.memory.confirmedAt));
+
 // ---------------------------------------------------------------- fork inheritance
 const forkEvents = parentEvents;
 const sFork = 'session-v4-fork';

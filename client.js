@@ -439,6 +439,11 @@ window.__ModuleLoader__.load({
       .wh-radio-row.on .wh-radio-dot { border-color: var(--wh-accent); }
       .wh-radio-row.on .wh-radio-dot::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--wh-accent); }
       .wh-form-note { padding: 7px 9px; border-radius: 8px; background: var(--wh-soft); color: var(--wh-text2); font-size: 11px; line-height: 1.55; }
+      .wh-form-warning { padding: 8px 10px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--wh-amber) 36%, transparent); background: var(--wh-amber-soft); color: var(--wh-amber-text); font-size: 11px; line-height: 1.6; margin-bottom: 9px; }
+      .wh-form-warning b { font-weight: 600; }
+      .wh-form-warning-sub { margin-top: 3px; color: var(--wh-text2); }
+      .wh-confirm-facts { display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 1.65; }
+      .wh-confirm-fact b { font-weight: 600; color: var(--wh-text); }
       .wh-form-taglist { display: flex; gap: 5px; flex-wrap: wrap; }
 
       /* ===== modal ===== */
@@ -582,6 +587,7 @@ window.__ModuleLoader__.load({
       .wh-mem-group-title.amber { color: var(--wh-amber-text); }
       .wh-mem-group-note { margin-left: auto; font-size: 9.5px; opacity: .8; letter-spacing: 0; }
       .wh-mem-card { margin: 0 0 5px; padding: 8px 9px 9px; border-radius: 10px; border: 1px solid transparent; cursor: pointer; outline: none; }
+      .wh-mem-card.wh-mem-card-button { display: block; width: 100%; box-sizing: border-box; text-align: left; font: inherit; color: inherit; background: transparent; }
       .wh-mem-card:hover { background: var(--wh-soft); }
       .wh-mem-card:focus-visible { border-color: color-mix(in srgb, var(--wh-accent) 45%, transparent); }
       .wh-mem-card.selected { background: var(--wh-accent-soft); border-color: color-mix(in srgb, var(--wh-accent) 36%, transparent); }
@@ -593,6 +599,10 @@ window.__ModuleLoader__.load({
       .wh-mem-card-title { font-size: 11.5px; font-weight: 500; color: var(--wh-text); line-height: 1.5; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
       .wh-mem-card-text { font-size: 11px; line-height: 1.5; color: var(--wh-text2); margin-top: 2px; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
       .wh-mem-card-src { margin-top: 5px; font-size: 9.5px; color: var(--wh-muted); display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+      .wh-mem-moved { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 4px 8px; padding: 7px 9px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--wh-accent) 30%, transparent); background: var(--wh-accent-soft); color: var(--wh-accent-text); font-size: 11px; line-height: 1.55; }
+      .wh-mem-moved-text { flex: 1 1 150px; min-width: 0; word-break: break-word; }
+      .wh-mem-flow-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+      .wh-mem-flow-text { flex: 1 1 220px; min-width: 0; word-break: break-word; }
       .wh-mem-mobile-back { display: none; align-self: flex-start; margin: 10px 14px 0; flex-shrink: 0; }
 
       /* ===== memory graph ===== */
@@ -1631,6 +1641,10 @@ window.__ModuleLoader__.load({
     const PROGRESS_SYNC_ACTIONS = new Set([
       'task.define_progress', 'task.signal_progress', 'task.wait_for', 'task.retry_wake', 'task.cancel_wait',
     ]);
+    const MEMORY_SYNC_ACTIONS = new Set([
+      'memory.remember', 'memory.propose', 'memory.confirm', 'memory.edit',
+      'memory.supersede', 'memory.archive', 'memory.restore',
+    ]);
     function inboxPendingKey(item) {
       if (!item) return '';
       const target = item.taskId || item.memoryId || item.requirementId || '';
@@ -2125,6 +2139,77 @@ window.__ModuleLoader__.load({
       let preview = parts.join('；').trim();
       if (!preview) preview = String(text || '').replace(/\s+/g, ' ').trim();
       return preview.length > max ? preview.slice(0, max - 1).trimEnd() + '…' : preview;
+    }
+    const MEMORY_FLOW_STATUS_LABELS = { candidate: '待确认', active: '生效中', superseded: '已替代', archived: '已归档' };
+    /**
+     * Destination copy for memory actions. The same wording drives the detail notice,
+     * the left-list moved strip and the filtered-empty state so a user can follow an entry.
+     */
+    function memoryFlowInfo(flow) {
+      if (!flow || !flow.id) return null;
+      const statusLabel = (status) => MEMORY_FLOW_STATUS_LABELS[status] || status || '生效中';
+      if (flow.kind === 'confirmed') {
+        return {
+          to: 'active', tone: 'good',
+          banner: '已确认生效，已移入项目记忆·生效中',
+          short: '已移入项目记忆·生效中',
+          emptyTitle: '已移入生效中',
+          actionLabel: '查看生效中',
+        };
+      }
+      if (flow.kind === 'archived') {
+        return {
+          to: 'archived', tone: 'info',
+          banner: flow.ignored
+            ? '已忽略并归档，已移入「已归档」；本详情仍保留这条记忆，可随时恢复，恢复后仍是待确认候选。'
+            : '已归档，已移入「已归档」；本详情仍保留这条记忆，可随时恢复，恢复后保持归档前状态。',
+          short: flow.ignored ? '已忽略并归档，移入「已归档」' : '已归档，移入「已归档」',
+          emptyTitle: '已移入已归档',
+          actionLabel: '查看已归档',
+        };
+      }
+      if (flow.kind === 'restored') {
+        const to = flow.to === 'candidate' || flow.to === 'superseded' ? flow.to : 'active';
+        const banner = to === 'candidate'
+          ? '已恢复为待确认候选，仍不会自动生效。'
+          : to === 'superseded'
+            ? '已恢复为已替代，只作历史查阅，不参与匹配或注入。'
+            : '已恢复为生效中，重新参与匹配与注入。';
+        const label = statusLabel(to);
+        return {
+          to, tone: 'good',
+          banner,
+          short: '已恢复为' + label,
+          emptyTitle: '已恢复为' + label,
+          actionLabel: '查看' + label,
+        };
+      }
+      if (flow.kind === 'superseded-new') {
+        return {
+          to: 'active', tone: 'info',
+          banner: '已创建替代条目并立即生效，新条目进入匹配' + (flow.oldId ? '；旧条目 ' + flow.oldId + ' 已标记为「已替代」并停止匹配。' : '；旧条目已标记为「已替代」并停止匹配。'),
+          short: '替代条目已立即生效',
+          emptyTitle: '替代条目已立即生效',
+          actionLabel: '查看生效中',
+        };
+      }
+      if (flow.kind === 'edited') {
+        const to = flow.status === 'candidate' ? 'candidate' : 'active';
+        const label = statusLabel(to);
+        return {
+          to, tone: to === 'candidate' ? 'good' : 'info',
+          banner: to === 'candidate'
+            ? '草稿已保存，仍为待确认候选，不会生效。'
+            : '修改已保存，仍为生效中，保持既有匹配行为。',
+          short: to === 'candidate' ? '草稿已保存，仍为待确认候选' : '修改已保存，仍为生效中',
+          emptyTitle: to === 'candidate' ? '草稿已保存，仍为待确认候选' : '修改已保存，仍为生效中',
+          actionLabel: '查看' + label,
+        };
+      }
+      return null;
+    }
+    function memoryCardDomId(key) {
+      return 'wh-mem-card-' + String(key == null ? '' : key).replace(/[^a-zA-Z0-9_-]/g, '-');
     }
     function sharedNoteTitleOf(note) {
       const content = String((note && note.content) || '');
@@ -3415,6 +3500,7 @@ window.__ModuleLoader__.load({
     function MemoryFormModal({ mode, memory, act, modules, onClose, onCreated }) {
       const isEdit = mode === 'edit' && !!memory;
       const isSupersede = mode === 'supersede' && !!memory;
+      const isDraftEdit = isEdit && memory.status === 'candidate';
       const moduleOptions = asArray(modules).filter((m) => !m.archivedAt);
       const [disposition, setDisposition] = React.useState('remember');
       const [kind, setKind] = React.useState(memory && memory.kind ? memory.kind : 'convention');
@@ -3454,9 +3540,9 @@ window.__ModuleLoader__.load({
         try {
           let res;
           if (isSupersede) {
-            res = await act('memory.supersede', Object.assign({ id: memory.id }, base), '已创建替代记忆，旧条目已标记为「已替代」');
+            res = await act('memory.supersede', Object.assign({ id: memory.id }, base), '新条目已立即生效并进入匹配；旧条目已标记为「已替代」并停止匹配');
           } else if (isEdit) {
-            res = await act('memory.edit', Object.assign({ id: memory.id }, base), '记忆已更新');
+            res = await act('memory.edit', Object.assign({ id: memory.id }, base), isDraftEdit ? '草稿已保存，仍为待确认候选，不会生效' : '修改已保存，仍为生效中');
           } else {
             const action = disposition === 'propose' ? 'memory.propose' : 'memory.remember';
             res = await act(action, Object.assign({}, base, { tags: splitTags(tagsText) }), disposition === 'propose' ? '候选记忆已提交，等待确认' : '记忆已直接生效');
@@ -3473,12 +3559,18 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const dialogTitle = isSupersede ? '标记替代 · ' + memory.id : isEdit ? '编辑记忆 ' + memory.id : '新增记忆';
+      const dialogTitle = isSupersede
+        ? '标记替代（直接生效） · ' + memory.id
+        : isDraftEdit
+          ? '编辑草稿 · ' + memory.id
+          : isEdit ? '编辑记忆 · ' + memory.id : '新增记忆';
       const dialogSub = isSupersede
-        ? '旧记忆会保留并标记为「已替代」，不再参与派发匹配；新条目按当前内容生效。'
-        : isEdit
-          ? '修改会保留版本记录；不再适用时请使用「标记替代」或「归档」，记忆不会被自动删除。'
-          : '「直接生效」立刻参与匹配；「提交候选」进入记忆页待确认与收件箱。';
+        ? '用新结论替代旧条目：旧记忆会保留为「已替代」只读历史，不会被删除；新条目按当前内容立即生效。'
+        : isDraftEdit
+          ? '只修改这条候选的草稿内容；保存后仍是待确认候选，不会生效。取消不改动任何内容。'
+          : isEdit
+            ? '修改当前生效内容并保留版本记录，不会创建替代条目；不再适用时请使用「标记替代（直接生效）」或「归档」。'
+            : '「直接生效」立刻参与匹配；「提交候选」进入记忆页待确认与收件箱。';
       return h(
         Dialog,
         {
@@ -3488,9 +3580,23 @@ window.__ModuleLoader__.load({
           width: 620,
           footer: [
             h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: onClose, disabled: working }, '取消'),
-            h('button', { key: 'ok', type: 'button', className: 'wh-btn primary', onClick: submit, disabled: working }, working ? '保存中…' : (isSupersede ? '创建替代条目' : isEdit ? '保存修改' : (disposition === 'propose' ? '提交候选' : '保存并生效'))),
+            h('button', { key: 'ok', type: 'button', className: 'wh-btn primary', onClick: submit, disabled: working }, working ? '保存中…' : (isSupersede ? '立即替代并生效' : isDraftEdit ? '保存草稿（仍为候选）' : isEdit ? '保存修改' : (disposition === 'propose' ? '提交候选' : '保存并生效'))),
           ],
         },
+        isSupersede
+          ? h('div', { className: 'wh-form-warning', role: 'note' },
+              h('b', {}, '这会立即改变生效结论：'),
+              '保存后新条目立即生效并进入匹配；旧条目立即停止匹配并标记为「已替代」，不会生成新的待确认候选。',
+              h('div', { className: 'wh-form-warning-sub' }, '如果只想修改内容、保持当前状态，请取消并使用「编辑草稿」；普通编辑不会生效或替代旧条目。'),
+            )
+          : isDraftEdit
+            ? h('div', { className: 'wh-form-warning', role: 'note' },
+                h('b', {}, '编辑草稿：'),
+                '保存后仍为待确认候选，不会静默生效；取消不会改动任何内容。确认或标记替代请分别使用详情中的「确认生效」或「标记替代（直接生效）」。',
+              )
+            : isEdit
+              ? h('div', { className: 'wh-form-note', style: { marginBottom: '9px' } }, '这里只修改当前生效内容，仍为生效中；如需替换旧结论并让新条目生效，请使用「标记替代（直接生效）」。')
+              : null,
         !isEdit && !isSupersede
           ? h(
               'div',
@@ -5936,7 +6042,16 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'wh-btn sm primary', onClick: onPlan, disabled: busy || !canPlan, title: canPlan ? '新建任务并预填本需求' : '需求确认后才能拆任务' }, '＋ 拆成任务'),
             ),
           ),
-          banner ? h('div', { className: 'wh-banners' }, banner) : null,
+          (flowInfo || banner) ? h('div', { className: 'wh-banners' },
+            flowInfo ? h('div', { className: 'wh-banner ' + flowInfo.tone + ' wh-mem-flow-banner', role: 'status' },
+              h('span', { className: 'wh-mem-flow-text' }, flowInfo.banner),
+              h('button', {
+                type: 'button', className: 'wh-btn xs', disabled: busy,
+                onClick: () => { if (typeof onGoStatus === 'function') onGoStatus(flowInfo.to, pKeyOf(mem.id)); },
+              }, flowInfo.actionLabel),
+            ) : null,
+            banner && !(flowInfo && flowInfo.to === 'archived') ? banner : null,
+          ) : null,
           h('div', { className: 'wh-meta-strip' },
             metaCell('任务进度', reqTasks.length === 0 ? h('span', { className: 'wh-muted' }, '0 个任务（尚无任务）') : h('span', {}, reqTasks.length + ' 个任务 · ' + taskCountsSummary(reqTasks))),
             metaCell('目标日期', req.targetDate ? fmtDateOnly(req.targetDate) : h('span', { className: 'wh-muted' }, '未设置')),
@@ -6222,7 +6337,7 @@ window.__ModuleLoader__.load({
     function tKeyOf(id) { return 'tm:' + id; }
 
     function MemoryDetailPanel(props) {
-      const { memKey, state, modules, act, busy, openTask, openReq, openSession, onEdit, onSupersede, graphLabel, onOpenInList, onMobileBack } = props;
+      const { memKey, state, modules, act, busy, openTask, openReq, openSession, onEdit, onSupersede, graphLabel, onOpenInList, onMobileBack, flow, onFlow, onGoStatus } = props;
       const [dlg, setDlg] = React.useState(null);
       React.useEffect(() => { setDlg(null); }, [memKey]);
       const idx = indexState(state);
@@ -6332,6 +6447,15 @@ window.__ModuleLoader__.load({
         h('div', { className: 'wh-kv-val' }, children),
       );
       const closeDlg = () => setDlg(null);
+      const flowInfo = flow && flow.id === mem.id ? memoryFlowInfo(flow) : null;
+      const recordFlow = (next) => { if (typeof onFlow === 'function') onFlow(next); };
+      const restoreMemory = async () => {
+        const res = await act('memory.restore', { id: mem.id }, '记忆已恢复（保持归档前状态）');
+        if (!res) return;
+        const restored = res.result && res.result.memory;
+        const status = (restored && restored.status) || 'active';
+        recordFlow({ id: mem.id, key: pKeyOf(mem.id), kind: 'restored', to: status });
+      };
       const actions = [];
       const addAction = (label, handler, opts) => {
         const o = opts || {};
@@ -6343,18 +6467,18 @@ window.__ModuleLoader__.load({
       };
       if (graphLabel && onOpenInList) addAction('在清单中打开', onOpenInList);
       if (mem.status === 'archived') {
-        addAction('恢复记忆', () => act('memory.restore', { id: mem.id }, '记忆已恢复'), { primary: true });
+        addAction('恢复记忆', restoreMemory, { primary: true, title: '恢复归档前状态：候选仍为待确认，已替代仍为已替代，生效仍为生效；不会自动改写内容' });
       } else if (mem.status === 'candidate') {
-        addAction('忽略（归档）', () => setDlg({ type: 'archive' }), { danger: true });
-        addAction('标记替代', () => onSupersede(mem), { title: '用新结论替代这条候选，旧条目保留' });
-        addAction('编辑', () => onEdit(mem));
-        addAction('确认生效', () => act('memory.confirm', { id: mem.id }, '记忆已确认生效'), { primary: true });
+        addAction('编辑草稿', () => onEdit(mem), { title: '只修改候选内容；保存后仍是待确认候选，不会生效' });
+        addAction('忽略（归档）', () => setDlg({ type: 'archive' }), { danger: true, title: '忽略并归档候选；不会删除，可在「已归档」恢复为待确认候选' });
+        addAction('标记替代（直接生效）', () => onSupersede(mem), { title: '新条目立即生效并进入匹配；旧条目停止匹配，不会生成新的待确认候选' });
+        addAction('确认生效', () => setDlg({ type: 'confirm' }), { primary: true, title: '先查看生效范围与生效后行为，再确认是否生效' });
       } else if (mem.status === 'active') {
+        addAction('编辑', () => onEdit(mem), { title: '只修改当前生效内容；不会创建替代条目' });
         addAction('归档', () => setDlg({ type: 'archive' }), { danger: true });
-        addAction('标记替代', () => onSupersede(mem));
-        addAction('编辑', () => onEdit(mem), { primary: true });
+        addAction('标记替代（直接生效）', () => onSupersede(mem), { title: '新条目立即生效并进入匹配；旧条目停止匹配并标记为已替代' });
       } else if (mem.status === 'superseded') {
-        addAction('归档', () => setDlg({ type: 'archive' }), { danger: true });
+        addAction('归档', () => setDlg({ type: 'archive' }), { danger: true, title: '历史条目只读查阅，不参与匹配或注入；归档后可恢复为已替代' });
       }
 
       const linkRow = (key, task, extra) => {
@@ -6388,21 +6512,48 @@ window.__ModuleLoader__.load({
       if (needsReview) {
         banner = h('div', { className: 'wh-banner warn' }, h('b', {}, '待复核：'), mem.reviewReason || '来源任务或需求已取消，请复核这条记忆是否仍然适用。');
       } else if (mem.status === 'candidate') {
-        banner = h('div', { className: 'wh-banner warn' }, '这是候选记忆：不参与派发匹配，确认后才生效。自动沉淀的候选请确认、编辑，或忽略（归档，不会删除）。');
+        banner = h('div', { className: 'wh-banner warn' },
+          '这是候选记忆：不参与派发匹配。生效范围：' + scopeLabelOf(mem, modules) + '；确认后会转为「生效中」，参与派发/交接时的记忆匹配与注入。自动沉淀的候选请用「编辑草稿」修改内容、点击「确认生效」，或忽略（归档，不会删除）。');
       } else if (mem.status === 'superseded') {
-        banner = h('div', { className: 'wh-banner' }, '这条记忆已被替代：旧条目保留用于回查，不再参与派发匹配。' + (mem.supersededBy ? ' 新条目：' + mem.supersededBy + '。' : ''));
+        banner = h('div', { className: 'wh-banner' }, '这条记忆已被替代：仅作历史查阅，旧条目保留用于回查，不再参与记忆匹配或注入。' + (mem.supersededBy ? ' 新条目：' + mem.supersededBy + '。' : ''));
       } else if (mem.status === 'archived') {
-        banner = h('div', { className: 'wh-banner' }, '这条记忆已归档：默认不参与匹配与计数；可随时恢复，不会自动删除。');
+        banner = h('div', { className: 'wh-banner' }, '这条记忆已归档：默认不参与匹配与计数；可随时恢复，恢复后保持归档前状态（候选仍为待确认、已替代仍为已替代），不会仅因恢复而自动生效。');
       }
 
       let dialog = null;
       if (dlg && dlg.type === 'archive') {
+        const wasCandidate = mem.status === 'candidate';
         dialog = h(ConfirmDialog, {
-          title: (mem.status === 'candidate' ? '忽略候选记忆 · ' : '归档记忆 · ') + mem.id,
-          confirmLabel: mem.status === 'candidate' ? '忽略并归档' : '确认归档', danger: true, onClose: closeDlg,
-          onConfirm: async () => !!(await act('memory.archive', { id: mem.id }, mem.status === 'candidate' ? '候选记忆已忽略并归档' : '记忆已归档')),
+          title: (wasCandidate ? '忽略候选记忆 · ' : '归档记忆 · ') + mem.id,
+          confirmLabel: wasCandidate ? '忽略并归档' : '确认归档', danger: true, onClose: closeDlg,
+          onConfirm: async () => {
+            const res = await act('memory.archive', { id: mem.id }, wasCandidate ? '候选记忆已忽略并归档' : '记忆已归档');
+            if (!res) return false;
+            recordFlow({ id: mem.id, key: pKeyOf(mem.id), kind: 'archived', ignored: wasCandidate, to: 'archived' });
+            return true;
+          },
         },
-          h('div', { className: 'wh-dialog-text' }, '归档后这条记忆不再出现在默认列表、派发匹配与计数中；内容与来源保留，可随时在「已归档」筛选中恢复。记忆不会被自动删除。'),
+          h('div', { className: 'wh-dialog-text' }, '归档后这条记忆不再出现在默认列表、派发匹配与计数中；内容与来源保留，可随时在「已归档」筛选中恢复。'
+            + (wasCandidate ? '候选归档后恢复仍是「待确认候选」，不会自动生效。' : mem.status === 'superseded' ? '已替代条目归档后恢复仍是「已替代」，不会重新生效。' : '生效条目归档后恢复仍为「生效中」。')
+            + '记忆不会被自动删除。'),
+        );
+      }
+      if (dlg && dlg.type === 'confirm') {
+        dialog = h(ConfirmDialog, {
+          title: '确认生效 · ' + mem.id,
+          confirmLabel: '确认生效', onClose: closeDlg,
+          onConfirm: async () => {
+            const res = await act('memory.confirm', { id: mem.id }, '已确认生效，已移入项目记忆·生效中');
+            if (!res) return false;
+            recordFlow({ id: mem.id, key: pKeyOf(mem.id), kind: 'confirmed', to: 'active' });
+            return true;
+          },
+        },
+          h('div', { className: 'wh-confirm-facts' },
+            h('div', { className: 'wh-confirm-fact' }, h('b', {}, '生效范围：'), scopeLabelOf(mem, modules)),
+            h('div', { className: 'wh-confirm-fact' }, h('b', {}, '生效后：'), '这条记忆会从「待确认」变为「生效中」，参与派发/交接时的记忆匹配与注入。'),
+            h('div', { className: 'wh-confirm-fact wh-muted' }, '取消不会改变任何状态。确认后仍可编辑、标记替代或归档，记忆不会被自动删除。'),
+          ),
         );
       }
 
@@ -6515,12 +6666,18 @@ window.__ModuleLoader__.load({
               ),
               h('div', { className: 'wh-aside-card' },
                 h('h3', { className: 'wh-sec-title' }, '使用说明'),
-                h('p', { className: 'wh-hist-note' }, '派发任务时自动带入生效中且范围匹配的记忆；候选不参与匹配。修改保留版本记录；不再适用时「标记替代」或「归档」，不会自动删除。'),
+                h('p', { className: 'wh-hist-note' }, '派发任务时自动带入生效中且范围匹配的记忆；候选不参与匹配；已替代条目仅作历史查阅，不参与匹配或注入。候选修改内容用「编辑草稿」（保存后仍为候选，不生效）；「标记替代（直接生效）」会立即启用新条目并让旧条目停止匹配。归档不会删除记忆。'),
               ),
             ),
           ),
           h('div', { className: 'wh-detail-foot' },
-            h('div', { className: 'wh-foot-hint' }, graphLabel ? '只替代 / 归档，不自动删除；操作在详情底部进行。' : '只替代 / 归档，不自动删除；候选确认后生效。'),
+            h('div', { className: 'wh-foot-hint' }, graphLabel
+              ? '只替代 / 归档，不自动删除；操作在详情底部进行。'
+              : mem.status === 'candidate'
+                ? '候选需先确认才生效；编辑草稿保存后仍是候选。标记替代会立即生效并让旧条目停止匹配。'
+                : mem.status === 'superseded'
+                  ? '已替代条目只读查阅，不参与匹配或注入；归档后可恢复为已替代。'
+                  : '编辑只改当前内容；标记替代（直接生效）会创建新条目并让旧条目停止匹配；归档不删除。'),
             h('div', { className: 'wh-foot-actions' }, actions),
           ),
         ),
@@ -6973,6 +7130,8 @@ window.__ModuleLoader__.load({
       const [userZoomed, setUserZoomed] = React.useState(false);
       const [formModal, setFormModal] = React.useState(null);
       const [mobileDetail, setMobileDetail] = React.useState(false);
+      const [memoryFlow, setMemoryFlow] = React.useState(null);
+      const [focusTarget, setFocusTarget] = React.useState(null);
 
       const memories = asArray(state && state.memories);
       const taskMemories = asArray(state && state.taskMemories);
@@ -7020,6 +7179,12 @@ window.__ModuleLoader__.load({
       for (const g of groups) for (const it of g.items) listItems.push(it);
       const listKeys = listItems.map((it) => it.key);
       const listKeyStr = listKeys.join('|');
+      const allMemKeys = memories.map((m) => pKeyOf(m.id)).concat(taskMemories.map((tm) => tKeyOf(tm.id)));
+      const selectionExists = !!selectedMemKey && allMemKeys.indexOf(selectedMemKey) >= 0;
+      const selectionVisible = !!selectedMemKey && listKeys.indexOf(selectedMemKey) >= 0;
+      const keepHiddenFlowSelection = selectionExists && !!memoryFlow && memoryFlow.key === selectedMemKey;
+      const flowInfo = memoryFlow ? memoryFlowInfo(memoryFlow) : null;
+      const flowHidden = !!(memoryFlow && flowInfo && listKeys.indexOf(memoryFlow.key) < 0);
 
       // ---- graph data ----
       const graphProject = memories
@@ -7062,10 +7227,12 @@ window.__ModuleLoader__.load({
       // auto-select in list view
       React.useEffect(() => {
         if (view !== 'list') return;
-        if (!selectedMemKey || listKeys.indexOf(selectedMemKey) < 0) {
+        if (!selectionExists) {
           if (listKeys.length > 0) onSelectMem(listKeys[0]);
+          return;
         }
-      }, [view, selectedMemKey, listKeyStr]);
+        if (!selectionVisible && !keepHiddenFlowSelection && listKeys.length > 0) onSelectMem(listKeys[0]);
+      }, [view, selectedMemKey, selectionExists, selectionVisible, keepHiddenFlowSelection, listKeyStr]);
 
       // auto-expand the selected memory (one relation layer) in the tree
       React.useEffect(() => {
@@ -7128,13 +7295,15 @@ window.__ModuleLoader__.load({
         setStatusFilter('all');
         setShowSuperseded(true);
         setShowArchived(false);
+        setFocusTarget(null);
+        if (memoryFlow) setMemoryFlow(null);
         if (q && clearQuery) clearQuery();
       };
 
       const openEdit = (mem) => setFormModal({ type: 'edit', memory: mem });
       const openSupersede = (mem) => setFormModal({ type: 'supersede', memory: mem });
       const openListMemory = (key) => {
-        onSelectMem(key);
+        selectMemory(key);
         try {
           if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 860px)').matches) {
             setMobileDetail(true);
@@ -7151,14 +7320,72 @@ window.__ModuleLoader__.load({
         } catch (e) { /* ignore */ }
       }, [detailRequest && detailRequest.nonce, selectedMemKey]);
 
+      const recordFlow = (flow) => {
+        if (!flow || !flow.id) return;
+        const key = flow.key || pKeyOf(flow.id);
+        setMemoryFlow(Object.assign({}, flow, { key }));
+      };
+      const selectMemory = (key) => {
+        if (!key) return;
+        setMemoryFlow((prev) => (prev && prev.key === key ? prev : null));
+        onSelectMem(key);
+      };
+      const goToMemoryStatus = (status, key) => {
+        const targetStatus = status || 'all';
+        const targetKey = key || selectedMemKey;
+        if (view !== 'list' && onViewChange) onViewChange('list');
+        setStatusFilter(targetStatus);
+        if (targetKey) onSelectMem(targetKey);
+        setMobileDetail(false);
+        setFocusTarget(targetKey ? { key: targetKey, status: targetStatus, nonce: Date.now() } : null);
+      };
+      // After a destination jump, focus the visible card once the target filter is rendered.
+      // Narrow layouts leave mobileDetail first so we never try to focus a hidden list.
+      React.useEffect(() => {
+        if (view !== 'list' || !focusTarget || mobileDetail) return;
+        if (statusFilter !== focusTarget.status) return;
+        if (listKeys.indexOf(focusTarget.key) < 0) return;
+        if (typeof document === 'undefined') {
+          setFocusTarget(null);
+          return;
+        }
+        const el = document.getElementById(memoryCardDomId(focusTarget.key));
+        if (!el) return;
+        try { el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) { /* ignore */ }
+        try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+        setFocusTarget(null);
+      }, [view, focusTarget, statusFilter, mobileDetail, listKeyStr]);
+
       let formModalNode = null;
       if (formModal) {
         formModalNode = h(MemoryFormModal, {
           mode: formModal.type, memory: formModal.memory, act, modules,
           onClose: () => setFormModal(null),
           onCreated: (res) => {
-            const id = pickResultId(res, 'W');
-            if (id) onSelectMem(pKeyOf(id));
+            const result = res && res.result;
+            const updated = result && result.memory;
+            const id = (updated && updated.id) || pickResultId(res, 'W');
+            if (formModal.type === 'supersede') {
+              if (updated) {
+                const key = pKeyOf(updated.id);
+                recordFlow({
+                  id: updated.id, key, kind: 'superseded-new',
+                  oldId: (result.superseded && result.superseded.id) || '', to: 'active',
+                });
+                onSelectMem(key);
+              }
+            } else if (formModal.type === 'edit') {
+              const target = updated || formModal.memory;
+              const targetId = target && target.id;
+              if (targetId) {
+                const key = pKeyOf(targetId);
+                const status = (updated && updated.status) || target.status || 'candidate';
+                recordFlow({ id: targetId, key, kind: 'edited', status, to: status === 'candidate' ? 'candidate' : 'active' });
+                onSelectMem(key);
+              }
+            } else if (id) {
+              onSelectMem(pKeyOf(id));
+            }
           },
         });
       }
@@ -7166,7 +7393,10 @@ window.__ModuleLoader__.load({
       const detailPanel = h(MemoryDetailPanel, {
         memKey: detailKey, state, modules, act, busy, openTask, openReq, openSession,
         onEdit: openEdit, onSupersede: openSupersede,
-        onSelectMemory: onSelectMem,
+        onSelectMemory: selectMemory,
+        flow: memoryFlow && memoryFlow.key === detailKey ? memoryFlow : null,
+        onFlow: recordFlow,
+        onGoStatus: goToMemoryStatus,
         graphLabel: view === 'graph' ? (graphLayout === 'tree' ? '树形' : '星图') : null,
         onOpenInList: view === 'graph' ? () => onViewChange('list') : null,
         onMobileBack: view === 'list' ? () => setMobileDetail(false) : null,
@@ -7178,15 +7408,15 @@ window.__ModuleLoader__.load({
           const selected = selectedMemKey === item.key;
           if (item.tm) {
             const tm = item.tm;
-            return h('div', {
-              key: item.key, role: 'button', tabIndex: 0, 'aria-pressed': selected,
-              className: 'wh-mem-card' + (selected ? ' selected' : ''),
-              onClick: () => openListMemory(item.key), onKeyDown: onEnterKey(() => openListMemory(item.key)),
+            return h('button', {
+              key: item.key, type: 'button', id: memoryCardDomId(item.key), 'aria-pressed': selected,
+              className: 'wh-mem-card wh-mem-card-button' + (selected ? ' selected' : ''),
+              onClick: () => openListMemory(item.key),
             },
-              h('div', { className: 'wh-mem-card-top' }, h(Chip, {}, '任务记忆'), h('span', { className: 'wh-mem-id' }, tm.id)),
-              h('div', { className: 'wh-mem-card-title' }, tm.title),
-              tm.content ? h('div', { className: 'wh-mem-card-text' }, memoryCardPreviewText(tm.content, 150)) : null,
-              h('div', { className: 'wh-mem-card-src' }, '任务 ' + (tm.taskId || '—'), ' · ', tm.finalizedAt ? '自动定稿' : '自动维护', ' · ', fmtDateTime(tm.updatedAt || tm.createdAt)),
+              h('span', { className: 'wh-mem-card-top' }, h(Chip, {}, '任务记忆'), h('span', { className: 'wh-mem-id' }, tm.id)),
+              h('span', { className: 'wh-mem-card-title' }, tm.title),
+              tm.content ? h('span', { className: 'wh-mem-card-text' }, memoryCardPreviewText(tm.content, 150)) : null,
+              h('span', { className: 'wh-mem-card-src' }, '任务 ' + (tm.taskId || '—'), ' · ', tm.finalizedAt ? '自动定稿' : '自动维护', ' · ', fmtDateTime(tm.updatedAt || tm.createdAt)),
             );
           }
           const m = item.mem;
@@ -7197,21 +7427,27 @@ window.__ModuleLoader__.load({
           if (m.status === 'active') srcBits.push('被引用 ' + memoryRefCount(m, idx) + ' 次');
           if (m.status === 'superseded' && m.supersededBy) srcBits.push('被 ' + m.supersededBy + ' 替代');
           srcBits.push(scopeLabelOf(m, modules));
-          return h('div', {
-            key: item.key, role: 'button', tabIndex: 0, 'aria-pressed': selected,
-            className: 'wh-mem-card ' + (m.status || '') + (selected ? ' selected' : ''),
-            onClick: () => openListMemory(item.key), onKeyDown: onEnterKey(() => openListMemory(item.key)),
+          return h('button', {
+            key: item.key, type: 'button', id: memoryCardDomId(item.key), 'aria-pressed': selected,
+            className: 'wh-mem-card wh-mem-card-button ' + (m.status || '') + (selected ? ' selected' : ''),
+            onClick: () => openListMemory(item.key),
           },
-            h('div', { className: 'wh-mem-card-top' },
+            h('span', { className: 'wh-mem-card-top' },
               h(Chip, { tone: m.status === 'candidate' ? 'amber' : m.kind === 'decision' ? 'accent' : m.kind === 'architecture' ? 'purple' : m.kind === 'pitfall' ? 'red' : undefined }, (m.status === 'candidate' ? '候选 · ' : '') + kindLabel),
               m.needsReview ? h(Chip, { tone: 'red' }, '待复核') : null,
               h('span', { className: 'wh-mem-id' }, m.id),
             ),
-            h('div', { className: 'wh-mem-card-title' }, m.title),
-            m.content ? h('div', { className: 'wh-mem-card-text' }, memoryCardPreviewText(m.content, 150)) : null,
-            h('div', { className: 'wh-mem-card-src' }, srcBits.map((s, i) => h('span', { key: i }, (i > 0 ? '· ' : '') + s))),
+            h('span', { className: 'wh-mem-card-title' }, m.title),
+            m.content ? h('span', { className: 'wh-mem-card-text' }, memoryCardPreviewText(m.content, 150)) : null,
+            h('span', { className: 'wh-mem-card-src' }, srcBits.map((s, i) => h('span', { key: i }, (i > 0 ? '· ' : '') + s))),
           );
         };
+        const movedNotice = flowHidden && flowInfo && memoryFlow
+          ? h('div', { className: 'wh-mem-moved', role: 'status' },
+              h('span', { className: 'wh-mem-moved-text' }, memoryFlow.id + ' ' + flowInfo.short + '，已从当前筛选移出；同一条详情仍保持选中。'),
+              h('button', { type: 'button', className: 'wh-btn xs primary', onClick: () => goToMemoryStatus(flowInfo.to, memoryFlow.key) }, flowInfo.actionLabel),
+            )
+          : null;
         return h(React.Fragment, null,
           h('div', { className: 'wh-body wh-mem-body' + (mobileDetail ? ' mobile-detail' : '') },
             h('section', { className: 'wh-list-pane wh-mem-pane' },
@@ -7223,17 +7459,17 @@ window.__ModuleLoader__.load({
                 ),
               ),
               h('div', { className: 'wh-filters' },
-                h('select', { className: 'wh-fselect', value: kindFilter, title: '按类型筛选', 'aria-label': '按类型筛选', onChange: (e) => setKindFilter(e.target.value) },
+                h('select', { className: 'wh-fselect', value: kindFilter, title: '按类型筛选', 'aria-label': '按类型筛选', onChange: (e) => { setKindFilter(e.target.value); setFocusTarget(null); if (memoryFlow) setMemoryFlow(null); } },
                   h('option', { value: 'all' }, '全部类型'),
                   MEM_KIND_KEYS.map((k) => h('option', { key: k, value: k }, MEM_KINDS[k])),
                   h('option', { value: 'task' }, '任务记忆'),
                 ),
-                h('select', { className: 'wh-fselect', value: moduleFilterMem, title: '按模块筛选', 'aria-label': '按模块筛选', onChange: (e) => setModuleFilterMem(e.target.value) },
+                h('select', { className: 'wh-fselect', value: moduleFilterMem, title: '按模块筛选', 'aria-label': '按模块筛选', onChange: (e) => { setModuleFilterMem(e.target.value); setFocusTarget(null); if (memoryFlow) setMemoryFlow(null); } },
                   h('option', { value: 'all' }, '全部模块'),
                   h('option', { value: '__workspace__' }, '工作区通用'),
                   activeModules.map((m) => h('option', { key: m.id, value: m.id }, m.name)),
                 ),
-                h('select', { className: 'wh-fselect', value: statusFilter, title: '按状态筛选', 'aria-label': '按状态筛选', onChange: (e) => setStatusFilter(e.target.value) },
+                h('select', { className: 'wh-fselect', value: statusFilter, title: '按状态筛选', 'aria-label': '按状态筛选', onChange: (e) => { setStatusFilter(e.target.value); setFocusTarget(null); if (memoryFlow) setMemoryFlow(null); } },
                   h('option', { value: 'all' }, '全部状态'),
                   h('option', { value: 'candidate' }, '待确认'),
                   h('option', { value: 'active' }, '生效中'),
@@ -7243,23 +7479,35 @@ window.__ModuleLoader__.load({
               ),
               h('div', { className: 'wh-scroll' },
                 listItems.length === 0
-                  ? h(Empty, {
-                      title: hasAnyMemory ? '没有符合筛选的记忆' : '还没有记忆',
-                      hint: hasAnyMemory ? '调整类型 / 模块 / 状态筛选；已归档记忆请把状态切到「已归档」查看，或清除筛选。' : '验收任务或提交结果时会自动沉淀候选记忆；也可以点击右上角「＋ 记忆」手动添加。',
-                      children: hasListFilters ? h('div', { className: 'wh-empty-actions' }, h('button', { type: 'button', className: 'wh-btn sm', onClick: clearFilters }, '清除筛选')) : null,
-                    })
-                  : groups.filter((g) => g.items.length > 0).map((group) => h(React.Fragment, { key: group.id },
-                      h('div', { className: 'wh-mem-group-title' + (group.tone === 'amber' ? ' amber' : '') },
-                        group.title,
-                        h('span', { className: 'n' }, String(group.items.length)),
-                        group.note ? h('span', { className: 'wh-mem-group-note' }, group.note) : null,
-                      ),
-                      group.items.map(renderCard),
-                    )),
+                  ? (flowHidden && flowInfo && memoryFlow
+                      ? h(Empty, {
+                          title: flowInfo.emptyTitle,
+                          hint: memoryFlow.id + ' 已不在当前筛选；同一条记忆的详情仍保持选中。也可以调整筛选或清除筛选查看其他记忆。',
+                          children: h('div', { className: 'wh-empty-actions' },
+                            h('button', { type: 'button', className: 'wh-btn sm primary', onClick: () => goToMemoryStatus(flowInfo.to, memoryFlow.key) }, flowInfo.actionLabel),
+                            hasListFilters ? h('button', { type: 'button', className: 'wh-btn sm', onClick: clearFilters }, '清除筛选') : null,
+                          ),
+                        })
+                      : h(Empty, {
+                          title: hasAnyMemory ? '没有符合筛选的记忆' : '还没有记忆',
+                          hint: hasAnyMemory ? '调整类型 / 模块 / 状态筛选；已归档记忆请把状态切到「已归档」查看，或清除筛选。' : '验收任务或提交结果时会自动沉淀候选记忆；也可以点击右上角「＋ 记忆」手动添加。',
+                          children: hasListFilters ? h('div', { className: 'wh-empty-actions' }, h('button', { type: 'button', className: 'wh-btn sm', onClick: clearFilters }, '清除筛选')) : null,
+                        }))
+                  : h(React.Fragment, null,
+                      movedNotice,
+                      groups.filter((g) => g.items.length > 0).map((group) => h(React.Fragment, { key: group.id },
+                        h('div', { className: 'wh-mem-group-title' + (group.tone === 'amber' ? ' amber' : '') },
+                          group.title,
+                          h('span', { className: 'n' }, String(group.items.length)),
+                          group.note ? h('span', { className: 'wh-mem-group-note' }, group.note) : null,
+                        ),
+                        group.items.map(renderCard),
+                      )),
+                    ),
               ),
               h('div', { className: 'wh-list-foot' },
                 h('div', { className: 'wh-list-hint', style: { margin: 0 } },
-                  h('b', {}, '只替代 / 归档，不自动删除'), '。候选记忆确认后生效；生效条目参与派发匹配；任务记忆随任务自动定稿。已归档记忆通过「状态 → 已归档」筛选查看。',
+                  h('b', {}, '只替代 / 归档，不自动删除'), '。候选记忆确认后生效；编辑草稿不会生效；标记替代（直接生效）会立即启用新条目并让旧条目停止匹配。已替代条目仅作历史查阅，不参与匹配或注入；已归档记忆通过「状态 → 已归档」筛选查看，恢复后保持归档前状态。',
                 ),
               ),
             ),
@@ -7313,13 +7561,13 @@ window.__ModuleLoader__.load({
           ? h(MemoryTreeGraph, {
               projectMems: graphProject, taskMems: graphTask, idx, modules, workspaceTitle: (workspace && workspace.title) || '',
               visibleKeys: graphKeys,
-              selectedKey: selectedMemKey, onSelectMem, openTask, openReq,
+              selectedKey: selectedMemKey, onSelectMem: selectMemory, openTask, openReq,
               rootOpen, setRootOpen, groupsOpen: treeGroupsOpen, toggleGroup: toggleTreeGroup,
               openKeys: treeOpenKeys, toggleOpenKey: toggleTreeOpenKey, totalRelCount,
             })
           : h(MemoryStarGraph, {
               centerKey: graphCenterKey, idx, modules, visibleKeys: graphKeys,
-              selectedKey: selectedMemKey, onSelectMem, openTask, openReq,
+              selectedKey: selectedMemKey, onSelectMem: selectMemory, openTask, openReq,
               groupsOpen: starGroups, toggleGroup: toggleStarGroup, zoom, onFitScale,
             });
 
@@ -8208,6 +8456,7 @@ window.__ModuleLoader__.load({
             refreshWorkspace();
           }
           if (PROGRESS_SYNC_ACTIONS.has(action)) refreshWorkspace();
+          if (MEMORY_SYNC_ACTIONS.has(action) && !(res && res.state)) refreshWorkspace();
           if (okMsg) showToast(okMsg, false);
           return res;
         } catch (e) {
@@ -10103,6 +10352,9 @@ window.__ModuleLoader__.load({
         AutomationEvidenceSection,
         AcceptanceStepsNote,
         memoryCardPreviewText,
+        memoryFlowInfo,
+        memoryCardDomId,
+        MEMORY_FLOW_STATUS_LABELS,
         sharedNoteTitleOf,
         splitReadableSentences,
         ReadableLines,
