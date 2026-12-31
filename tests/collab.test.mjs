@@ -165,6 +165,23 @@ check('executor invite creates a pending invitation for the candidate', inv1?.st
 const pendingBrief = await call('session.turn', { messages: [{ id: 'm-s2-pending', text: '我收到了什么协同邀请？' }], turn: 2 }, agent2);
 check('the invitee brief shows a pending invitation summary and reason', pendingBrief.brief.includes('待回复的协同邀请') && pendingBrief.brief.includes(inv1.id) && pendingBrief.brief.includes('任务目标摘要') && pendingBrief.brief.includes('测试边界'), pendingBrief.brief);
 check('the invitee brief discloses neither shared notes nor task memory before accepting', !pendingBrief.brief.includes('SECRET-NOTE-T1') && !pendingBrief.brief.includes('SECRET-TASK-MEMORY-T1') && pendingBrief.brief.includes('接受前不展示共享笔记与任务记忆正文'), pendingBrief.brief);
+const pendingTaskView = await service.board(agent2, { view: 'task', id: t1 });
+check('a pending invitee task view is restricted to a minimal summary without shared content', pendingTaskView.restricted === true && pendingTaskView.task?.id === t1 && pendingTaskView.events?.length === 0 && !JSON.stringify(pendingTaskView).includes('SECRET-NOTE-T1') && !JSON.stringify(pendingTaskView).includes('SECRET-TASK-MEMORY-T1'), pendingTaskView);
+const pendingRequirementView = await service.board(agent2, { view: 'requirement', id: reqId });
+check('a pending invitee requirement view redacts restricted task content and events', !JSON.stringify(pendingRequirementView).includes('SECRET-NOTE-T1') && !JSON.stringify(pendingRequirementView).includes('SECRET-TASK-MEMORY-T1') && pendingRequirementView.tasks?.some((task) => task.id === t1 && task.restricted === true), pendingRequirementView);
+const pendingSummary = await service.board(agent2, { view: 'summary' });
+check('a pending invitee summary redacts restricted task compact data', !JSON.stringify(pendingSummary).includes('SECRET-NOTE-T1') && !JSON.stringify(pendingSummary).includes('SECRET-TASK-MEMORY-T1') && pendingSummary.tasks?.some((task) => task.id === t1 && task.restricted === true), pendingSummary);
+const pendingEventsView = await service.board(agent2, { view: 'events', level: 'all', task_id: t1, limit: 200 });
+check('a pending invitee event view omits restricted task note events', pendingEventsView.events?.length === 0 && !JSON.stringify(pendingEventsView).includes('SECRET-NOTE-T1'), pendingEventsView);
+const collabStateForTm = await taskState(t1);
+const tm1 = collabStateForTm.state.taskMemories.find((memory) => memory.taskId === t1);
+await expectError('a pending invitee cannot read restricted task memory through the memory view', () => service.board(agent2, { view: 'memory', id: tm1.id }), 'task/memory-forbidden');
+const memoryTool = toolDefs.find((definition) => definition.name === 'hub_memory');
+const memorySearchBeforeAccept = JSON.parse(await memoryTool.execute({ action: 'search', query: 'SECRET' }, { agent: agent2 }));
+check('hub_memory search hides task memories of restricted tasks before acceptance', !JSON.stringify(memorySearchBeforeAccept).includes('SECRET-TASK-MEMORY-T1') && !JSON.stringify(memorySearchBeforeAccept).includes('SECRET-NOTE-T1'), memorySearchBeforeAccept);
+const timelineTool = toolDefs.find((definition) => definition.name === 'hub_timeline');
+const timelineBeforeAccept = JSON.parse(await timelineTool.execute({ level: 'all', task_id: t1, limit: 200 }, { agent: agent2 }));
+check('hub_timeline omits restricted task events containing shared notes', !JSON.stringify(timelineBeforeAccept).includes('SECRET-NOTE-T1') && !timelineBeforeAccept.events?.some((event) => event.taskId === t1), timelineBeforeAccept);
 await expectError('a pending invitee cannot add a shared note', () => call('task.add_note', { task_id: t1, content: '越权笔记' }, agent2), 'task/note-forbidden');
 await expectError('a pending invitee cannot share a private note to the task', async () => {
   const note = await call('session.add_memory', { content: '越权私有笔记', task_id: t1 }, agent2);
@@ -177,6 +194,9 @@ await expectError('another session cannot accept an invitation addressed elsewhe
 // ---------------------------------------------------------------- accept: read shared content, add notes, cannot submit
 const accepted = await call('task.accept_invite', { task_id: t1, invite_id: inv1.id }, agent2);
 check('the invitee can accept and becomes a collaborator with invite provenance', accepted.invite?.status === 'accepted' && accepted.task?.collaborators?.some((c) => c.sessionId === 'session-collab-s2' && c.mode === 'invite' && c.inviteId === inv1.id), accepted);
+const acceptedTaskView = await service.board(agent2, { view: 'task', id: t1 });
+const acceptedTaskMemoryView = await service.board(agent2, { view: 'memory', id: tm1.id });
+check('after accepting, the collaborator regains the full task view and task memory', acceptedTaskView.restricted !== true && JSON.stringify(acceptedTaskView).includes('SECRET-NOTE-T1') && JSON.stringify(acceptedTaskMemoryView).includes('SECRET-TASK-MEMORY-T1'), { acceptedTaskView, acceptedTaskMemoryView });
 const acceptedBrief = await call('session.turn', { messages: [{ id: 'm-s2-accepted', text: '接受后我该做什么？' }], turn: 3 }, agent2);
 check('after accepting, the collaborator can see shared notes and task memory', acceptedBrief.brief.includes('SECRET-NOTE-T1') && acceptedBrief.brief.includes('SECRET-TASK-MEMORY-T1') && !acceptedBrief.brief.includes('待回复的协同邀请'), acceptedBrief.brief);
 const collabNote = await call('task.add_note', { task_id: t1, content: '协作者补充：测试边界已核对。' }, agent2);

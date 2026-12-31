@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-workspace-hub",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "type": "module",
   "description": "工作区任务中心：需求、任务、验收、会话台账与记忆协同（SQLite 持久化）",

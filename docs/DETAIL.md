@@ -4,9 +4,9 @@
 
 本插件是本地 DSH bundle：Host 端提供工作区级任务中心的数据、状态机、派发与清理、Agent 工具和 UI 的 HTTP 接口；Client 端通过 DSH 已有扩展槽位加入界面，不替换宿主界面。
 
-> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准；v0.6 的会话私有记忆标题、结构化摘要、卡片折叠与可编辑提议以第 11 节为准；v0.7.0 的 AI 协同、层级记忆、共享审核与界面收敛（R-05），v0.7.1/v0.7.2 的记忆文本版式调整，v0.7.3 的协同进度点、等待与自动唤醒，v0.7.4 的需求协调者与收件箱汇报消息，以及 v0.8.0 的会话队列与三档派发以第 12 节为准。
+> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准；v0.6 的会话私有记忆标题、结构化摘要、卡片折叠与可编辑提议以第 11 节为准；v0.7.0 的 AI 协同、层级记忆、共享审核与界面收敛（R-05），v0.7.1/v0.7.2 的记忆文本版式调整，v0.7.3 的协同进度点、等待与自动唤醒，v0.7.4 的需求协调者与收件箱汇报消息，v0.8.0 的会话队列与三档派发，以及 v0.8.1 的协同读取路径脱敏修复以第 12 节为准。
 
-- 包名：`@local/dsh-workspace-hub`，版本 `0.8.0`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
+- 包名：`@local/dsh-workspace-hub`，版本 `0.8.1`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
 - Host 入口：`host/index.js`（`inject = tools, webServer, workspaceRegistry, sessionController, agents, systemPrompt`；worktree 与 sessionSearch 等能力通过 `ctx.get` 可选获取）
 - Client 入口：`client.js`（`window.__ModuleLoader__.load`，只 `require('react')`）
 - 协议：`GET /workspace-hub-6b1e/state[?workspaceId=...]`；`POST /workspace-hub-6b1e/action`、`POST /search`、`POST /backup`、`POST /export`（POST 必须带 `x-workspace-hub: 1` 且为同源请求；路由默认复用 DSH 认证）
@@ -33,7 +33,7 @@
 | `tests/v05.test.mjs` | v0.5 批量归档、Fork 手动父会话、Hub 派发会话台账、会话摘要候选、工具和系统提示回归；`node tests/v05.test.mjs` 可复跑 |
 | `tests/v06.test.mjs` | v0.6 会话私有记忆标题、自动/手动摘要结构、当前工作范围、旧记忆不改写与工具写作规范回归；`node tests/v06.test.mjs` 可复跑 |
 | `tests/v07.test.mjs` | v0.7.2 需求收口总结五节结构、可选“本轮范围”、决策/任务逐点拆分、引用背景一行结论、旧总结与旧纯文本不改写回归；`node tests/v07.test.mjs` 可复跑 |
-| `tests/collab.test.mjs` | v0.7 AI 协同候选、邀请、待协同自动补发、接受/拒绝/撤回/退出/直接加入、共享内容可见性与审计事件回归；`node tests/collab.test.mjs` 可复跑 |
+| `tests/collab.test.mjs` | v0.7/v0.8.1 AI 协同候选、邀请、待协同自动补发、接受/拒绝/撤回/退出/直接加入、共享内容可见性、任务/需求/摘要/事件/任务记忆视图与时间线脱敏、审计事件回归；`node tests/collab.test.mjs` 可复跑 |
 | `tests/notes.test.mjs` | v0.7.2 共享笔记来源与审核状态、待确认可见性、提交兜底、任务记忆分节与「协作笔记」汇总、私有记忆按需共享回归；`node tests/notes.test.mjs` 可复跑 |
 | `tests/coordination.test.mjs` | v0.7.3 协同进度点、等待登记、all/any 条件、单次唤醒、合并投递、失败重试、人工取消、权限与任务状态边界回归；`node tests/coordination.test.mjs` 可复跑 |
 | `tests/inbox.test.mjs` | v0.7.4 需求协调者默认/改派、任务里程碑汇报、收件箱消息已读/关闭/去重与持久化、协调者通知权限回归；`node tests/inbox.test.mjs` 可复跑 |
@@ -165,7 +165,7 @@
 
 ## 5. HTTP 接口
 
-- `GET /state`：返回 `{ ok, version: '0.8.0', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、`state.dispatchMode`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱（待处理 items + 汇报 messages）、设置（含 `dispatchModes`）、`storage`、服务器时间；另带 `allWorkspaces`）。
+- `GET /state`：返回 `{ ok, version: '0.8.1', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、`state.dispatchMode`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱（待处理 items + 汇报 messages）、设置（含 `dispatchModes`）、`storage`、服务器时间；另带 `allWorkspaces`）。
 - `POST /action`：`{ workspaceId, action, payload }`；需要请求头 `x-workspace-hub: 1`；返回完整状态加 `result`；动作名以 `module.`、`requirement.`、`task.`、`memory.`、`session.`、`settings.` 开头，对应 Host 方法（v0.3 的验收动作/字段保留；v0.4 新增 `task.add_note/add_collaborator/remove_collaborator` 与 `session.turn/ignore/add_memory/propose_memory/share_memory/register_task/auto_task/set_archived/resolve_fork`）。
 - `POST /search`：`{ workspaceId, query, limit?, fields?, module_id?, time_range?, from?, to?, include_archived? }`；需要请求头 `x-workspace-hub: 1`；`time_range` 为 `24h / 7d / 30d`（或 `all`）；若给出数值 `from` / `to`（毫秒时间戳，均为闭区间边界）则优先按 `eventTime` 范围过滤；`include_archived` 默认包含归档会话（传 `false` 排除），`fields` 限 `title / prompt / response / thinking / tool-call / tool-result`。返回命中条目（标题、cwd、时间、归档标记、`match` 的片段/字段/序号/高亮、`relations`：关联任务/需求/模块/记忆、`hasMore`、`complete`、`available`）。
 - `POST /backup`：需要 `x-workspace-hub: 1`；忽略请求体；返回 `{ ok: true, backup: { file, at, size } }`。
@@ -356,7 +356,7 @@
 
 ### 10.7 验证与边界
 
-- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/v06.test.mjs`：26/26；`node tests/v07.test.mjs`：12/12；`node tests/collab.test.mjs`：44/44；`node tests/notes.test.mjs`：33/33；`node tests/coordination.test.mjs`：53/53；`node tests/inbox.test.mjs`：31/31；`node tests/dispatch.test.mjs`：36/36；`node tests/client.test.mjs`：62/62（含 v0.7 的 4 项 toast、4 项关联分组、10 项层级解析/记忆模板/折叠检查、3 项协同候选/状态检查、3 项共享笔记辅助/审核检查、5 项进度点/等待界面检查、4 项收件箱/协调者界面检查与 5 项派发/队列界面检查）；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
+- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/v06.test.mjs`：26/26；`node tests/v07.test.mjs`：12/12；`node tests/collab.test.mjs`：52/52；`node tests/notes.test.mjs`：33/33；`node tests/coordination.test.mjs`：53/53；`node tests/inbox.test.mjs`：31/31；`node tests/dispatch.test.mjs`：36/36；`node tests/client.test.mjs`：62/62（含 v0.7 的 4 项 toast、4 项关联分组、10 项层级解析/记忆模板/折叠检查、3 项协同候选/状态检查、3 项共享笔记辅助/审核检查、5 项进度点/等待界面检查、4 项收件箱/协调者界面检查与 5 项派发/队列界面检查）；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
 - `tests/v05.test.mjs` 覆盖批量归档/恢复的原子校验、幂等与标记清理；Fork 人工确认与之后不同步；Hub 派发会话台账与窄 B 跳过；提交自动摘要、手动复用、空会话拒绝；工具 schema、可读性说明和系统提示。
 - `tests/client.test.mjs` 通过 `vm` 加载 `client.js` 的插件工厂，访问纯函数/组件测试钩子；覆盖执行关系标签、对象清单解析与去重、小节/编号列表与多级层级解析及边界、项目记忆类型模板与折叠渲染、会话记忆标题/预览/折叠判断、批量可选状态，以及 v0.7 的 toast overlay、关联分组组件、协同候选/邀请状态辅助函数、共享笔记来源/状态辅助函数，v0.7.3 的等待状态/按会话筛选/任务详情和会话面板控件存在性，v0.7.4 的收件箱消息类型、待处理/汇报 Tab、未读计数、已读/关闭动作与需求协调会话改派入口，以及 v0.8.0 的派发模式标签、队列筛选/排序、设置模式选择、任务详情派发状态与加入队列入口、会话面板队列控件。这个测试钩子只是内部纯函数导出，DSH 加载器会忽略它。
 - 实机观察：运行中的 DSH 会话右侧任务面板已显示新的执行关系标签（“曾任执行者”“执行中”）和“生成摘要候选”按钮；为避免影响正在运行的会话，未在该面板点击或改变任务。批量归档界面、说明渲染与 Fork/摘要面板的完整点击仍以客户端纯函数测试、Host 测试和代码检查为主。
@@ -401,7 +401,7 @@
 
 ## 12. v0.7 AI 协同、层级记忆与界面收敛（R-05）
 
-> v0.7.0 已发布，包含 T-22～T-27：顶部居中悬浮提示、会话关联分组、层级解析与项目记忆规范、AI 协同邀请、共享笔记自动化与审核，以及全量回归、真实库备份核对、版本与文档收口。v0.7.1（T-28）按用户确认的完整样例调整了记忆文本版式：收口总结、任务记忆与决策写法改为“一个信息点一行、一个决策/任务一个小节”，并更新了 W-04 示例。v0.7.2（T-29）把“本轮范围”明确为可选小节，并按新格式重排保留该小节的 W-05。v0.7.3（T-30）增加协同进度点、等待登记与自动唤醒。v0.7.4（T-31）增加需求协调者、里程碑汇报与收件箱消息 Tab。v0.8.0（T-32）增加会话队列与三档派发路由。以下记录实现、验证与已知边界。
+> v0.7.0 已发布，包含 T-22～T-27：顶部居中悬浮提示、会话关联分组、层级解析与项目记忆规范、AI 协同邀请、共享笔记自动化与审核，以及全量回归、真实库备份核对、版本与文档收口。v0.7.1（T-28）按用户确认的完整样例调整了记忆文本版式：收口总结、任务记忆与决策写法改为“一个信息点一行、一个决策/任务一个小节”，并更新了 W-04 示例。v0.7.2（T-29）把“本轮范围”明确为可选小节，并按新格式重排保留该小节的 W-05。v0.7.3（T-30）增加协同进度点、等待登记与自动唤醒。v0.7.4（T-31）增加需求协调者、里程碑汇报与收件箱消息 Tab。v0.8.0（T-32）增加会话队列与三档派发路由。v0.8.1（T-37）修复待回复邀请会话通过任务读取路径看到共享内容的漏洞。以下记录实现、验证与已知边界。
 
 ### 12.1 共享顶部居中悬浮提示
 
@@ -539,3 +539,11 @@
 - **回归**：在隔离 `DSH_HOME`/纯函数环境运行全部 12 个套件，共 469 项通过：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 12、collab 44、notes 33、coordination 53、inbox 31、dispatch 36、client 62；`client.js` 与全部 `host/*.js` 语法检查、`git diff --check` 通过。运行后已清理 `wh-*` 测试临时目录。
 - **真实库**：发布前 `VACUUM INTO` 备份 `%DSH_HOME%\workspace-hub\backups\v080-pre-release-20261231-230632.sqlite`，`integrity_check=ok`、schema 3；计数：需求 6、任务 42、项目记忆 5、任务记忆 41、会话私有记忆 26、任务共享笔记 18、收件箱消息 2、事件 491。旧任务没有 v0.8 队列/派发字段，按兼容默认读取；`settings.json` 没有 `dispatchModes`，默认仅建议；未执行真实自动派发/队列写操作。真实库中的 2 条收件箱消息来自 T-31/T-32 提交里程碑；R-06 协调会话由 T-31 手动补记。
 - **重载与已知边界**：插件已重载，运行中系统提示包含 v0.8 的“需求协调与汇报”和“分派与会话队列”说明。自动新建独立会话、自动子代理、真实空闲会话的队列唤醒尚未在真实会话上端到端验证（由 fake sessionController/subagents 的 dispatch 测试覆盖）；真实窗口的设置模式切换、任务详情“加入会话队列…”、会话队列暂停/恢复/清空按钮未逐项浏览器点击实测，由 62 项客户端检查覆盖。后续由用户验收 T-31/T-32/T-33 后再决定是否收口 R-06。
+
+### 12.13 协同读取路径脱敏修复（v0.8.1 / T-37）
+
+- **发现**：在双会话验收演示 T-35 中，等待邀请回复的第二会话 B 报告：虽然记忆简报没有展示共享笔记，但接受邀请前通过任务详情/事件看到了普通笔记与待确认笔记正文。事件记录 `note-added` 的 description 含笔记全文，`hub_board view=task` 直接返回全部任务事件，且 `hub_timeline`/`hub_board` 的其他视图也没有按当前会话身份过滤。
+- **影响范围**：待回复/已拒绝/已退出/已移出邀请或待协同记录的非执行者会话，可通过 `hub_board` 的 task、requirement、summary、events、task-memory 视图；`hub_timeline` 事件列表；`hub_memory search` 的任务记忆结果读取共享笔记、任务结果或任务记忆。记忆简报本身的限制没有覆盖这些工具读取路径。
+- **修复**：`service.taskContentRestricted(task, sessionId)` 把“不是当前执行者/已接受协作者，但存在该会话邀请或待协同记录”的任务识别为受限；`restrictedTaskIds` 批量计算。`board(agent,args)` 将 agent 会话传入 `boardForWorkspace`。受限会话的 task 视图只返回标题、目标描述、类型/状态/优先级/需求/时间等 `publicTaskSummary`，不返回结果、节点/验收、记忆引用、协作字段与事件；requirement 视图中的受限任务降为摘要并过滤其事件；summary 视图的任务降为摘要，事件按受限任务过滤，收件箱待办/消息中关联受限任务项被剔除；events 视图过滤受限任务事件；任务记忆视图对受限会话返回 `task/memory-forbidden`。`hub_timeline` 工具传入 `sessionId` 复用同一事件过滤；`hub_memory search` 过滤受限任务的任务记忆。
+- **恢复边界**：接受邀请成为协作者、原本是执行者、或没有该任务邀请/待协同记录的会话保持原读取行为；限制只在“待回复/拒绝/退出/移除且无执行者/协作者身份”时生效。项目记忆（工作区级 active）不在本次限制范围。
+- **测试**：`tests/collab.test.mjs` 从 44 项增至 52 项，新增 8 项：待回复会话 task 视图最小摘要且无秘密、requirement/summary/events 视图均不泄露、任务记忆视图拒绝、`hub_memory search` 不返回受限任务记忆、`hub_timeline` 不含受限任务事件、接受后恢复完整任务视图与任务记忆。全量回归：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 12、collab 52、notes 33、coordination 53、inbox 31、dispatch 36、client 62，共 477 项；语法与 `git diff --check` 通过。版本 0.8.1；本修复不新增表或 schema。真实库未写入测试数据；演示任务 T-34/T-35/T-36 的数据保留用于本次用户验收。

@@ -1029,6 +1029,10 @@ export class HubService {
 
   filterEvents(state, filters = {}) {
     let items = [...state.events];
+    if (filters.sessionId) {
+      const restricted = this.restrictedTaskIds(state, filters.sessionId);
+      if (restricted.size > 0) items = items.filter((event) => !event.taskId || !restricted.has(event.taskId));
+    }
     if (filters.level && filters.level !== 'all') items = items.filter((e) => e.level === filters.level);
     if (filters.type) items = items.filter((e) => e.type === filters.type);
     if (filters.task_id) items = items.filter((e) => e.taskId === String(filters.task_id).toUpperCase());
@@ -1040,12 +1044,49 @@ export class HubService {
     return items.slice(0, limit).map((e) => this.eventView(e));
   }
 
-  async board(agent, args = {}) {
-    const ws = await this.resolveWorkspaceForAgent(agent);
-    return this.boardForWorkspace(ws, args);
+  taskContentRestricted(task, sessionId) {
+    if (!task || !sessionId) return false;
+    if (task.executor?.sessionId === sessionId) return false;
+    if ((task.collaborators || []).some((item) => item.sessionId === sessionId)) return false;
+    return (task.collaborationInvites || []).some((item) => item.sessionId === sessionId)
+      || (task.collaborationWatches || []).some((item) => item.sessionId === sessionId);
   }
 
-  async boardForWorkspace(ws, args = {}) {
+  restrictedTaskIds(state, sessionId) {
+    const out = new Set();
+    if (!state || !sessionId) return out;
+    for (const task of state.tasks || []) {
+      if (this.taskContentRestricted(task, sessionId)) out.add(task.id);
+    }
+    return out;
+  }
+
+  publicTaskSummary(state, task) {
+    const full = this.compactTask(state, task);
+    return {
+      id: full.id,
+      title: full.title,
+      description: full.description,
+      type: full.type,
+      typeName: full.typeName,
+      status: full.status,
+      statusName: full.statusName,
+      priority: full.priority,
+      size: full.size,
+      requirementId: full.requirementId,
+      requirementTitle: full.requirementTitle,
+      createdAt: full.createdAt || task.createdAt,
+      updatedAt: full.updatedAt || task.updatedAt,
+      restricted: true,
+    };
+  }
+
+  async board(agent, args = {}) {
+    const ws = await this.resolveWorkspaceForAgent(agent);
+    return this.boardForWorkspace(ws, args, { sessionId: agent?.id || null });
+  }
+
+  async boardForWorkspace(ws, args = {}, viewer = {}) {
     this.requireManagedWorkspace(ws.id);
     const state = await store.loadState(ws.id);
     if (typeof this.backfillSessionLedger === 'function' && this.backfillSessionLedger(state, ws.id)) {
@@ -1053,8 +1094,23 @@ export class HubService {
     }
     const view = str(args.view) || 'summary';
     const id = str(args.id);
+    const sessionId = viewer.sessionId || '';
+    const restrictedTaskIds = this.restrictedTaskIds(state, sessionId);
+    const taskForViewer = (task) => (restrictedTaskIds.has(task.id) ? this.publicTaskSummary(state, task) : this.compactTask(state, task));
     if (view === 'task') {
       const task = this.requireTask(state, id);
+      if (this.taskContentRestricted(task, sessionId)) {
+        return {
+          workspace: this.workspaceInfo(ws),
+          task: this.publicTaskSummary(state, task),
+          requirement: null,
+          citedMemories: [],
+          producedMemories: [],
+          events: [],
+          restricted: true,
+          message: '待回复协同邀请会话只能查看任务标题与目标摘要；接受邀请后才可查看共享内容。',
+        };
+      }
       const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
       return {
         workspace: this.workspaceInfo(ws),
@@ -1077,11 +1133,11 @@ export class HubService {
       return {
         workspace: this.workspaceInfo(ws),
         requirement: this.compactRequirement(state, req),
-        tasks: tasks.map((t) => this.compactTask(state, t)),
+        tasks: tasks.map((t) => taskForViewer(t)),
         memories: state.memories
           .filter((m) => (m.sourceRequirementId === req.id || tasks.some((t) => (t.memoryRefs?.cited || []).includes(m.id) || (t.memoryRefs?.produced || []).includes(m.id))))
           .map((m) => this.compactProjectMemory(m)),
-        events: this.filterEvents({ ...state, events: state.events.filter((e) => e.requirementId === req.id) }, { limit: 30 }),
+        events: this.filterEvents({ ...state, events: state.events.filter((e) => e.requirementId === req.id) }, { limit: 30, sessionId }),
       };
     }
     if (view === 'memory') {
@@ -1089,6 +1145,9 @@ export class HubService {
       if (found.kind === 'task') {
         const tm = found.memory;
         const task = state.tasks.find((t) => t.id === tm.taskId);
+        if (task && this.taskContentRestricted(task, sessionId)) {
+          throw new HubError('待回复协同邀请会话在接受前不能查看任务记忆', 'task/memory-forbidden', 403);
+        }
         return { workspace: this.workspaceInfo(ws), memory: this.compactTaskMemory(tm), task: task ? this.compactTask(state, task) : null };
       }
       const mem = found.memory;
@@ -1105,13 +1164,30 @@ export class HubService {
       };
     }
     if (view === 'events') {
-      return { workspace: this.workspaceInfo(ws), events: this.filterEvents(state, args) };
+      return { workspace: this.workspaceInfo(ws), events: this.filterEvents(state, { ...args, sessionId }) };
     }
     if (view === 'modules') {
       return { workspace: this.workspaceInfo(ws), modules: clone(state.modules) };
     }
     const tasks = state.tasks.filter((t) => this.taskMatchesFilters(t, args));
     const open = tasks.filter((t) => TASK_ACTIVE_STATUSES.includes(t.status));
+    const inboxAll = this.buildInbox(state);
+    let inbox = inboxAll;
+    if (restrictedTaskIds.size > 0) {
+      const items = inboxAll.items.filter((item) => !item.taskId || !restrictedTaskIds.has(item.taskId));
+      const messages = inboxAll.messages.filter((message) => !message.taskId || !restrictedTaskIds.has(message.taskId));
+      const unreadMessageCount = messages.filter((message) => !message.readAt).length;
+      inbox = {
+        ...inboxAll,
+        items,
+        count: items.length,
+        pendingCount: items.length,
+        messages,
+        messageCount: messages.length,
+        unreadMessageCount,
+        attentionCount: items.length + unreadMessageCount,
+      };
+    }
     const summary = {
       workspace: this.workspaceInfo(ws),
       settings: await store.loadSettings(),
@@ -1129,11 +1205,11 @@ export class HubService {
         candidates: state.memories.filter((m) => m.status === 'candidate').length,
         activeMemories: state.memories.filter((m) => m.status === 'active').length,
       },
-      inbox: this.buildInbox(state),
+      inbox,
       requirements: state.requirements.filter((r) => !r.archivedAt).map((r) => this.compactRequirement(state, r)),
-      tasks: tasks.map((t) => this.compactTask(state, t)),
+      tasks: tasks.map((t) => taskForViewer(t)),
       memories: state.memories.filter((m) => m.status === 'active' || m.status === 'candidate').map((m) => this.compactProjectMemory(m)),
-      recentEvents: this.filterEvents(state, { level: 'key', limit: 12 }),
+      recentEvents: this.filterEvents(state, { level: 'key', limit: 12, sessionId }),
     };
     return summary;
   }

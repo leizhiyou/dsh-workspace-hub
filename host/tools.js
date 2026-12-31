@@ -233,8 +233,9 @@ export function registerTools(ctx, service) {
             .filter((m) => matches(m.title) || matches(m.content) || matches((m.tags || []).join(' ')) || matches(m.id))
             .slice(0, limit)
             .map((m) => ({ id: m.id, kind: m.kind, title: m.title, content: m.content.slice(0, 600), status: m.status, scope: m.scope, moduleId: m.moduleId, sourceTaskId: m.sourceTaskId, needsReview: m.needsReview }));
+          const restrictedTaskIds = service.restrictedTaskIds(state, agent?.id);
           const taskMems = state.taskMemories
-            .filter((m) => matches(m.title) || matches(m.content) || matches(m.taskId))
+            .filter((m) => !restrictedTaskIds.has(m.taskId) && (matches(m.title) || matches(m.content) || matches(m.taskId)))
             .slice(0, limit)
             .map((m) => ({ id: m.id, taskId: m.taskId, title: m.title, content: m.content.slice(0, 600), finalizedAt: m.finalizedAt }));
           return { workspace: service.workspaceInfo(ws), project, taskMemories: taskMems };
@@ -339,6 +340,7 @@ export function registerTools(ctx, service) {
           requirement_id: clean(args.requirement_id) || undefined,
           memory_id: clean(args.memory_id) || undefined,
           limit: args.limit,
+          sessionId: agent?.id || undefined,
         });
         return { workspace: service.workspaceInfo(ws), events };
       },
