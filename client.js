@@ -289,6 +289,16 @@ window.__ModuleLoader__.load({
       .wh-result-block.risk h4 { color: var(--wh-amber-text); }
       .wh-result-text { font-size: 11.5px; line-height: 1.65; color: var(--wh-text); white-space: pre-wrap; word-break: break-word; }
       .wh-result-points { margin: 0; padding-left: 18px; font-size: 11.5px; line-height: 1.65; color: var(--wh-text); display: flex; flex-direction: column; gap: 3px; }
+      .wh-readable-lines { margin: 0; padding-left: 18px; font-size: inherit; line-height: 1.7; color: inherit; display: flex; flex-direction: column; gap: 4px; }
+      .wh-readable-lines li { margin: 0; }
+      .wh-readable-line { display: block; margin: 0 0 3px; line-height: 1.7; }
+      .wh-readable-line:last-child { margin-bottom: 0; }
+      .wh-readable-para { margin: 0 0 5px; }
+      .wh-readable-para:last-child { margin-bottom: 0; }
+      .wh-desc-item-text.wh-readable-sentences { display: flex; flex-direction: column; gap: 3px; }
+      .wh-result-summary .wh-readable-lines { padding-left: 18px; }
+      .wh-evidence-lines { font-size: 11.5px; line-height: 1.65; color: var(--wh-text); }
+      .wh-msgcard-summary .wh-readable-lines { font-size: 12px; line-height: 1.65; color: var(--wh-text); }
       .wh-result-trace { margin-top: 9px; border-top: 1px dashed var(--wh-line); padding-top: 7px; font-size: 10.5px; color: var(--wh-muted); }
       .wh-result-trace summary { cursor: pointer; color: var(--wh-accent-text); }
       .wh-result-trace-grid { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 4px 8px; margin-top: 6px; }
@@ -1869,7 +1879,7 @@ window.__ModuleLoader__.load({
       });
     }
 
-    function StructuredDescription({ text }) {
+    function StructuredDescription({ text, sentenceReading }) {
       const blocks = parseDescriptionBlocks(text);
       const renderList = (nodes, prefix, key) => {
         const first = nodes[0] || {};
@@ -1880,7 +1890,11 @@ window.__ModuleLoader__.load({
             return h('li', { key: index, className: 'wh-desc-item' },
               h('div', { className: 'wh-desc-item-line' },
                 h('span', { className: 'wh-desc-num', 'aria-hidden': 'true' }, label + '.'),
-                h('span', { className: 'wh-desc-item-text' }, inlineDescriptionText(node.text)),
+                sentenceReading
+                  ? h('span', { className: 'wh-desc-item-text wh-readable-sentences' },
+                      splitReadableSentences(node.text).map((line, lineIndex) => h('span', { key: lineIndex, className: 'wh-readable-line' }, inlineDescriptionText(line))),
+                    )
+                  : h('span', { className: 'wh-desc-item-text' }, inlineDescriptionText(node.text)),
               ),
               node.children && node.children.length > 0 ? renderList(node.children, label, 'children-' + index) : null,
             );
@@ -1889,7 +1903,14 @@ window.__ModuleLoader__.load({
       };
       return h('div', { className: 'wh-desc' }, blocks.map((block, i) => {
         if (block.type === 'heading') return h('h4', { key: i, className: 'wh-desc-heading' }, inlineDescriptionText(block.text));
-        if (block.type === 'paragraph') return h('p', { key: i, className: 'wh-desc-para' }, inlineDescriptionText(block.text));
+        if (block.type === 'paragraph') {
+          if (sentenceReading) {
+            return h('div', { key: i, className: 'wh-readable-para' },
+              splitReadableSentences(block.text).map((line, lineIndex) => h('p', { key: lineIndex, className: 'wh-readable-line' }, inlineDescriptionText(line))),
+            );
+          }
+          return h('p', { key: i, className: 'wh-desc-para' }, inlineDescriptionText(block.text));
+        }
         return renderList(block.nodes || block.items.map((textValue) => ({ text: textValue, children: [] })), '', 'list-' + i);
       }));
     }
@@ -1933,7 +1954,7 @@ window.__ModuleLoader__.load({
      * Memory content rendered with the shared section/nested-list view. Long text collapses
      * behind a local expand control instead of clipping points; old plain paragraphs still render.
      */
-    function MemoryStructuredText({ text, collapsible }) {
+    function MemoryStructuredText({ text, collapsible, sentenceReading }) {
       const value = String(text || '');
       const long = !!collapsible && memoryTextIsLong(value);
       const [expanded, setExpanded] = React.useState(!long);
@@ -1944,7 +1965,7 @@ window.__ModuleLoader__.load({
         setExpanded((current) => !current);
       };
       return h('div', { className: 'wh-mem-structured' + (long && !expanded ? ' collapsed' : '') },
-        h('div', { className: 'wh-mem-structured-body' }, h(StructuredDescription, { text: value })),
+        h('div', { className: 'wh-mem-structured-body' }, h(StructuredDescription, { text: value, sentenceReading: !!sentenceReading })),
         long
           ? h('button', {
               type: 'button',
@@ -2479,6 +2500,26 @@ window.__ModuleLoader__.load({
       const highestHistory = history.reduce((max, item) => Math.max(max, Number(item && item.submissionVersion) || 0), 0);
       return Math.max(1, highestHistory + 1);
     }
+    function splitReadableSentences(text) {
+      const source = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+      const out = [];
+      for (const rawLine of source.split('\n')) {
+        for (const rawSegment of rawLine.split(/(?<=[。！？!?；;])/)) {
+          const segment = rawSegment.replace(/^\s*(?:[-*•·]|\d+[.、)])\s*/, '').trim();
+          if (!segment) continue;
+          const parts = segment.split(/(?<=[.!?])\s+(?=[A-Z0-9`"“])/).map((part) => part.trim()).filter(Boolean);
+          out.push(...parts);
+        }
+      }
+      return out;
+    }
+    function ReadableLines({ text, className }) {
+      const lines = splitReadableSentences(text);
+      if (!lines.length) return null;
+      return h('ul', { className: 'wh-readable-lines' + (className ? ' ' + className : '') },
+        lines.map((line, i) => h('li', { key: i }, inlineDescriptionText(line))),
+      );
+    }
     function AutomationEvidenceSection({ task, onAddLate }) {
       const result = task && task.result;
       if (!result) return null;
@@ -2498,7 +2539,7 @@ window.__ModuleLoader__.load({
                 h(Chip, { tone: 'accent' }, '绑定当前提交 · 第 ' + version + ' 稿'),
                 tags.map((tag, idx) => h(Chip, { key: 'tag-' + idx, tone: 'amber' }, tag)),
               ),
-              h('div', { className: 'wh-evidence-text' }, result.tests),
+              h('div', { className: 'wh-evidence-text' }, h(ReadableLines, { text: result.tests, className: 'wh-evidence-lines' })),
               h('div', { className: 'wh-evidence-meta' },
                 '提交于 ' + fmtDateTime(result.submittedAt || task.submittedAt)
                 + (result.submittedByLabel ? ' · ' + result.submittedByLabel : '')
@@ -2513,7 +2554,7 @@ window.__ModuleLoader__.load({
                   h(Chip, { tone: 'amber' }, '提交后补录'),
                   h(Chip, {}, '未绑定本次提交'),
                 ),
-                h('div', { className: 'wh-evidence-text' }, ev.content || ''),
+                h('div', { className: 'wh-evidence-text' }, h(ReadableLines, { text: ev.content || '', className: 'wh-evidence-lines' })),
                 h('div', { className: 'wh-evidence-meta' },
                   (ev.addedAt ? fmtDateTime(ev.addedAt) : '未记录时间')
                   + (ev.addedByLabel ? ' · ' + ev.addedByLabel : '')
@@ -2532,10 +2573,10 @@ window.__ModuleLoader__.load({
                     h(Chip, { tone: 'plain' }, '历史记录 · 第 ' + (item.submissionVersion || idx + 1) + ' 稿'),
                     item.submittedAt ? h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '提交于 ' + fmtDateTime(item.submittedAt)) : null,
                   ),
-                  item.tests ? h('div', { className: 'wh-evidence-text' }, item.tests) : null,
+                  item.tests ? h('div', { className: 'wh-evidence-text' }, h(ReadableLines, { text: item.tests, className: 'wh-evidence-lines' })) : null,
                   histLate.map((ev, j) => h('div', { key: 'hl-' + j, style: { marginTop: '5px' } },
                     h(Chip, { tone: 'amber' }, '当时提交后补录'),
-                    h('div', { className: 'wh-evidence-text' }, ev.content || ''),
+                    h('div', { className: 'wh-evidence-text' }, h(ReadableLines, { text: ev.content || '', className: 'wh-evidence-lines' })),
                   )),
                 );
               }),
@@ -2552,34 +2593,34 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
-        result.summary ? h('div', { className: 'wh-result-summary' }, result.summary) : null,
+        result.summary ? h('div', { className: 'wh-result-summary' }, h(ReadableLines, { text: result.summary })) : null,
         h('div', { className: 'wh-result-stack' },
           keyPoints.length
             ? h('div', { key: 'kp', className: 'wh-result-block' },
                 h('h4', {}, '关键要点'),
-                h('ul', { className: 'wh-result-points' }, keyPoints.map((line, i) => h('li', { key: i }, line))),
+                h('ul', { className: 'wh-result-points wh-readable-lines' }, keyPoints.flatMap((line) => splitReadableSentences(line)).map((line, i) => h('li', { key: i }, inlineDescriptionText(line)))),
               )
             : null,
           h('div', { key: 'risk', className: 'wh-result-block risk' },
             h('h4', {}, '风险与限制'),
-            h('div', { className: 'wh-result-text' }, riskText),
+            h('div', { className: 'wh-result-text' }, h(ReadableLines, { text: riskText })),
           ),
           result.changes
             ? h('div', { key: 'changes', className: 'wh-result-block' },
                 h('h4', {}, '改动'),
-                h('div', { className: 'wh-result-text' }, result.changes),
+                h('div', { className: 'wh-result-text' }, h(ReadableLines, { text: result.changes })),
               )
             : null,
           result.nextSteps
             ? h('div', { key: 'next', className: 'wh-result-block' },
                 h('h4', {}, '后续建议'),
-                h('div', { className: 'wh-result-text' }, result.nextSteps),
+                h('div', { className: 'wh-result-text' }, h(ReadableLines, { text: result.nextSteps })),
               )
             : null,
           includeTests && result.tests
             ? h('div', { key: 'tests', className: 'wh-result-block' },
                 h('h4', {}, '验证记录'),
-                h('div', { className: 'wh-result-text' }, result.tests),
+                h('div', { className: 'wh-result-text' }, h(ReadableLines, { text: result.tests })),
               )
             : null,
         ),
@@ -4231,7 +4272,7 @@ window.__ModuleLoader__.load({
                   visibility === 'hidden'
                     ? h('div', { className: 'wh-collab-row-meta' }, '不共享：其他协作者与任务记忆均不可见；作者保留原有查看权' + (n.reviewReason ? ' · 原因：' + n.reviewReason : ''))
                     : null,
-                  h('div', { className: 'wh-collab-note-text' }, h(MemoryStructuredText, { text: n.content, collapsible: true })),
+                  h('div', { className: 'wh-collab-note-text' }, h(MemoryStructuredText, { text: n.content, collapsible: true, sentenceReading: true })),
                   !task.archivedAt && visibility !== 'hidden'
                     ? h('div', { className: 'wh-collab-row-actions' },
                         visibility === 'pending'
@@ -8274,6 +8315,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState('');
       const taskId = card.taskId || '';
       const keyPoints = resultKeyPointsOf({ keyPoints: card.keyPoints });
+      const keyPointLines = keyPoints.flatMap((line) => splitReadableSentences(line));
       const details = [
         ['改动', card.changes],
         ['风险', card.risks],
@@ -8291,30 +8333,30 @@ window.__ModuleLoader__.load({
           card.requirementId ? h('span', { className: 'wh-chip purple' }, card.requirementId) : null,
         ),
         h('div', { className: 'wh-msgcard-title' }, card.title || '未命名任务'),
-        h('div', { className: 'wh-msgcard-summary' }, card.summary || '（未提供结果摘要）'),
+        h('div', { className: 'wh-msgcard-summary' }, h(ReadableLines, { text: card.summary || '（未提供结果摘要）' })),
         status === 'review'
           ? h('div', { className: 'wh-msgcard-reminder' }, '人工验收步骤状态请前往任务中心核对；本卡片不显示实时勾选进度，也不能直接确认验收。')
           : null,
         expanded
           ? h('div', { className: 'wh-msgcard-details' },
-              keyPoints.length || details.length
+              keyPointLines.length || details.length
                 ? h('div', { className: 'wh-result-stack' },
-                    keyPoints.length
+                    keyPointLines.length
                       ? h('div', { className: 'wh-result-block' },
                           h('h4', {}, '关键要点'),
-                          h('ul', { className: 'wh-result-points' }, keyPoints.map((line, i) => h('li', { key: i }, line))),
+                          h('ul', { className: 'wh-result-points wh-readable-lines' }, keyPointLines.map((line, i) => h('li', { key: i }, inlineDescriptionText(line)))),
                         )
                       : null,
                     details.map((pair) => h('div', { key: pair[0], className: 'wh-result-block' + (pair[0] === '风险' ? ' risk' : '') },
                       h('h4', {}, pair[0]),
-                      h('div', { className: 'wh-result-text' }, pair[1]),
+                      h('div', { className: 'wh-result-text' }, h(ReadableLines, { text: pair[1] })),
                     )),
                   )
                 : h('div', { className: 'wh-muted', style: { fontSize: '11px' } }, '没有更多结果字段。'),
               card.tests
                 ? h('div', { className: 'wh-evidence-card', style: { marginTop: '8px' } },
                     h('div', { className: 'wh-evidence-top' }, h(Chip, { tone: 'accent' }, '自动化验证证据 · 提交时记录')),
-                    h('div', { className: 'wh-evidence-text' }, card.tests),
+                    h('div', { className: 'wh-evidence-text' }, h(ReadableLines, { text: card.tests, className: 'wh-evidence-lines' })),
                     h('div', { className: 'wh-evidence-meta' }, '只读，无需人工执行；不计入人工验收步骤。'),
                   )
                 : null,
@@ -9377,6 +9419,8 @@ window.__ModuleLoader__.load({
         AcceptanceStepsNote,
         memoryCardPreviewText,
         sharedNoteTitleOf,
+        splitReadableSentences,
+        ReadableLines,
       },
     };
   },

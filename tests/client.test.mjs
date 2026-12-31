@@ -40,6 +40,14 @@ function textOf(node) {
   if (node === null || node === undefined || node === false) return '';
   if (typeof node === 'string' || typeof node === 'number') return String(node);
   if (Array.isArray(node)) return node.map(textOf).join('');
+  if (typeof node.type === 'function') {
+    try {
+      const children = Array.isArray(node.children) ? (node.children.length === 1 ? node.children[0] : node.children) : node.children;
+      return textOf(node.type({ ...(node.props || {}), children }));
+    } catch (error) {
+      // Components that need a React dispatcher fall back to their unexpanded children.
+    }
+  }
   return textOf(node.children);
 }
 function findElement(node, predicate) {
@@ -458,11 +466,26 @@ check('memory list cards render previews instead of collapsible full content', /
   && /wh-mem-mobile-back/.test(source) && /mobile-detail/.test(source));
 check('shared notes use session titles, derived note names, structured collapsible content and permission hints',
   /const authorName = n\.authorSessionId \? sessionNameOf\(n\.authorSessionId, n\.authorLabel \|\| '未命名会话'\)/.test(source)
-  && /sharedNoteTitleOf\(n\)/.test(source) && /MemoryStructuredText, \{ text: n\.content, collapsible: true \}/.test(source)
+  && /sharedNoteTitleOf\(n\)/.test(source) && /MemoryStructuredText, \{ text: n\.content, collapsible: true, sentenceReading: true \}/.test(source)
   && /由执行者或用户审核；原因可选/.test(source) && /仅执行者或用户可撤回共享；原因可选/.test(source)
   && !/n\.authorSessionId \? '会话 ' \+ shortId/.test(source));
 check('memory detail exposes a narrow-screen back control wired from MemoryView', /onMobileBack: view === 'list' \? \(\) => setMobileDetail\(false\) : null/.test(source)
   && /const mobileBack = typeof onMobileBack === 'function'/.test(source) && /← 返回记忆列表/.test(source));
+
+// T-47 follow-up: sentence-by-sentence reading for results and shared notes
+const readableSentences = test.splitReadableSentences('第一句。第二句；第三句！\n4. 第四句。第五句');
+check('long readable text splits into one sentence/clause per line without rewriting stored text', readableSentences.join('|') === '第一句。|第二句；|第三句！|第四句。|第五句', readableSentences);
+const readableNote = test.StructuredDescription({
+  text: '## 结果\n完成第一件事。完成第二件事；还有第三句。\n\n## 交接\n1. 第一项包含两句。第二句在这里。\n2. 第二项。',
+  sentenceReading: true,
+});
+const readableLineNodes = countElements(readableNote, (n) => n && n.props && n.props.className === 'wh-readable-line');
+check('structured shared notes render each paragraph/list sentence on its own readable line', readableLineNodes === 6, readableLineNodes);
+check('shared note and result renderers use sentence-level readable lines',
+  /h\(ReadableLines, \{ text: result\.summary \}\)/.test(source)
+  && /h\(ReadableLines, \{ text: result\.changes \}\)/.test(source)
+  && /h\(ReadableLines, \{ text: result\.tests, className: 'wh-evidence-lines' \}\)/.test(source)
+  && /sentenceReading: true/.test(source) && /splitReadableSentences\(block\.text\)/.test(source));
 
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);
