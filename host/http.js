@@ -51,10 +51,21 @@ export function installHttpRoute(ctx, service) {
         if (req.method === 'GET' && sub === '/state') {
           const workspaceId = url.searchParams.get('workspaceId');
           if (!workspaceId) {
-      return sendJson(res, 200, { ok: true, version: '0.3.0', workspaces: service.listWorkspaces() });
+            return sendJson(res, 200, {
+              ok: true,
+              version: '0.4.0',
+              workspaces: service.managedWorkspaces(),
+              allWorkspaces: service.listWorkspaces(),
+            });
           }
           const full = await service.getFullState(workspaceId);
           return sendJson(res, 200, full);
+        }
+        if (req.method === 'POST' && sub === '/workspace-modes') {
+          requireUiHeader(req);
+          const body = parseJson(await readBody(req));
+          const result = service.setWorkspaceModes(body.modes);
+          return sendJson(res, 200, { ok: true, ...result });
         }
         if (req.method === 'POST' && sub === '/action') {
           requireUiHeader(req);

@@ -1,0 +1,351 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wh-v4-'));
+process.env.DSH_HOME = tempRoot;
+
+const store = await import('../host/store.js');
+const { HubService } = await import('../host/service.js');
+const { installSharedActions } = await import('../host/actions-shared.js');
+const { installRequirementActions } = await import('../host/actions-requirements.js');
+const { installTaskActions } = await import('../host/actions-tasks.js');
+const { installMemoryActions } = await import('../host/actions-memory.js');
+const { installSessionActions } = await import('../host/actions-sessions.js');
+const { registerTools } = await import('../host/tools.js');
+const { installSessionBridge, isWriteToolExecution, isTrackableSessionAgent, userMessagesForLedger } = await import('../host/session-bridge.js');
+
+for (const install of [installSharedActions, installRequirementActions, installTaskActions, installMemoryActions, installSessionActions]) install(HubService);
+
+let passed = 0;
+let failed = 0;
+function check(name, condition, extra) {
+  if (condition) {
+    passed += 1;
+    console.log('PASS', name);
+  } else {
+    failed += 1;
+    console.log('FAIL', name, extra === undefined ? '' : JSON.stringify(extra));
+  }
+}
+async function expectError(name, fn, code) {
+  let error = null;
+  try {
+    await fn();
+  } catch (e) {
+    error = e;
+  }
+  check(name, !!error && (!code || error.code === code), error ? { code: error.code, message: error.message } : 'no error thrown');
+}
+
+const W1 = {
+  id: 'ws-v4-test', title: 'v4 test workspace', defaultEnvironmentId: 'env-v4',
+  sessionIds: [], archivedSessionIds: [], getSessionHeaders: () => [],
+};
+const W2 = {
+  id: 'ws-v4-unmanaged', title: 'unmanaged workspace', defaultEnvironmentId: 'env-u',
+  sessionIds: [], archivedSessionIds: [], getSessionHeaders: () => [],
+};
+const liveAgents = new Map();
+const sessionWorkspace = new Map();
+const promptSections = [];
+const toolDefs = [];
+const eventHandlers = new Map();
+const sentMessages = [];
+
+function eventPrefix(label) {
+  return [{ id: `e-${label}-1`, type: 'header', label }, { id: `e-${label}-2`, type: 'message', label }];
+}
+
+function fakeAgent(id, options = {}) {
+  const events = options.events || [];
+  const agent = {
+    id,
+    sections: [],
+    followup(message) { sentMessages.push({ id, message }); },
+    session: {
+      header: { origin: options.origin, isSeeded: Boolean(options.isSeeded), cwd: W1.id === 'ws-v4-test' ? tempRoot : '' },
+      inheritedEventCount: options.isSeeded ? events.length : 0,
+      snapshotEvents(from = 0, to = events.length) { return events.slice(from, to); },
+    },
+    ctx: {
+      systemPrompt: {
+        section(def) { agent.sections.push(def); return () => {}; },
+      },
+    },
+  };
+  liveAgents.set(id, agent);
+  sessionWorkspace.set(id, W1);
+  return agent;
+}
+
+const ctx = {
+  logger: { warn: (...args) => console.warn('[plugin warning]', ...args) },
+  workspaceRegistry: {
+    get: (id) => (id === W1.id ? W1 : id === W2.id ? W2 : undefined),
+    list: () => [W1, W2],
+    environments: { mainDirectory: () => tempRoot },
+    resolveBySession: (id) => sessionWorkspace.get(id) || null,
+    archivedSessionIds: [],
+    archiveSession: async () => {},
+  },
+  sessionController: {
+    create: async () => ({ sessionId: 'session-unused' }),
+    resolveAgent: async (id) => (liveAgents.has(id) ? { agent: liveAgents.get(id) } : { error: { message: 'no active agent' } }),
+    rename: async () => {},
+  },
+  agents: { get: (id) => liveAgents.get(id) || null },
+  tools: {
+    register: (definition) => { toolDefs.push(definition); return () => {}; },
+    restrict: () => {},
+    guard: () => {},
+  },
+  get: (name) => {
+    if (name === 'subagents') return null;
+    if (name === 'sessionQuery') return null;
+    if (name === 'worktrees') return {};
+    return null;
+  },
+  on: (name, handler) => {
+    const list = eventHandlers.get(name) || [];
+    list.push(handler);
+    eventHandlers.set(name, list);
+    return () => {
+      const current = eventHandlers.get(name) || [];
+      eventHandlers.set(name, current.filter((x) => x !== handler));
+    };
+  },
+};
+
+const service = new HubService(ctx);
+await store.saveSettings({ autoCleanup: false });
+store.setWorkspaceModes({ [W1.id]: 'auto' });
+const call = (ws, action, payload = {}, agent = null) => service.handleAction(ws.id, action, payload, agent ? { agent } : {});
+
+// ---------------------------------------------------------------- workspace gating / modes
+await expectError('unmanaged workspace actions are rejected', () => call(W2, 'task.create', { title: 'x' }), 'workspace/not-managed');
+check('managed workspace list excludes unmanaged W2', service.managedWorkspaces().some((w) => w.id === W1.id) && !service.managedWorkspaces().some((w) => w.id === W2.id));
+check('all workspaces expose modes', service.listWorkspaces().find((w) => w.id === W1.id)?.mode === 'auto' && service.listWorkspaces().find((w) => w.id === W2.id)?.mode === null);
+service.setWorkspaceModes({ [W2.id]: 'manual' });
+check('adding a workspace defaults to an explicit mode', service.managedWorkspaces().some((w) => w.id === W2.id && w.mode === 'manual'));
+service.setWorkspaceModes({ [W2.id]: null });
+check('removing management mode does not remove workspace data', !service.managedWorkspaces().some((w) => w.id === W2.id) && service.listWorkspaces().some((w) => w.id === W2.id && w.mode === null));
+
+// ---------------------------------------------------------------- baseline data
+const req = await call(W1, 'requirement.create', { title: 'v4 测试需求', description: '基线' });
+await call(W1, 'requirement.confirm', { id: req.requirement.id });
+await call(W1, 'requirement.start', { id: req.requirement.id });
+const baseTask = await call(W1, 'task.create', { title: '基线任务', requirement_id: req.requirement.id });
+const stateBefore = await store.loadState(W1.id);
+const taskCountBefore = stateBefore.tasks.length;
+
+// ---------------------------------------------------------------- session ledger + references
+const parentEvents = eventPrefix('parent');
+const s1 = 'session-v4-s1';
+const agent1 = fakeAgent(s1, { events: parentEvents });
+const first = await call(W1, 'session.turn', {
+  messages: [{ id: 'u1', text: `${baseTask.task.id} 现在什么状态？顺便看下 ${req.requirement.id}。` }],
+  turn: 1,
+}, agent1);
+let state = await store.loadState(W1.id);
+let rec1 = state.sessionRecords.find((r) => r.id === s1);
+const refTask = state.sessionLinks.find((l) => l.sessionId === s1 && l.targetType === 'task' && l.targetId === baseTask.task.id);
+const refReq = state.sessionLinks.find((l) => l.sessionId === s1 && l.targetType === 'requirement' && l.targetId === req.requirement.id);
+check('auto workspace records a session turn without creating a task', Boolean(rec1) && state.tasks.length === taskCountBefore && first.recorded === 1, { tasks: state.tasks.length, recorded: first.recorded });
+check('T-/R- references create read-only links only', refTask?.relation === 'reference' && refReq?.relation === 'reference' && state.sessionLinks.filter((l) => l.sessionId === s1).length === 2);
+check('session record derives a title from user text', rec1?.title?.includes('现在什么状态'));
+await call(W1, 'session.turn', { messages: [{ id: 'u1', text: 'duplicate' }], turn: 1 }, agent1);
+state = await store.loadState(W1.id);
+check('duplicate message ids are not counted twice', state.sessionRecords.find((r) => r.id === s1)?.turnCount === 1);
+check('reference turn does not create an executor link', !state.sessionLinks.some((l) => l.sessionId === s1 && l.targetType === 'task' && ['executing', 'created', 'collaborator'].includes(l.relation)));
+
+// ---------------------------------------------------------------- memory brief + private memory
+const activeMemory = await call(W1, 'memory.remember', { title: '导出互斥约定', content: '导出写操作必须互斥。', kind: 'convention' });
+const memTurn = await call(W1, 'session.turn', { messages: [{ id: 'u2', text: '继续看看。' }], turn: 2 }, agent1);
+check('memory brief includes active workspace memory', memTurn.brief.includes(activeMemory.memory.id) && memTurn.brief.includes('导出互斥约定'));
+const privateNote = await call(W1, 'session.add_memory', { content: 'S1 私有发现：批次重复占用', kind: 'finding', task_id: baseTask.task.id }, agent1);
+const privateNoteId = privateNote.memory.id;
+const s2 = 'session-v4-s2';
+const agent2 = fakeAgent(s2);
+const fresh = 'session-v4-fresh';
+const agentFresh = fakeAgent(fresh);
+const freshTurn = await call(W1, 'session.turn', { messages: [{ id: 'uf1', text: '只是顺便问问。' }], turn: 1 }, agentFresh);
+check('other sessions do not receive S1 private memory in their brief', !freshTurn.brief.includes('S1 私有发现') && !freshTurn.brief.includes(privateNoteId));
+check('private memory is stored with SM id and session ownership', privateNote.memory.id.startsWith('SM-') && privateNote.memory.sessionId === s1);
+
+// ---------------------------------------------------------------- A: agent creates + claims; links and source turn
+const aTask = await call(W1, 'task.create', { title: 'A 触发任务：修复并发', description: '实际工作请求', requirement_id: req.requirement.id }, agent1);
+state = await store.loadState(W1.id);
+let createdLink = state.sessionLinks.find((l) => l.sessionId === s1 && l.targetId === aTask.task.id);
+check('A: task.create records created relation and source session/turn', createdLink?.relation === 'created' && aTask.task.sourceSessionId === s1 && Number.isFinite(aTask.task.sourceTurn), { sourceTurn: aTask.task.sourceTurn, relation: createdLink?.relation });
+await call(W1, 'task.claim', { id: aTask.task.id }, agent1);
+state = await store.loadState(W1.id);
+let execLink = state.sessionLinks.find((l) => l.sessionId === s1 && l.targetId === aTask.task.id);
+const claimedA = state.tasks.find((t) => t.id === aTask.task.id);
+check('A: claim upgrades the link and binds the same session', execLink?.relation === 'executing' && claimedA?.executor?.sessionId === s1 && claimedA?.status === 'in_progress');
+
+// ---------------------------------------------------------------- C: register current work segment from UI
+const cTurn = await call(W1, 'session.turn', { messages: [{ id: 'uc1', text: '整理导出日志字段说明。' }], turn: 1 }, agent2);
+const cRes = await call(W1, 'session.register_task', {
+  session_id: s2, title: '整理导出日志字段说明', description: '整理导出日志字段说明。',
+  type: 'docs', priority: 'P2', new_requirement_title: '导出可观测性',
+});
+const cReq = cRes.newRequirementId ? (await store.loadState(W1.id)).requirements.find((r) => r.id === cRes.newRequirementId) : null;
+let cTask = (await store.loadState(W1.id)).tasks.find((t) => t.id === cRes.task.id);
+let cLink = (await store.loadState(W1.id)).sessionLinks.find((l) => l.sessionId === s2 && l.targetId === cRes.task.id);
+check('C: registering a work segment creates a claimed task owned by that session', cRes.sessionId === s2 && cTask?.executor?.sessionId === s2 && cTask?.status === 'in_progress');
+check('C: new requirement is created and linked only when explicitly requested', cReq && ['confirmed', 'active'].includes(cReq.status) && cTask?.requirementId === cReq.id, cReq && { status: cReq.status, req: cRes.newRequirementId });
+check('C: task is linked to the session at the latest turn', cLink?.relation === 'executing' && cTask?.sourceTurn === cTurn.lastTurn, { turn: cTurn.lastTurn, sourceTurn: cTask?.sourceTurn });
+
+// ---------------------------------------------------------------- B: first write fallback
+const s3 = 'session-v4-bridge';
+const agent3 = fakeAgent(s3);
+const bTurn = await call(W1, 'session.turn', { messages: [{ id: 'ub1', text: '把并发回归用例补好。' }], turn: 1 }, agent3);
+const countBeforeB = (await store.loadState(W1.id)).tasks.length;
+const bRes = await call(W1, 'session.auto_task', { session_id: s3, description: '会话桥首次实际写入' }, agent3);
+state = await store.loadState(W1.id);
+const bTask = state.tasks.find((t) => t.id === bRes.task?.id);
+const bLink = state.sessionLinks.find((l) => l.sessionId === s3 && l.targetId === bTask?.id);
+check('narrow B creates and claims one task for the first unbound write', Boolean(bTask) && state.tasks.length === countBeforeB + 1 && bTask.executor?.sessionId === s3 && bTask.status === 'in_progress');
+check('narrow B derives title from current session and anchors the turn', bTask?.title?.includes('把并发回归用例补好') && bTask?.sourceTurn === bTurn.lastTurn && bLink?.relation === 'executing', { title: bTask?.title, sourceTurn: bTask?.sourceTurn });
+const bAgain = await call(W1, 'session.auto_task', { session_id: s3, description: '第二次写入' }, agent3);
+check('narrow B does nothing once a work link exists', bAgain.skipped === 'already-linked' && (await store.loadState(W1.id)).tasks.length === countBeforeB + 1);
+
+// ---------------------------------------------------------------- manual mode does not auto-record; Hub-dispatched session is skipped
+service.setWorkspaceModes({ [W1.id]: 'manual' });
+const s4 = 'session-v4-manual';
+const agent4 = fakeAgent(s4);
+const manualTurn = await call(W1, 'session.turn', { messages: [{ id: 'um1', text: '手动工作区里的普通对话' }], turn: 1 }, agent4);
+state = await store.loadState(W1.id);
+check('manual mode does not auto-record a new session turn', !state.sessionRecords.some((r) => r.id === s4) && manualTurn.recorded === 0);
+const manualB = await call(W1, 'session.auto_task', { session_id: s4 }, agent4);
+check('narrow B is disabled in manual mode', manualB.skipped === 'not-auto');
+service.setWorkspaceModes({ [W1.id]: 'auto' });
+const s5 = 'session-v4-hubtask';
+const agent5 = fakeAgent(s5);
+state = await store.loadState(W1.id);
+state.tasks.push({ id: 'T-9001', title: 'Hub dispatched task', description: '', status: 'in_progress', type: 'feature', priority: 'P2', size: 'M', nodes: [], memoryRefs: { cited: [], produced: [] }, executor: { kind: 'session', sessionId: s5, label: 'Hub task', createdByHub: true }, sourceSessionId: s5 });
+await store.saveState(state);
+await call(W1, 'session.turn', { messages: [{ id: 'uh1', text: 'Hub 派发会话的第一条消息' }], turn: 1 }, agent5);
+state = await store.loadState(W1.id);
+check('Hub-dispatched sessions are not auto-recorded as new sessions', !state.sessionRecords.some((r) => r.id === s5));
+const subAgent = fakeAgent('session-v4-sub', { origin: 'subagent' });
+check('subagent sessions are excluded from session bridge', !isTrackableSessionAgent(subAgent) && isTrackableSessionAgent(agent1));
+const filtered = userMessagesForLedger([
+  { id: 'ok', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '真实用户消息' }] },
+  { id: 'hub', role: 'user', source: { kind: 'workspace-hub' }, content: [{ type: 'text', text: 'Hub 注入' }] },
+  { id: 'goal', role: 'user', source: { kind: 'goal' }, content: [{ type: 'text', text: '自动轮次' }] },
+  { id: 'assistant', role: 'assistant', source: { kind: 'model' }, content: [{ type: 'text', text: '回复' }] },
+]);
+check('session bridge only feeds real user-authored messages into the ledger', filtered.length === 1 && filtered[0].id === 'ok');
+check('write tool detection covers write/edit/patch but not read-only commands', isWriteToolExecution({ name: 'write', arguments: {} }) && isWriteToolExecution({ name: 'edit' }) && isWriteToolExecution({ name: 'apply_patch' }) && !isWriteToolExecution({ name: 'read_file' }) && !isWriteToolExecution({ name: 'str_replace_editor', arguments: { command: 'view' } }));
+state = await store.loadState(W1.id);
+state.tasks = state.tasks.filter((t) => t.id !== 'T-9001');
+await store.saveState(state);
+
+// ---------------------------------------------------------------- memory sharing, candidates, collaboration permissions
+const s1Share = await call(W1, 'session.share_memory', { id: privateNoteId, task_id: aTask.task.id }, agent1);
+check('executor can share a private note into task shared notes', s1Share.note?.taskId === aTask.task.id && s1Share.note?.authorRole === 'executor' && s1Share.memory?.sharedToTaskId === aTask.task.id);
+const s2Private = await call(W1, 'session.add_memory', { content: 'S2 私有笔记：这边在补测试', kind: 'todo' }, agent2);
+check('second session private note is separate and invisible to first', s2Private.memory?.sessionId === s2 && s2Private.memory.id !== privateNoteId);
+const addCollab = await call(W1, 'task.add_collaborator', { task_id: aTask.task.id, session_id: s2 }, agent1);
+check('executor can add a collaborator, stored on the task', addCollab.task?.collaborators?.some((c) => c.sessionId === s2));
+const collabNote = await call(W1, 'task.add_note', { task_id: aTask.task.id, content: '协作者补充：增加重试边界用例。' }, agent2);
+check('collaborator can append a shared task note', collabNote.note?.authorRole === 'collaborator' && collabNote.note?.authorSessionId === s2);
+await expectError('collaborator cannot submit task result', () => call(W1, 'task.submit', { id: aTask.task.id, result_summary: '越权提交' }, agent2), 'task/not-executor');
+const ownerBrief = await call(W1, 'session.turn', { messages: [{ id: 'u3', text: '整理一下进展。' }], turn: 3 }, agent1);
+check('owner brief includes task shared notes and task memory context', ownerBrief.brief.includes('协作者补充') && ownerBrief.brief.includes(aTask.task.id), ownerBrief.brief.slice(0, 400));
+const s1Unshared = await call(W1, 'session.add_memory', { content: 'S1 未共享的私有判断：待观察', kind: 'question' }, agent1);
+const s2Brief = await call(W1, 'session.turn', { messages: [{ id: 'us2-2', text: '我这边还需要做什么？' }], turn: 2 }, agent2);
+check('collaborator brief includes shared task notes but not S1 unshared private memory', s2Brief.brief.includes('协作者补充') && !s2Brief.brief.includes('S1 未共享的私有判断'));
+await expectError('fork-like non-executor cannot share another session note', async () => {
+  const collabShare = await call(W1, 'session.add_memory', { content: 'S2 想共享的私有笔记', task_id: aTask.task.id }, agent2);
+  await call(W1, 'session.share_memory', { id: collabShare.memory.id, task_id: aTask.task.id }, agent2);
+  // collaborator is allowed to share OWN note into the task; the negative case is an unrelated session:
+  const unrelated = fakeAgent('session-v4-unrelated');
+  await call(W1, 'session.turn', { messages: [{ id: 'unrel', text: '不相关会话' }], turn: 1 }, unrelated);
+  const note = await call(W1, 'session.add_memory', { content: '不相关会话的私有笔记', task_id: aTask.task.id }, unrelated);
+  await call(W1, 'session.share_memory', { id: note.memory.id, task_id: aTask.task.id }, unrelated);
+}, 'task/note-forbidden');
+const candidateNote = await call(W1, 'session.add_memory', { content: '导出日志需要结构化字段，便于审计。', kind: 'decision' }, agent1);
+const proposed = await call(W1, 'session.propose_memory', { id: candidateNote.memory.id, title: '导出日志需要结构化字段', kind: 'convention' }, agent1);
+check('session note can be proposed as a project candidate', proposed.memory?.status === 'candidate' && proposed.memory?.sourceSessionMemoryId === candidateNote.memory.id && proposed.memory?.sourceSessionId === s1);
+const briefBeforeConfirm = await call(W1, 'session.turn', { messages: [{ id: 'u4', text: '检查候选状态。' }], turn: 4 }, agent1);
+check('project candidate is not injected in the memory brief before confirmation', !briefBeforeConfirm.brief.includes(proposed.memory.id));
+await call(W1, 'memory.confirm', { id: proposed.memory.id });
+const briefAfterConfirm = await call(W1, 'session.turn', { messages: [{ id: 'u5', text: '现在生效了吗？' }], turn: 5 }, agent1);
+check('confirmed project memory enters the brief for scope sessions', briefAfterConfirm.brief.includes(proposed.memory.id) && briefAfterConfirm.brief.includes('导出日志需要结构化字段'));
+check('project memories are shared across sessions; private notes are not', briefAfterConfirm.brief.includes(activeMemory.memory.id) && !briefAfterConfirm.brief.includes('S2 私有笔记'));
+
+// ---------------------------------------------------------------- fork inheritance
+const forkEvents = parentEvents;
+const sFork = 'session-v4-fork';
+const childAgent = fakeAgent(sFork, { events: forkEvents, isSeeded: true });
+check('fork child has its own header flag and inherited event count', childAgent.session.header.isSeeded === true && childAgent.session.inheritedEventCount === 2);
+await call(W1, 'session.turn', { messages: [{ id: 'ufork', text: '在父会话基础上尝试用队列串行化。' }], turn: 1 }, childAgent);
+const parentMemBefore = (await store.loadState(W1.id)).sessionMemories.filter((m) => m.sessionId === s1 && !m.archivedAt);
+const forkRes = await call(W1, 'session.resolve_fork', { session_id: sFork }, childAgent);
+state = await store.loadState(W1.id);
+const forkRec = state.sessionRecords.find((r) => r.id === sFork);
+const forkMems = state.sessionMemories.filter((m) => m.sessionId === sFork);
+const forkLinks = state.sessionLinks.filter((l) => l.sessionId === sFork);
+check('fork resolver finds the live parent by inherited prefix', forkRes.linked === true && forkRes.forkOf === s1 && forkRec?.forkOf === s1, forkRes);
+check('fork copies private memories as a writable snapshot with provenance', forkMems.length === parentMemBefore.length && forkMems.every((m) => m.inheritedFrom === s1 && m.inheritedFromMemoryId && m.sharedToTaskId === null && m.candidateMemoryId === null), { parent: parentMemBefore.length, child: forkMems.length });
+check('fork inherits task/requirement links as read-only references, not execution', forkLinks.length > 0 && forkLinks.every((l) => ['inherited', 'reference'].includes(l.relation)) && !forkLinks.some((l) => l.relation === 'executing') && state.tasks.find((t) => t.id === aTask.task.id)?.executor?.sessionId === s1);
+const beforeForkMore = await call(W1, 'session.turn', { messages: [{ id: 'ufork2', text: '总结当前约束。' }], turn: 2 }, childAgent);
+check('fork brief sees inherited private notes and live task notes', beforeForkMore.brief.includes('S1 私有发现') && beforeForkMore.brief.includes('协作者补充'));
+const parentLater = await call(W1, 'session.add_memory', { content: '父会话在 fork 后新增的私有秘密', kind: 'question' }, agent1);
+const childAfterParentAdd = await call(W1, 'session.turn', { messages: [{ id: 'ufork3', text: '再总结一次。' }], turn: 3 }, childAgent);
+check('fork snapshot does not receive parent post-fork private memory', !childAfterParentAdd.brief.includes('父会话在 fork 后新增的私有秘密') && childAfterParentAdd.brief.includes('S1 私有发现'));
+const parentAfterChildAdd = await call(W1, 'session.turn', { messages: [{ id: 'u6', text: '父会话检查。' }], turn: 6 }, agent1);
+check('parent does not receive child post-fork private memories', !parentAfterChildAdd.brief.includes('在父会话基础上尝试用队列串行化'));
+const forkShareNote = await call(W1, 'session.add_memory', { content: 'Fork 想共享的笔记', task_id: aTask.task.id }, childAgent);
+await expectError('fork child cannot share note to inherited task', () => call(W1, 'session.share_memory', { id: forkShareNote.memory.id, task_id: aTask.task.id }, childAgent), 'task/note-forbidden');
+const forkB = await call(W1, 'session.auto_task', { session_id: sFork }, childAgent);
+check('fork child is not auto-registered by narrow B', forkB.skipped === 'fork');
+
+// ---------------------------------------------------------------- tool surface
+registerTools(ctx, service);
+const hubSession = toolDefs.find((d) => d.name === 'hub_session');
+const hubTask = toolDefs.find((d) => d.name === 'hub_task');
+check('hub_session tool is registered with private/shared/propose actions', Boolean(hubSession) && /note/.test(hubSession.description) && /share/.test(hubSession.description) && /propose/.test(hubSession.description) && hubSession.parameters.properties.content);
+check('hub_task captures shared task note content and collaboration actions', Boolean(hubTask) && Object.prototype.hasOwnProperty.call(hubTask.parameters.properties, 'content') && /add_note/.test(hubTask.description) && /add_collaborator/.test(hubTask.description));
+
+// ---------------------------------------------------------------- bridge events (per-agent prompt section + A/C/B event wiring)
+installSessionBridge(ctx, service);
+const sBridge = 'session-v4-bridge-event';
+const agentBridge = fakeAgent(sBridge, { events: [] });
+sessionWorkspace.set(sBridge, W1);
+await Promise.all((eventHandlers.get('agent/created') || []).map((h) => h({ agent: agentBridge, source: 'startup' })));
+check('bridge registers one agent-scoped memory section for a top-level managed session', agentBridge.sections.length === 1 && typeof agentBridge.sections[0].text === 'function');
+check('initial per-agent memory section carries active workspace memory', agentBridge.sections[0]?.text().includes(activeMemory.memory.id));
+const preStep = eventHandlers.get('agent/pre-step')?.[0];
+const next = async () => ({ kind: 'enter', messages: [] });
+const decision = await preStep?.({
+  agent: agentBridge, turn: 1, step: 1, signal: new AbortController().signal,
+  messages: [{ id: 'ubridge1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: `桥梁测试：先看 ${baseTask.task.id} 状态。` }] }],
+}, next);
+state = await store.loadState(W1.id);
+const bridgeRec = state.sessionRecords.find((r) => r.id === sBridge);
+check('pre-step bridge records the user message and updates the prompt brief', decision?.kind === 'enter' && Boolean(bridgeRec) && agentBridge.sections[0]?.text().includes(activeMemory.memory.id), { decision, rec: Boolean(bridgeRec) });
+const countBeforeToolB = state.tasks.length;
+const toolResult = eventHandlers.get('tools/result')?.[0];
+toolResult?.({ name: 'write', arguments: { path: 'src/example.js' }, agent: agentBridge, parent: undefined }, { isError: false });
+await new Promise((r) => setTimeout(r, 500));
+state = await store.loadState(W1.id);
+const toolBTasks = state.tasks.filter((t) => t.sourceSessionId === sBridge);
+check('tools/result bridge narrow-B creates one bound task on first unbound write', state.tasks.length === countBeforeToolB + 1 && toolBTasks.length === 1 && toolBTasks[0].executor?.sessionId === sBridge, { total: state.tasks.length, bridge: toolBTasks.length });
+toolResult?.({ name: 'edit', arguments: { path: 'src/example.js' }, agent: agentBridge, parent: undefined }, { isError: false });
+await new Promise((r) => setTimeout(r, 350));
+state = await store.loadState(W1.id);
+check('tools/result bridge does not create another task after a work link exists', state.tasks.filter((t) => t.sourceSessionId === sBridge).length === 1);
+const preStepAgain = await preStep?.({ agent: agentBridge, turn: 2, step: 2, signal: new AbortController().signal, messages: [] }, next);
+check('next pre-step refreshes the brief with the auto-created task', Boolean(toolBTasks[0].id) && agentBridge.sections[0]?.text().includes(toolBTasks[0].id));
+
+// excluded subagent
+const subBridge = fakeAgent('session-v4-sub-bridge', { origin: 'subagent' });
+await Promise.all((eventHandlers.get('agent/created') || []).map((h) => h({ agent: subBridge, source: 'startup' })));
+check('bridge does not register prompt section or record for subagents', subBridge.sections.length === 0 && !(await store.loadState(W1.id)).sessionRecords.some((r) => r.id === subBridge.id));
+
+console.log(JSON.stringify({ passed, failed, tempRoot }));
+process.exit(failed ? 1 : 0);

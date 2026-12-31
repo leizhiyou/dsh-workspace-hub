@@ -96,6 +96,9 @@ export function installMemoryActions(HubService) {
       const state = c.state;
       const input = this.memoryInput(c);
       const extra = {};
+      if (has(c.payload, 'source_session_id') && clean(c.payload.source_session_id)) extra.sourceSessionId = clean(c.payload.source_session_id);
+      if (has(c.payload, 'source_turn') && Number.isFinite(Number(c.payload.source_turn))) extra.sourceTurn = Number(c.payload.source_turn);
+      if (has(c.payload, 'source_session_memory_id') && clean(c.payload.source_session_memory_id)) extra.sourceSessionMemoryId = clean(c.payload.source_session_memory_id).toUpperCase();
       if (has(c.payload, 'source_task_id') && clean(c.payload.source_task_id)) {
         const task = this.requireTask(state, c.payload.source_task_id);
         extra.sourceTaskId = task.id;

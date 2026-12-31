@@ -821,6 +821,73 @@ window.__ModuleLoader__.load({
       .wh-tree-legend .ln { width: 14px; height: 0; border-top: 1.5px solid var(--wh-line); display: inline-block; }
       .wh-tree-legend .ln.super { border-top-style: dashed; }
       .wh-tree-legend .ln.cite { border-top-color: var(--wh-accent); }
+
+      /* ===== v4 workspace manager, session ledger & memory collaboration ===== */
+      .wh-wsm-intro { font-size: 11.5px; line-height: 1.65; color: var(--wh-text2); padding: 8px 10px; border: 1px solid var(--wh-line); border-radius: 9px; background: var(--wh-soft); margin-bottom: 10px; }
+      .wh-wsm-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; font-size: 11.5px; font-weight: 600; color: var(--wh-text); }
+      .wh-wsm-row { border: 1px solid var(--wh-line); border-radius: 10px; padding: 10px 11px; margin-bottom: 8px; background: var(--wh-panel); }
+      .wh-wsm-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+      .wh-wsm-main { min-width: 0; flex: 1; }
+      .wh-wsm-title { font-size: 12.5px; font-weight: 650; color: var(--wh-text); line-height: 1.5; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .wh-wsm-path { font-family: var(--wh-mono); font-size: 10px; color: var(--wh-muted); font-weight: 400; overflow-wrap: anywhere; }
+      .wh-wsm-stats { margin-top: 2px; font-size: 10.5px; color: var(--wh-muted); line-height: 1.5; }
+      .wh-wsm-mode { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--wh-line); border-radius: 8px; background: var(--wh-soft); flex: none; }
+      .wh-wsm-modebtn { border: none; background: transparent; color: var(--wh-text2); border-radius: 6px; padding: 4px 8px; font-size: 10.5px; white-space: nowrap; }
+      .wh-wsm-modebtn.on { background: var(--wh-panel); color: var(--wh-text); font-weight: 650; box-shadow: 0 1px 4px color-mix(in srgb, var(--wh-text) 10%, transparent); }
+      .wh-wsm-remove { border: none; background: transparent; color: var(--wh-muted); font-size: 10px; padding: 3px 0 0; }
+      .wh-wsm-remove:hover { color: var(--wh-red-text); text-decoration: underline; }
+      .wh-wsm-empty { padding: 14px; border: 1px dashed var(--wh-line); border-radius: 10px; color: var(--wh-muted); font-size: 11.5px; line-height: 1.65; text-align: center; }
+      .wh-wsm-addrow { display: flex; align-items: flex-start; gap: 8px; border: 1px solid var(--wh-line); border-radius: 9px; padding: 8px 9px; margin-bottom: 7px; cursor: pointer; }
+      .wh-wsm-addrow:hover { border-color: var(--wh-accent); background: var(--wh-accent-soft); }
+      .wh-wsm-addrow input { margin: 5px 0 0; flex: none; }
+      .wh-wsm-footnote { margin-top: 8px; font-size: 10.5px; line-height: 1.6; color: var(--wh-muted); }
+
+      .wh-sessions-view { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 22px 28px; }
+      .wh-sessions-inner { max-width: 1040px; }
+      .wh-sessions-head { margin-bottom: 12px; }
+      .wh-sessions-head h2 { margin: 0 0 4px; font-size: 16px; font-weight: 650; color: var(--wh-text); }
+      .wh-sessions-head p { margin: 0; max-width: 760px; font-size: 11.5px; line-height: 1.65; color: var(--wh-muted); }
+      .wh-session-card { background: var(--wh-panel); border: 1px solid var(--wh-line); border-radius: 11px; padding: 11px 12px; margin-bottom: 9px; }
+      .wh-session-top { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+      .wh-session-title { font-size: 12.5px; font-weight: 650; color: var(--wh-text); line-height: 1.5; flex: 1; min-width: 150px; }
+      .wh-session-excerpt { font-size: 11px; line-height: 1.6; color: var(--wh-text2); margin-top: 3px; overflow-wrap: anywhere; }
+      .wh-session-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 5px; font-size: 10px; color: var(--wh-muted); }
+      .wh-session-links { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; align-items: center; }
+      .wh-session-links-label { font-size: 10px; color: var(--wh-muted); margin-right: 2px; }
+      .wh-session-mem { margin-top: 8px; border-top: 1px dashed var(--wh-line); padding-top: 7px; }
+      .wh-session-mem-card { padding: 6px 8px; border: 1px solid var(--wh-line); border-radius: 8px; background: var(--wh-soft); margin-top: 5px; }
+      .wh-session-mem-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 3px; }
+      .wh-session-mem-text { font-size: 11px; line-height: 1.6; color: var(--wh-text); overflow-wrap: anywhere; }
+      .wh-session-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+
+      .wh-v4-block { margin: 9px 0 5px; padding-top: 9px; border-top: 1px dashed var(--wh-line); }
+      .wh-v4-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 5px; font-size: 11px; font-weight: 650; color: var(--wh-text); }
+      .wh-v4-head .hint { margin-left: auto; font-size: 10px; font-weight: 400; color: var(--wh-muted); }
+      .wh-v4-links { display: flex; flex-wrap: wrap; gap: 4px; }
+      .wh-v4-mem-card { border: 1px solid var(--wh-line); background: var(--wh-panel); border-radius: 8px; padding: 7px 8px; margin-top: 6px; }
+      .wh-v4-mem-top { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+      .wh-v4-mem-text { margin-top: 3px; font-size: 11px; line-height: 1.58; color: var(--wh-text); overflow-wrap: anywhere; }
+      .wh-v4-mem-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 5px; }
+      .wh-v4-field { flex: 1 1 140px; min-width: 0; }
+      .wh-v4-note { margin-top: 6px; padding: 7px 8px; border: 1px solid var(--wh-line); border-radius: 8px; background: var(--wh-soft); font-size: 10.8px; line-height: 1.6; color: var(--wh-text2); }
+      .wh-v4-note b { color: var(--wh-text); }
+      .wh-v4-em { color: var(--wh-muted); font-size: 10.5px; line-height: 1.55; }
+      .wh-v4-mem-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--wh-muted); flex: none; }
+      .wh-v4-mem-dot.exec { background: var(--wh-accent); }
+      .wh-v4-mem-dot.collab { background: var(--wh-purple); }
+      .wh-collab-sec { margin-top: 4px; }
+      .wh-collab-people { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+      .wh-collab-person { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--wh-line); border-radius: 8px; background: var(--wh-soft); padding: 4px 6px; font-size: 10.5px; color: var(--wh-text2); }
+      .wh-collab-person b { color: var(--wh-text); font-weight: 600; }
+      .wh-collab-person button { border: none; background: transparent; color: var(--wh-muted); padding: 0 1px; font-size: 12px; line-height: 1; }
+      .wh-collab-person button:hover { color: var(--wh-red-text); }
+      .wh-collab-notes { margin-top: 7px; }
+      .wh-collab-note { border: 1px solid var(--wh-line); border-radius: 8px; padding: 7px 9px; margin-top: 6px; background: var(--wh-panel); }
+      .wh-collab-note-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 2px; font-size: 10px; color: var(--wh-muted); }
+      .wh-collab-note-top b { color: var(--wh-text2); font-weight: 600; }
+      .wh-collab-note-text { font-size: 11px; line-height: 1.65; color: var(--wh-text); overflow-wrap: anywhere; }
+      .wh-collab-add { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+      .wh-collab-add select { height: 26px; border: 1px solid var(--wh-border); border-radius: 7px; background: var(--wh-bg); color: var(--wh-text); font-size: 10.5px; max-width: 190px; }
     `;
 
     function installStyles() {
@@ -971,6 +1038,14 @@ window.__ModuleLoader__.load({
       active: { label: '生效中', tone: 'done' },
       superseded: { label: '已替代', tone: 'muted' },
       archived: { label: '已归档', tone: 'muted' },
+    };
+    const SESSION_MEM_KINDS = { finding: '发现', decision: '决策', todo: '待办', question: '存疑', note: '笔记' };
+    const SESSION_LINK_REL = {
+      reference: { label: '只读引用', tone: '' },
+      created: { label: '新建', tone: 'accent' },
+      executing: { label: '执行中', tone: 'accent' },
+      collaborator: { label: '协作者', tone: 'purple' },
+      inherited: { label: '只读继承', tone: 'amber' },
     };
     const SESSION_STATUS = {
       running: { label: '在线 · 执行中', short: '执行中', dot: 'run' },
@@ -2766,10 +2841,14 @@ window.__ModuleLoader__.load({
       const { task, state, modules, sessions, agentStatus, act, busy, narrow, openReq, openMemory, openMemoryTab, openSession, openTask } = props;
       const [dlg, setDlg] = React.useState(null);
       const [newItem, setNewItem] = React.useState('');
+      const [noteDraft, setNoteDraft] = React.useState('');
+      const [collabPick, setCollabPick] = React.useState('');
       const taskId = task ? task.id : null;
       React.useEffect(() => {
         setDlg(null);
         setNewItem('');
+        setNoteDraft('');
+        setCollabPick('');
       }, [taskId]);
       if (!task) {
         return h('div', { className: 'wh-detail' + (narrow ? ' is-narrow' : '') },
@@ -2795,6 +2874,12 @@ window.__ModuleLoader__.load({
       const sessStatus = execSessionId ? sessionStatusOf(sessions, agentStatus, execSessionId) : null;
       const cited = asArray(task.memoryRefs && task.memoryRefs.cited).map((id) => ({ id, mem: idx.memMap.get(id) || null }));
       const produced = asArray(task.memoryRefs && task.memoryRefs.produced).map((id) => ({ id, mem: idx.memMap.get(id) || null }));
+      const taskNotes = asArray(state && state.taskNotes)
+        .filter((n) => n.taskId === task.id)
+        .slice()
+        .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+      const collaborators = asArray(task.collaborators);
+      const collabCandidates = asArray(sessions).filter((s) => s && s.id !== execSessionId && !collaborators.some((c) => c.sessionId === s.id));
       const taskEvents = asArray(state && state.events).filter((e) => e.taskId === task.id).slice().sort(sortByAtDesc).slice(0, 8);
       const hasResources = !!((task.worktree && !task.worktree.cleanedAt) || (ex && ex.createdByHub && !ex.archived));
       const branch = task.worktree && task.worktree.branch;
@@ -2835,6 +2920,59 @@ window.__ModuleLoader__.load({
       sections.push(h('section', { key: 'desc', className: 'wh-sec' },
         h('h3', { className: 'wh-sec-title' }, '目标 / 描述'),
         h('div', { className: 'wh-text' }, task.description ? task.description : h('span', { className: 'wh-muted' }, '未填写描述。')),
+      ));
+      const addCollab = async () => {
+        if (!collabPick) return;
+        const res = await act('task.add_collaborator', { task_id: task.id, session_id: collabPick }, '已加入协同会话');
+        if (res) setCollabPick('');
+      };
+      const addTaskSharedNote = async () => {
+        const content = noteDraft.trim();
+        if (!content) return;
+        const res = await act('task.add_note', { task_id: task.id, content }, '已添加任务共享笔记');
+        if (res) setNoteDraft('');
+      };
+      const roleLabelOf = (role) => role === 'executor' ? '执行者' : role === 'collaborator' ? '协作者' : role === 'user' ? '用户' : (role || '成员');
+      sections.push(h('section', { key: 'collab', className: 'wh-sec wh-collab-sec' },
+        h('div', { className: 'wh-sec-head' },
+          h('h3', { className: 'wh-sec-title' }, '协同与共享笔记'),
+          h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '同一任务一个执行者 · 协作者只能补共享笔记'),
+        ),
+        h('div', { className: 'wh-collab-people' },
+          h('span', { className: 'wh-collab-person' }, h(Dot, { tone: 'run' }), '执行者', h('b', {}, execSessionId ? (ex.label || shortId(execSessionId)) : '暂无')),
+          collaborators.length === 0
+            ? h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '暂无协作者')
+            : collaborators.map((c) => h('span', { key: c.sessionId, className: 'wh-collab-person', title: c.sessionId },
+                h(Dot, { tone: 'purple' }), '协作者', h('b', {}, (asArray(sessions).find((s) => s.id === c.sessionId) || {}).title || shortId(c.sessionId)),
+                h('button', { type: 'button', title: '移出协作者', 'aria-label': '移出协作者', disabled: busy, onClick: () => act('task.remove_collaborator', { task_id: task.id, session_id: c.sessionId }, '已移出协作者') }, '×'),
+              )),
+        ),
+        collabCandidates.length > 0
+          ? h('div', { className: 'wh-collab-add' },
+              h('select', { className: 'wh-fselect', value: collabPick, 'aria-label': '选择要加入协同的会话', onChange: (e) => setCollabPick(e.target.value) },
+                h('option', { value: '' }, '选择会话加入协同…'),
+                collabCandidates.map((s) => h('option', { key: s.id, value: s.id }, (s.title || shortId(s.id)) + ' · ' + s.id)),
+              ),
+              h('button', { type: 'button', className: 'wh-btn xs', disabled: busy || !collabPick, onClick: addCollab }, '加入协同'),
+            )
+          : null,
+        h('div', { className: 'wh-collab-notes' },
+          taskNotes.length === 0
+            ? h('div', { className: 'wh-form-note' }, '暂无任务共享笔记。执行者或协作者可在会话中共享这里，也可以在这里以用户身份补充。共享笔记会进入任务共享记忆；提交时汇总进正式任务记忆。')
+            : taskNotes.map((n) => h('div', { key: n.id, className: 'wh-collab-note' },
+                h('div', { className: 'wh-collab-note-top' },
+                  h(Chip, { tone: n.authorRole === 'executor' ? 'accent' : n.authorRole === 'user' ? undefined : 'purple' }, roleLabelOf(n.authorRole)),
+                  h('b', {}, n.authorSessionId ? '会话 ' + shortId(n.authorSessionId) : (n.authorLabel || '用户')),
+                  n.fromSessionMemoryId ? h('span', { style: { fontFamily: 'var(--wh-mono)' } }, '← ' + n.fromSessionMemoryId) : null,
+                  h('span', { style: { marginLeft: 'auto' } }, fmtDateTime(n.createdAt)),
+                ),
+                h('div', { className: 'wh-collab-note-text' }, n.content),
+              )),
+        ),
+        task.archivedAt ? null : h('div', { className: 'wh-collab-add' },
+          h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: noteDraft, placeholder: '添加任务共享笔记（用户）…', 'aria-label': '添加任务共享笔记', onChange: (e) => setNoteDraft(e.target.value), style: { flex: '1 1 220px' } }),
+          h('button', { type: 'button', className: 'wh-btn sm', disabled: busy || !noteDraft.trim(), onClick: addTaskSharedNote }, '添加共享笔记'),
+        ),
       ));
       sections.push(h('section', { key: 'accept', className: 'wh-sec' },
         h('h3', { className: 'wh-sec-title' }, '验收标准'),
@@ -3007,6 +3145,7 @@ window.__ModuleLoader__.load({
           h(ArtRow, { label: '执行会话' }, execSessionId ? h('button', { type: 'button', className: 'wh-btn linklike', onClick: () => openSession(execSessionId) }, '打开会话 ↗') : '—'),
           task.attachedToTaskId ? h(ArtRow, { label: '并入宿主' }, h(Chip, { tone: 'amber' }, task.attachedToTaskId + ' 的会话')) : null,
           task.sourceSessionId ? h(ArtRow, { label: '发起会话' }, h('button', { type: 'button', className: 'wh-btn linklike', onClick: () => openSession(task.sourceSessionId) }, (task.sourceLabel || ('会话 ' + shortId(task.sourceSessionId))) + ' ↗')) : null,
+          task.sourceTurn ? h(ArtRow, { label: '来源轮次' }, '第 ' + task.sourceTurn + ' 轮') : null,
         ),
       );
 
@@ -5777,8 +5916,227 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------
     // Global page: Workspace Hub
     // ------------------------------------------------------------------
+    // ------------------------------------------------------------------
+    // v4: workspace management modal
+    // ------------------------------------------------------------------
+    function WorkspaceManagerModal({ allWorkspaces, currentWorkspaceId, onClose, onSaved }) {
+      const all = asArray(allWorkspaces);
+      const [draft, setDraft] = React.useState(function () {
+        const d = {};
+        for (const w of all) if (w.mode === 'manual' || w.mode === 'auto') d[w.id] = w.mode;
+        return d;
+      });
+      const [addOpen, setAddOpen] = React.useState(false);
+      const [picked, setPicked] = React.useState({});
+      const [saving, setSaving] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const managed = all.filter((w) => draft[w.id]);
+      const available = all.filter((w) => !draft[w.id]);
+      const pickedIds = Object.keys(picked).filter((id) => picked[id]);
+      const hasChanges = all.some((w) => {
+        const old = w.mode === 'manual' || w.mode === 'auto' ? w.mode : null;
+        return old !== (draft[w.id] || null);
+      });
+
+      const togglePicked = (id, checked) => {
+        setPicked((prev) => Object.assign({}, prev, { [id]: checked }));
+      };
+      const addSelected = () => {
+        if (pickedIds.length === 0) return;
+        setDraft((prev) => {
+          const next = Object.assign({}, prev);
+          for (const id of pickedIds) next[id] = 'manual';
+          return next;
+        });
+        setPicked({});
+        setAddOpen(false);
+      };
+      const save = async () => {
+        const changes = {};
+        for (const w of all) {
+          const old = w.mode === 'manual' || w.mode === 'auto' ? w.mode : null;
+          const next = draft[w.id] || null;
+          if (old !== next) changes[w.id] = next;
+        }
+        if (Object.keys(changes).length === 0) { onClose(); return; }
+        setSaving(true);
+        setError('');
+        try {
+          const res = await postJson('/workspace-modes', { modes: changes });
+          onSaved(res);
+        } catch (e) {
+          setSaving(false);
+          setError(errText(e));
+        }
+      };
+
+      const footer = addOpen
+        ? [
+            h('button', { key: 'back', type: 'button', className: 'wh-btn', onClick: () => { setAddOpen(false); setPicked({}); } }, '返回'),
+            h('button', { key: 'add', type: 'button', className: 'wh-btn primary', disabled: saving || pickedIds.length === 0, onClick: addSelected }, '添加所选' + (pickedIds.length ? '（' + pickedIds.length + '）' : '')),
+          ]
+        : [
+            h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: onClose }, '取消'),
+            h('button', { key: 'save', type: 'button', className: 'wh-btn primary', disabled: saving || !hasChanges, onClick: save }, saving ? '保存中…' : '保存'),
+          ];
+
+      const body = addOpen
+        ? h(React.Fragment, null,
+            h('div', { className: 'wh-wsm-intro' }, '从 DSH 已有工作区中选择要纳入任务中心管理的工作区。这里不会新建或删除 DSH 工作区；新纳入的工作区默认是「手动」，添加后还需点「保存」才会生效。'),
+            available.length === 0
+              ? h('div', { className: 'wh-wsm-empty' }, 'DSH 中没有尚未纳入的工作区：所有工作区都已纳入，或还没有在 DSH 中创建工作区。')
+              : available.map((w) => h('label', { key: w.id, className: 'wh-wsm-addrow' },
+                  h('input', { type: 'checkbox', checked: !!picked[w.id], onChange: (e) => togglePicked(w.id, e.target.checked) }),
+                  h('span', { style: { minWidth: 0 } },
+                    h('div', { className: 'wh-wsm-title' }, w.title || w.id, w.path ? h('span', { className: 'wh-wsm-path' }, w.path) : null),
+                    h('div', { className: 'wh-wsm-stats' }, '当前未纳入任务中心管理'),
+                  ),
+                )),
+            h('div', { className: 'wh-wsm-footnote' }, '可以一次选择多个工作区；只把需要任务中心跟踪的项目纳入，临时聊天目录可以保持不纳入。'),
+          )
+        : h(React.Fragment, null,
+            h('div', { className: 'wh-wsm-intro' }, '这里只设置任务中心要管理哪些工作区，以及采用「手动」还是「自动记录」。工作区本身的添加、删除和目录仍由 DSH 管理。移出管理只会停止任务中心显示与追踪，不会删除已有任务、需求、记忆或会话记录。'),
+            h('div', { className: 'wh-wsm-toolbar' },
+              h('span', {}, '已纳入管理的工作区 ' + managed.length),
+              h('button', { type: 'button', className: 'wh-btn sm', disabled: saving, onClick: () => { setPicked({}); setAddOpen(true); } }, '＋ 新增工作区'),
+            ),
+            managed.length === 0
+              ? h('div', { className: 'wh-wsm-empty' }, '还没有纳入任务中心的工作区。点右上角「＋ 新增工作区」从 DSH 已有工作区中选择。')
+              : managed.map((w) => h('div', { key: w.id, className: 'wh-wsm-row' },
+                  h('div', { className: 'wh-wsm-top' },
+                    h('div', { className: 'wh-wsm-main' },
+                      h('div', { className: 'wh-wsm-title' },
+                        w.title || w.id,
+                        w.id === currentWorkspaceId ? h(Chip, { tone: 'accent' }, '当前工作区') : null,
+                        w.path ? h('span', { className: 'wh-wsm-path' }, w.path) : null,
+                      ),
+                      h('div', { className: 'wh-wsm-stats' }, w.mode === 'auto' ? '自动记录：新的顶层会话会进入会话台账' : '手动：不自动记录新会话，仍可手动建任务或显式认领'),
+                    ),
+                    h('div', { className: 'wh-wsm-mode', role: 'group', 'aria-label': (w.title || w.id) + ' 的任务中心模式' },
+                      [['manual', '手动'], ['auto', '自动记录']].map(([value, label]) => h('button', {
+                        key: value, type: 'button', disabled: saving,
+                        className: 'wh-wsm-modebtn' + (draft[w.id] === value ? ' on' : ''),
+                        'aria-pressed': draft[w.id] === value,
+                        onClick: () => setDraft((prev) => Object.assign({}, prev, { [w.id]: value })),
+                      }, label)),
+                    ),
+                  ),
+                  w.id === currentWorkspaceId
+                    ? null
+                    : h('button', { type: 'button', className: 'wh-wsm-remove', disabled: saving, onClick: () => setDraft((prev) => { const next = Object.assign({}, prev); delete next[w.id]; return next; }) }, '移出管理'),
+                )),
+            h('div', { className: 'wh-wsm-footnote' }, '没有批量操作；新增、移出或切换模式都先改草稿，点击「保存」后生效。当前工作区不能移出管理。'),
+          );
+
+      return h(Dialog, {
+        title: addOpen ? '新增工作区' : '管理工作区',
+        subtitle: addOpen ? '从 DSH 已有工作区中选择要纳入任务中心管理的工作区' : '任务中心 · 只列出已纳入管理的工作区',
+        onClose,
+        width: 700,
+        footer,
+      },
+        h(React.Fragment, null,
+          body,
+          error ? h('div', { className: 'wh-form-error', role: 'alert', style: { marginTop: '8px' } }, error) : null,
+        ),
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // v4: session ledger tab
+    // ------------------------------------------------------------------
+    function SessionsView({ state, query, openTask, openReq, openSession }) {
+      const records = asArray(state && state.sessionRecords).slice().sort(byUpdatedDesc);
+      const links = asArray(state && state.sessionLinks);
+      const memories = asArray(state && state.sessionMemories);
+      const idx = indexState(state);
+      const q = String(query || '').trim().toLowerCase();
+      const sessionLinkRows = (sessionId) => links
+        .filter((l) => l.sessionId === sessionId)
+        .slice()
+        .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+      const sessionMemoryRows = (sessionId) => memories
+        .filter((m) => m.sessionId === sessionId && !m.archivedAt)
+        .slice()
+        .sort(byUpdatedDesc);
+      const filtered = records.filter((r) => {
+        if (!q) return true;
+        const parts = [r.id, r.title, r.lastMessage, r.firstMessage];
+        for (const l of links.filter((x) => x.sessionId === r.id)) parts.push(l.targetId, l.relation);
+        for (const m of memories.filter((x) => x.sessionId === r.id)) parts.push(m.id, m.content);
+        return parts.join(' ').toLowerCase().indexOf(q) >= 0;
+      });
+
+      const linkNode = (link) => {
+        const info = SESSION_LINK_REL[link.relation] || { label: link.relation, tone: '' };
+        const target = link.targetType === 'task' ? idx.taskMap.get(link.targetId) : idx.reqMap.get(link.targetId);
+        const title = target ? target.title : '（对象未找到）';
+        const label = link.targetId + ' · ' + info.label;
+        if (!target) return h('span', { key: link.id, className: 'wh-chip ' + info.tone, title }, label);
+        return h('button', {
+          key: link.id, type: 'button', className: 'wh-chip btn ' + info.tone, title: title + '（' + info.label + '）',
+          onClick: () => { if (link.targetType === 'task') openTask(link.targetId); else openReq(link.targetId); },
+        }, label);
+      };
+
+      return h('div', { className: 'wh-sessions-view' },
+        h('div', { className: 'wh-sessions-inner' },
+          h('div', { className: 'wh-sessions-head' },
+            h('h2', {}, '会话记录'),
+            h('p', {}, '会话台账：会话从第一轮开始持续记录；同一会话可以引用、创建、执行多个任务/需求，也可以只有对话。这里的「会话私有记忆」只属于对应会话，普通协作者/其他会话看不到；任务共享笔记在任务详情，生效项目记忆在「记忆」页签。产生过任务的会话不会离开这里。'),
+          ),
+          filtered.length === 0
+            ? h('div', { className: 'wh-wsm-empty' }, q ? '没有匹配的会话记录。' : '还没有会话记录。自动记录工作区里的新会话会在第一条用户消息后出现在这里。')
+            : filtered.map((r) => {
+                const myLinks = sessionLinkRows(r.id);
+                const myMemories = sessionMemoryRows(r.id);
+                return h('div', { key: r.id, className: 'wh-session-card' },
+                  h('div', { className: 'wh-session-top' },
+                    h('div', { style: { flex: 1, minWidth: 0 } },
+                      h('div', { className: 'wh-session-title' }, r.title || '未命名会话'),
+                      r.lastMessage ? h('div', { className: 'wh-session-excerpt' }, r.lastMessage) : null,
+                      h('div', { className: 'wh-session-meta' },
+                        h(Chip, { tone: r.archivedAt ? 'amber' : (r.ignored ? 'amber' : (r.modeAtStart === 'auto' ? 'good' : 'accent')) }, r.archivedAt ? '已归档' : (r.ignored ? '不跟踪' : (r.modeAtStart === 'auto' ? '持续记录' : '手动台账'))),
+                        r.isFork ? h(Chip, { tone: 'purple', title: r.forkOf ? '父会话 ' + r.forkOf : '' }, r.forkOf ? 'Fork 自 ' + shortId(r.forkOf) : 'Fork · 来源待识别') : null,
+                        r.modeAtStart ? h('span', {}, r.modeAtStart === 'auto' ? '自动记录' : '手动') : null,
+                        h('span', { title: r.id }, '会话 ' + shortId(r.id)),
+                        h('span', {}, '· ' + (Number(r.turnCount) || 0) + ' 条用户消息'),
+                        r.updatedAt ? h('span', {}, '· ' + fmtDateTime(r.updatedAt)) : null,
+                      ),
+                    ),
+                    h('button', { type: 'button', className: 'wh-btn sm ghost', title: '打开这条会话', onClick: () => openSession(r.id) }, '打开会话 ↗'),
+                  ),
+                  myLinks.length > 0
+                    ? h('div', { className: 'wh-session-links' },
+                        h('span', { className: 'wh-session-links-label' }, '关联 ' + myLinks.length + ' 项'),
+                        myLinks.map(linkNode),
+                      )
+                    : h('div', { className: 'wh-session-meta' }, '暂无任务/需求关联'),
+                  myMemories.length > 0
+                    ? h('div', { className: 'wh-session-mem' },
+                        h('div', { className: 'wh-session-links-label' }, '会话私有记忆 · ' + myMemories.length + ' 条（仅本会话与用户可见）'),
+                        myMemories.map((m) => h('div', { key: m.id, className: 'wh-session-mem-card' },
+                          h('div', { className: 'wh-session-mem-top' },
+                            h(Chip, { tone: 'purple' }, SESSION_MEM_KINDS[m.kind] || m.kind || '笔记'),
+                            h('span', { style: { fontFamily: 'var(--wh-mono)', fontSize: '10px', color: 'var(--wh-muted)' } }, m.id),
+                            m.inheritedFrom ? h(Chip, { tone: 'amber' }, '继承自 ' + shortId(m.inheritedFrom)) : null,
+                            m.targetTaskId ? h('span', { className: 'wh-muted' }, '关联 ' + m.targetTaskId) : null,
+                            m.sharedToTaskId ? h(Chip, { tone: 'accent' }, '已共享到 ' + m.sharedToTaskId) : null,
+                            m.candidateMemoryId ? h(Chip, { tone: 'amber' }, '候选 ' + m.candidateMemoryId) : null,
+                          ),
+                          h('div', { className: 'wh-session-mem-text' }, m.content),
+                        )),
+                      )
+                    : null,
+                );
+              }),
+        ),
+      );
+    }
+
     function HubPage() {
       const [workspaces, setWorkspaces] = React.useState([]);
+      const [allWorkspaces, setAllWorkspaces] = React.useState([]);
       const [booted, setBooted] = React.useState(false);
       const [bootError, setBootError] = React.useState('');
       const [workspaceId, setWorkspaceId] = React.useState('');
@@ -5821,6 +6179,8 @@ window.__ModuleLoader__.load({
           if (!alive) return;
           const list = asArray(res && res.workspaces);
           setWorkspaces(list);
+          const all = asArray(res && res.allWorkspaces);
+          setAllWorkspaces(all.length > 0 ? all : list);
           let saved = '';
           try { saved = localStorage.getItem(WS_STORAGE_KEY) || ''; } catch (e) { /* ignore */ }
           const pick = list.find((w) => w.id === saved) || list[0] || null;
@@ -5851,6 +6211,7 @@ window.__ModuleLoader__.load({
             const res = await fetchJson(ROUTE + '/state?workspaceId=' + encodeURIComponent(workspaceId));
             if (!alive) return;
             setData(res);
+            if (Array.isArray(res.allWorkspaces)) setAllWorkspaces(res.allWorkspaces);
             setLoadError('');
           } catch (e) {
             if (!alive) return;
@@ -5891,6 +6252,30 @@ window.__ModuleLoader__.load({
         hubOriginSetAt = 0;
       };
 
+      const handleWorkspaceSaved = (res) => {
+        setModal(null);
+        const list = asArray(res && res.workspaces);
+        const all = asArray(res && res.allWorkspaces);
+        setWorkspaces(list);
+        setAllWorkspaces(all.length > 0 ? all : list);
+        if (list.some((w) => w.id === wsIdRef.current)) {
+          setReloadKey((v) => v + 1);
+          return;
+        }
+        let saved = '';
+        try { saved = localStorage.getItem(WS_STORAGE_KEY) || ''; } catch (e) { /* ignore */ }
+        const pick = list.find((w) => w.id === saved) || list[0] || null;
+        if (pick) {
+          changeWorkspace(pick.id);
+        } else {
+          try { localStorage.removeItem(WS_STORAGE_KEY); } catch (e) { /* ignore */ }
+          wsIdRef.current = '';
+          setWorkspaceId('');
+          setData(null);
+          setLoading(false);
+        }
+      };
+
       const runAction = React.useCallback(async (action, payload, okMsg) => {
         const wsId = wsIdRef.current;
         if (!wsId) {
@@ -5904,6 +6289,7 @@ window.__ModuleLoader__.load({
           const res = await postJson('/action', { workspaceId: wsId, action, payload: payload || {} });
           setData((prev) => (prev ? Object.assign({}, prev, pickData(res)) : prev));
           if (Array.isArray(res && res.workspaces)) setWorkspaces(res.workspaces);
+          if (Array.isArray(res && res.allWorkspaces)) setAllWorkspaces(res.allWorkspaces);
           if (okMsg) showToast(okMsg, false);
           return res;
         } catch (e) {
@@ -6054,9 +6440,12 @@ window.__ModuleLoader__.load({
         });
       } else if (workspaces.length === 0) {
         body = h(Empty, {
-          title: '还没有可用工作区',
-          hint: '请先在 DSH 中打开或创建一个工作区，然后回到任务中心。',
-          children: h('div', { className: 'wh-empty-actions' }, h('button', { type: 'button', className: 'wh-btn sm', onClick: () => setReloadKey((v) => v + 1) }, '刷新')),
+          title: '还没有纳入任务中心的工作区',
+          hint: '任务中心只显示已纳入管理的工作区。请从 DSH 已有工作区中选择要纳入管理的项目；临时目录或试验仓库可以保持不纳入。',
+          children: h('div', { className: 'wh-empty-actions' },
+            h('button', { type: 'button', className: 'wh-btn sm primary', onClick: () => setModal({ type: 'workspaces' }) }, '管理工作区'),
+            h('button', { type: 'button', className: 'wh-btn sm', onClick: () => setReloadKey((v) => v + 1) }, '刷新'),
+          ),
         });
       } else if (!workspaceId) {
         body = h(Empty, { title: '请选择工作区', hint: '在顶部选择一个工作区后开始使用。' });
@@ -6082,6 +6471,8 @@ window.__ModuleLoader__.load({
           selectedReqId, onSelectReq: setSelectedReqId,
           act: runAction, busy, openTask, openMemory, openMemoryTab, openSession, clearQuery,
         });
+      } else if (tab === 'sessions') {
+        body = h(SessionsView, { state, query, openTask, openReq, openSession });
       } else if (tab === 'memory') {
         body = h(MemoryView, {
           view: memView, onViewChange: setMemView, state, modules, query,
@@ -6133,6 +6524,12 @@ window.__ModuleLoader__.load({
           globalModal = h(SettingsModal, { data, act: runAction, onClose: close });
         } else if (modal.type === 'modules') {
           globalModal = h(ModuleManagerModal, { state, act: runAction, onClose: close });
+        } else if (modal.type === 'workspaces') {
+          globalModal = h(WorkspaceManagerModal, {
+            allWorkspaces, currentWorkspaceId: workspaceId,
+            onClose: close,
+            onSaved: handleWorkspaceSaved,
+          });
         }
       }
 
@@ -6146,10 +6543,11 @@ window.__ModuleLoader__.load({
               onChange: (e) => changeWorkspace(e.target.value),
             },
               workspaces.length === 0
-                ? h('option', { value: '' }, '未找到工作区')
+                ? h('option', { value: '' }, '未纳入工作区')
                 : workspaces.map((w) => h('option', { key: w.id, value: w.id }, w.title + (w.path ? ' · ' + w.path : ''))),
             ),
           ),
+          h('button', { type: 'button', className: 'wh-btn sm ghost', onClick: () => setModal({ type: 'workspaces' }), title: '管理已纳入任务中心的工作区与模式' }, '管理工作区'),
           activeModules.length > 0
             ? h('span', { className: 'wh-ws', title: '按模块筛选任务与需求' },
                 h('span', { style: { color: 'var(--wh-muted)' } }, '模块'),
@@ -6167,7 +6565,7 @@ window.__ModuleLoader__.load({
                 h('input', {
                   value: query,
                   'aria-label': '筛选当前页签',
-                  placeholder: tab === 'memory' ? '搜索记忆标题、内容、标签…' : tab === 'requirements' ? '搜索需求编号、标题、任务…' : '搜索任务编号、标题、标签…',
+                  placeholder: tab === 'memory' ? '搜索记忆标题、内容、标签…' : tab === 'sessions' ? '搜索会话、关联任务或私有记忆…' : tab === 'requirements' ? '搜索需求编号、标题、任务…' : '搜索任务编号、标题、标签…',
                   onChange: (e) => setQuery(e.target.value),
                 }),
               )
@@ -6186,6 +6584,7 @@ window.__ModuleLoader__.load({
           [
             ['tasks', '任务', taskCount],
             ['requirements', '需求', reqCount],
+            ['sessions', '会话记录', asArray(state.sessionRecords).length],
             ['memory', '记忆', candidateCount],
             ['history', '历史', 0],
           ].map(([k, label, count]) => h('button', {
@@ -6434,6 +6833,15 @@ window.__ModuleLoader__.load({
       const [claiming, setClaiming] = React.useState(null);
       const [modal, setModal] = React.useState(null);
       const [reloadKey, setReloadKey] = React.useState(0);
+      const [v4Modal, setV4Modal] = React.useState(null);
+      const [noteText, setNoteText] = React.useState('');
+      const [noteTarget, setNoteTarget] = React.useState('');
+      const [regTitle, setRegTitle] = React.useState('');
+      const [regDesc, setRegDesc] = React.useState('');
+      const [regType, setRegType] = React.useState('feature');
+      const [regPriority, setRegPriority] = React.useState('P2');
+      const [regReq, setRegReq] = React.useState('none');
+      const [regNewReq, setRegNewReq] = React.useState('');
 
       const showToast = (text, isError) => {
         if (toastTimer.current) clearTimeout(toastTimer.current);
@@ -6630,6 +7038,81 @@ window.__ModuleLoader__.load({
           })()
         : '';
 
+      const v4Records = asArray(state.sessionRecords);
+      const v4Record = v4Records.find((r) => r.id === sessionId) || null;
+      const v4Links = asArray(state.sessionLinks).filter((l) => l.sessionId === sessionId);
+      const v4Memories = asArray(state.sessionMemories)
+        .filter((m) => m.sessionId === sessionId && !m.archivedAt)
+        .slice()
+        .sort(byUpdatedDesc);
+      const eligibleReqs = openReqs.filter((r) => ['confirmed', 'active'].includes(r.status));
+      const taskRoleFor = (taskId) => {
+        const t = idx.taskMap.get(taskId);
+        if (!t) return null;
+        if (t.executor && t.executor.sessionId === sessionId) return 'executor';
+        if (asArray(t.collaborators).some((c) => c.sessionId === sessionId)) return 'collaborator';
+        return null;
+      };
+      const noteTargets = [];
+      const seenTargets = {};
+      for (const l of v4Links) {
+        if (l.targetType === 'task' && idx.taskMap.get(l.targetId) && !seenTargets[l.targetId]) {
+          seenTargets[l.targetId] = 1;
+          noteTargets.push(idx.taskMap.get(l.targetId));
+        }
+      }
+      for (const t of mainTasks) {
+        if (!seenTargets[t.id]) { seenTargets[t.id] = 1; noteTargets.push(t); }
+      }
+      const openRegisterModal = () => {
+        const msg = v4Record && v4Record.lastMessage ? String(v4Record.lastMessage) : '';
+        const fallback = (session && session.title) || '';
+        setRegTitle((msg || fallback).slice(0, 36));
+        setRegDesc(msg);
+        setRegType('feature');
+        setRegPriority('P2');
+        setRegReq('none');
+        setRegNewReq('');
+        setV4Modal({ type: 'register-work' });
+      };
+      const submitRegisterWork = async () => {
+        if (!regTitle.trim()) { showToast('请填写任务标题', true); return; }
+        const payload = { session_id: sessionId, title: regTitle.trim(), description: regDesc.trim(), type: regType, priority: regPriority };
+        if (regReq === '__new__') {
+          if (!regNewReq.trim()) { showToast('请填写新需求标题', true); return; }
+          payload.new_requirement_title = regNewReq.trim();
+        } else if (regReq !== 'none') payload.requirement_id = regReq;
+        const res = await act('session.register_task', payload, '已登记当前工作段并绑定本会话');
+        if (res && res.task) {
+          setV4Modal(null);
+          jumpTask(res.task.id);
+        }
+      };
+      const openPrivateModal = () => {
+        setNoteText('');
+        setNoteTarget((v4Links.find((l) => l.targetType === 'task' && l.relation === 'executing') || {}).targetId || '');
+        setV4Modal({ type: 'private-note' });
+      };
+      const submitPrivateNote = async () => {
+        const content = noteText.trim();
+        if (!content) { showToast('请填写私有笔记内容', true); return; }
+        const payload = { session_id: sessionId, content, kind: 'note' };
+        if (noteTarget) payload.task_id = noteTarget;
+        const res = await act('session.add_memory', payload, '已保存为会话私有笔记');
+        if (res) setV4Modal(null);
+      };
+      const shareSessionNote = async (m) => {
+        if (!m.targetTaskId) { showToast('这条笔记还没有关联任务', true); return; }
+        await act('session.share_memory', { session_id: sessionId, id: m.id, task_id: m.targetTaskId }, '已共享到 ' + m.targetTaskId + ' 的共享笔记');
+      };
+      const proposeSessionNote = async (m) => {
+        await act('session.propose_memory', { session_id: sessionId, id: m.id }, '已提议为项目记忆候选，请到记忆页确认');
+      };
+      const ignoreThisSession = async () => {
+        if (!v4Record) { showToast('当前会话还没有进入会话台账', true); return; }
+        await act('session.ignore', { session_id: sessionId }, '已停止跟踪本次会话');
+      };
+
       const claim = async (t) => {
         if (!sessionId) {
           showToast('未识别会话，无法认领', true);
@@ -6764,6 +7247,98 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const v4LinkButtons = v4Links.map((l) => {
+        const info = SESSION_LINK_REL[l.relation] || { label: l.relation, tone: '' };
+        const target = l.targetType === 'task' ? idx.taskMap.get(l.targetId) : idx.reqMap.get(l.targetId);
+        const tip = (target ? target.title : '对象未找到') + ' · ' + info.label;
+        return h('button', {
+          key: l.id, type: 'button', className: 'wh-chip btn ' + info.tone, title: tip,
+          onClick: () => { if (l.targetType === 'task') jumpTask(l.targetId); else jumpReq(l.targetId); },
+        }, l.targetId + ' · ' + info.label);
+      });
+      const v4MemoryCards = v4Memories.map((m) => {
+        const role = m.targetTaskId ? taskRoleFor(m.targetTaskId) : null;
+        const canShare = !!(m.targetTaskId && role && !m.sharedToTaskId);
+        return h('div', { key: m.id, className: 'wh-v4-mem-card' },
+          h('div', { className: 'wh-v4-mem-top' },
+            h(Chip, { tone: 'purple' }, SESSION_MEM_KINDS[m.kind] || m.kind || '笔记'),
+            h('span', { style: { fontFamily: 'var(--wh-mono)', fontSize: '10px', color: 'var(--wh-muted)' } }, m.id),
+            m.inheritedFrom ? h(Chip, { tone: 'amber' }, '继承自 ' + shortId(m.inheritedFrom)) : null,
+            m.targetTaskId ? h('span', { className: 'wh-v4-em' }, '关联 ' + m.targetTaskId) : null,
+            m.sharedToTaskId ? h(Chip, { tone: 'accent' }, '已共享 ' + m.sharedToTaskId) : null,
+            m.candidateMemoryId ? h(Chip, { tone: 'amber' }, '候选 ' + m.candidateMemoryId) : null,
+          ),
+          h('div', { className: 'wh-v4-mem-text' }, m.content),
+          h('div', { className: 'wh-v4-mem-actions' },
+            canShare ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => shareSessionNote(m) }, '共享到 ' + m.targetTaskId) : null,
+            !m.candidateMemoryId ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => proposeSessionNote(m) }, '提议为项目记忆') : null,
+            (m.targetTaskId && !role && !m.sharedToTaskId) ? h('span', { className: 'wh-v4-em' }, '只读引用 / Fork 不能共享') : null,
+          ),
+        );
+      });
+      const v4BlockNode = h('div', { className: 'wh-v4-block' },
+        h('div', { className: 'wh-v4-head' }, '会话台账与关联',
+          h('span', { className: 'hint' }, v4Record ? (v4Record.ignored ? '已不跟踪 · ' : '持续记录 · ') + (v4Record.modeAtStart === 'auto' ? '自动记录' : '手动') : '尚未建立会话台账'),
+        ),
+        v4LinkButtons.length > 0
+          ? h('div', { className: 'wh-v4-links' }, v4LinkButtons)
+          : h('div', { className: 'wh-v4-em' }, '本会话暂无任务/需求关联。询问不会自动创建任务；实际工作再登记或认领。'),
+        h('div', { className: 'wh-v4-mem-actions', style: { marginTop: '8px' } },
+          h('button', { type: 'button', className: 'wh-btn xs primary', disabled: busy || !workspaceId, onClick: openRegisterModal, title: '只登记当前工作段，不会把整条会话变成任务' }, '登记当前工作段…'),
+          h('button', { type: 'button', className: 'wh-btn xs', disabled: busy || !workspaceId, onClick: openPrivateModal }, '＋ 私有笔记'),
+          v4Record && !v4Record.ignored ? h('button', { type: 'button', className: 'wh-btn xs ghost', disabled: busy, onClick: ignoreThisSession }, '不跟踪') : null,
+        ),
+        h('div', { className: 'wh-v4-note' }, h('b', {}, '边界：'), '同一会话可关联多个任务；只有一个当前执行者，协作者可补共享笔记但不能提交结果。Fork 继承私有记忆可写副本与只读任务关联，不继承执行权。'),
+        h('div', { className: 'wh-v4-head', style: { marginTop: '10px' } }, '会话私有记忆', h('span', { className: 'hint' }, v4Memories.length + ' 条 · 其他会话不可见')),
+        v4Memories.length > 0 ? h('div', {}, v4MemoryCards) : h('div', { className: 'wh-v4-em' }, '暂无私有记忆。可把发现、决策或待办保存为仅本会话可见的笔记，再决定是否共享到任务或提议为项目候选。'),
+      );
+
+      let v4ModalNode = null;
+      if (v4Modal && v4Modal.type === 'register-work') {
+        v4ModalNode = h(Dialog, {
+          title: '登记当前工作段', subtitle: '当前会话 · 只登记这一段工作，不把整条会话变成任务',
+          onClose: () => setV4Modal(null), width: 560,
+          footer: [
+            h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: () => setV4Modal(null) }, '取消'),
+            h('button', { key: 'create', type: 'button', className: 'wh-btn primary', disabled: busy || !regTitle.trim(), onClick: submitRegisterWork }, '创建任务并开始'),
+          ],
+        },
+          h('div', { className: 'wh-form-note' }, '登记后只创建这一段工作的任务并绑定当前会话为执行者；之前的询问、引用和其他任务保留。只能关联已确认/进行中的需求或明确新建需求。'),
+          h(Field, { label: '任务标题', required: true }, h('input', { className: 'wh-input', value: regTitle, onChange: (e) => setRegTitle(e.target.value), placeholder: '一句话说明这段工作要做什么' })),
+          h(Field, { label: '目标 / 描述' }, h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: regDesc, onChange: (e) => setRegDesc(e.target.value), placeholder: '默认来自本会话最近一条用户消息，可修改' })),
+          h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+            h(Field, { label: '类型', className: 'wh-v4-field' }, h('select', { className: 'wh-input', value: regType, onChange: (e) => setRegType(e.target.value) },
+              [['feature', '功能'], ['bug', '缺陷'], ['research', '调研'], ['refactor', '重构'], ['docs', '文档'], ['chore', '杂务']].map(([v, l]) => h('option', { key: v, value: v }, l)),
+            )),
+            h(Field, { label: '优先级', className: 'wh-v4-field' }, h('select', { className: 'wh-input', value: regPriority, onChange: (e) => setRegPriority(e.target.value) },
+              ['P0', 'P1', 'P2', 'P3'].map((v) => h('option', { key: v, value: v }, v)),
+            )),
+          ),
+          h(Field, { label: '所属需求' }, h('select', { className: 'wh-input', value: regReq, onChange: (e) => setRegReq(e.target.value) },
+            h('option', { value: 'none' }, '不关联需求'),
+            eligibleReqs.map((r) => h('option', { key: r.id, value: r.id }, r.id + ' · ' + r.title + '（' + (REQ_STATUS[r.status] && REQ_STATUS[r.status].label || r.status) + '）')),
+            h('option', { value: '__new__' }, '＋ 新建需求并归入…'),
+          )),
+          regReq === '__new__' ? h(Field, { label: '新需求标题', required: true }, h('input', { className: 'wh-input', value: regNewReq, onChange: (e) => setRegNewReq(e.target.value), placeholder: '比如：导出稳定性改进' })) : null,
+        );
+      } else if (v4Modal && v4Modal.type === 'private-note') {
+        v4ModalNode = h(Dialog, {
+          title: '新增会话私有笔记', subtitle: '当前会话 · 默认只有本会话可见',
+          onClose: () => setV4Modal(null), width: 520,
+          footer: [
+            h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: () => setV4Modal(null) }, '取消'),
+            h('button', { key: 'save', type: 'button', className: 'wh-btn primary', disabled: busy || !noteText.trim(), onClick: submitPrivateNote }, '保存私有笔记'),
+          ],
+        },
+          h('div', { className: 'wh-form-note' }, '会话记忆默认私有，不会进入项目记忆，也不会自动共享给其他会话。保存后可选择共享到关联任务，或提议为项目记忆候选（需用户确认）。'),
+          h(Field, { label: '笔记内容', required: true }, h('textarea', { className: 'wh-input wh-textarea', rows: 4, value: noteText, onChange: (e) => setNoteText(e.target.value), placeholder: '记录发现、临时决定、待办或存疑…' })),
+          h(Field, { label: '关联任务（可选）' }, h('select', { className: 'wh-input', value: noteTarget, onChange: (e) => setNoteTarget(e.target.value) },
+            h('option', { value: '' }, '不关联任务'),
+            noteTargets.map((t) => h('option', { key: t.id, value: t.id }, t.id + ' · ' + t.title)),
+          )),
+        );
+      }
+
       let scrollContent = null;
       if (!data && loading) {
         scrollContent = h('div', { className: 'wh-tab-loading' }, '正在加载本会话任务…');
@@ -6778,6 +7353,7 @@ window.__ModuleLoader__.load({
             '同步失败：' + error + ' ',
             h('button', { type: 'button', className: 'wh-btn xs', style: { marginLeft: '4px' }, onClick: () => { setError(''); setReloadKey((v) => v + 1); } }, '重试'),
           ) : null,
+          v4BlockNode,
 
           h('div', { className: 'wh-section-label' }, '可认领 · ' + claimable.length + ' · 等待会话或子代理接取'),
           activeModules.length > 0 && claimableAll.length > 0
@@ -6843,6 +7419,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'wh-tab-note' }, '点「认领」后任务归本会话执行；子代理由主会话指派。'),
           h('button', { type: 'button', className: 'wh-btn linklike', onClick: openHub }, '打开任务中心 ↗'),
         ),
+        v4ModalNode,
         modalNode,
         toastNode,
       );

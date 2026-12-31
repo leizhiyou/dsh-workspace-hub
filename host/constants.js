@@ -108,6 +108,21 @@ export const MEMORY_STATUS_LABELS = {
 
 export const DEFAULT_SETTINGS = { autoCleanup: true };
 
+export const WORKSPACE_MODES = {
+  manual: '手动',
+  auto: '自动记录',
+};
+
+export const SESSION_MEMORY_KINDS = {
+  finding: '发现',
+  decision: '决策',
+  todo: '待办',
+  question: '存疑',
+  note: '笔记',
+};
+
+export const SESSION_LINK_RELATIONS = ['reference', 'created', 'executing', 'collaborator', 'inherited'];
+
 export class HubError extends Error {
   constructor(message, code = 'HUB_ERROR', status = 400) {
     super(message);

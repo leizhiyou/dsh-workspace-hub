@@ -195,6 +195,9 @@ export function installRequirementActions(HubService) {
         requirementId: req.id,
         moduleId: req.moduleId || undefined,
       });
+      if (req.sourceSessionId && typeof this.recordRequirementLink === 'function') {
+        this.recordRequirementLink(c, req, 'created', { sessionId: req.sourceSessionId, source: 'requirement' });
+      }
       return { requirement: this.compactRequirement(state, req) };
     },
 

@@ -11,7 +11,7 @@ export function dataRoot() {
 }
 
 const DB_FILE = 'hub.sqlite';
-const SCHEMA_VERSION = '2';
+const SCHEMA_VERSION = '3';
 const EVENT_LIMIT = 3000;
 
 function stampForFile(date = new Date()) {
@@ -51,12 +51,16 @@ export function emptyState(workspaceId) {
     createdAt: at,
     updatedAt: at,
     revision: 0,
-    counters: { R: 0, T: 0, W: 0, TM: 0, M: 0, E: 0 },
+    counters: { R: 0, T: 0, W: 0, TM: 0, M: 0, E: 0, SM: 0, TN: 0 },
     modules: [],
     requirements: [],
     tasks: [],
     memories: [],
     taskMemories: [],
+    sessionRecords: [],
+    sessionLinks: [],
+    sessionMemories: [],
+    taskNotes: [],
     events: [],
   };
 }
@@ -74,6 +78,10 @@ function normalizeState(state, workspaceId) {
     tasks: Array.isArray(state.tasks) ? state.tasks : [],
     memories: Array.isArray(state.memories) ? state.memories : [],
     taskMemories: Array.isArray(state.taskMemories) ? state.taskMemories : [],
+    sessionRecords: Array.isArray(state.sessionRecords) ? state.sessionRecords : [],
+    sessionLinks: Array.isArray(state.sessionLinks) ? state.sessionLinks : [],
+    sessionMemories: Array.isArray(state.sessionMemories) ? state.sessionMemories : [],
+    taskNotes: Array.isArray(state.taskNotes) ? state.taskNotes : [],
     events: Array.isArray(state.events) ? state.events : [],
   };
 }
@@ -142,6 +150,26 @@ const COLLECTIONS = {
     cols: ['task_id', 'updated_at'],
     values: (x) => [nullable(x.taskId), nullable(x.updatedAt)],
   },
+  sessionRecords: {
+    table: 'session_records',
+    cols: ['updated_at', 'archived_at', 'ignored'],
+    values: (x) => [nullable(x.updatedAt), nullable(x.archivedAt), x.ignored ? 1 : 0],
+  },
+  sessionLinks: {
+    table: 'session_links',
+    cols: ['session_id', 'target_type', 'target_id', 'relation', 'updated_at'],
+    values: (x) => [nullable(x.sessionId), nullable(x.targetType), nullable(x.targetId), nullable(x.relation), nullable(x.updatedAt)],
+  },
+  sessionMemories: {
+    table: 'session_memories',
+    cols: ['session_id', 'task_id', 'candidate_id', 'updated_at', 'archived_at'],
+    values: (x) => [nullable(x.sessionId), nullable(x.targetTaskId), nullable(x.candidateMemoryId), nullable(x.updatedAt), nullable(x.archivedAt)],
+  },
+  taskNotes: {
+    table: 'task_notes',
+    cols: ['task_id', 'author_session_id', 'updated_at'],
+    values: (x) => [nullable(x.taskId), nullable(x.authorSessionId), nullable(x.updatedAt)],
+  },
   events: {
     table: 'events',
     cols: ['type', 'action', 'level', 'at', 'task_id', 'requirement_id', 'memory_id', 'module_id', 'session_id'],
@@ -172,6 +200,11 @@ function schemaSql() {
     CREATE TABLE IF NOT EXISTS hub_meta (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS workspace_modes (
+      workspace_id TEXT PRIMARY KEY,
+      mode TEXT NOT NULL,
+      updated_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS workspaces (
       workspace_id TEXT PRIMARY KEY,
@@ -240,6 +273,46 @@ function schemaSql() {
       updated_at TEXT,
       PRIMARY KEY (workspace_id, id)
     );
+    CREATE TABLE IF NOT EXISTS session_records (
+      workspace_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      data_json TEXT NOT NULL,
+      updated_at TEXT,
+      archived_at TEXT,
+      ignored INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (workspace_id, id)
+    );
+    CREATE TABLE IF NOT EXISTS session_links (
+      workspace_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      data_json TEXT NOT NULL,
+      session_id TEXT,
+      target_type TEXT,
+      target_id TEXT,
+      relation TEXT,
+      updated_at TEXT,
+      PRIMARY KEY (workspace_id, id)
+    );
+    CREATE TABLE IF NOT EXISTS session_memories (
+      workspace_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      data_json TEXT NOT NULL,
+      session_id TEXT,
+      task_id TEXT,
+      candidate_id TEXT,
+      updated_at TEXT,
+      archived_at TEXT,
+      PRIMARY KEY (workspace_id, id)
+    );
+    CREATE TABLE IF NOT EXISTS task_notes (
+      workspace_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      data_json TEXT NOT NULL,
+      task_id TEXT,
+      author_session_id TEXT,
+      updated_at TEXT,
+      PRIMARY KEY (workspace_id, id)
+    );
     CREATE TABLE IF NOT EXISTS events (
       workspace_id TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -269,6 +342,12 @@ function schemaSql() {
     CREATE INDEX IF NOT EXISTS idx_memories_ws_source_task ON memories(workspace_id, source_task_id);
     CREATE INDEX IF NOT EXISTS idx_memories_ws_source_req ON memories(workspace_id, source_requirement_id);
     CREATE INDEX IF NOT EXISTS idx_task_memories_task ON task_memories(workspace_id, task_id);
+    CREATE INDEX IF NOT EXISTS idx_session_records_ws_updated ON session_records(workspace_id, updated_at);
+    CREATE INDEX IF NOT EXISTS idx_session_links_ws_session ON session_links(workspace_id, session_id);
+    CREATE INDEX IF NOT EXISTS idx_session_links_ws_target ON session_links(workspace_id, target_type, target_id);
+    CREATE INDEX IF NOT EXISTS idx_session_memories_ws_session ON session_memories(workspace_id, session_id);
+    CREATE INDEX IF NOT EXISTS idx_session_memories_ws_task ON session_memories(workspace_id, task_id);
+    CREATE INDEX IF NOT EXISTS idx_task_notes_ws_task ON task_notes(workspace_id, task_id);
     CREATE INDEX IF NOT EXISTS idx_events_ws_at ON events(workspace_id, at);
     CREATE INDEX IF NOT EXISTS idx_events_ws_type ON events(workspace_id, type);
     CREATE INDEX IF NOT EXISTS idx_events_ws_task ON events(workspace_id, task_id);
@@ -406,7 +485,7 @@ function ensureLegacyMigrated(db, root) {
     for (const { state } of loaded) insertAllRows(db, state);
     for (const { file, state } of loaded) {
       const { state: actual } = readState(db, state.workspaceId);
-      const sameShape = ['modules', 'requirements', 'tasks', 'memories', 'taskMemories', 'events'].every((key) => JSON.stringify(actual[key]) === JSON.stringify(state[key]));
+      const sameShape = ['modules', 'requirements', 'tasks', 'memories', 'taskMemories', 'sessionRecords', 'sessionLinks', 'sessionMemories', 'taskNotes', 'events'].every((key) => JSON.stringify(actual[key]) === JSON.stringify(state[key]));
       const counterKeys = new Set([...Object.keys(actual.counters || {}), ...Object.keys(state.counters || {})]);
       const sameCounters = [...counterKeys].every((k) => Number(actual.counters[k] || 0) === Number(state.counters[k] || 0));
       const sameMeta = actual.revision === (Number(state.revision) || 0) && sameCounters;
@@ -420,6 +499,33 @@ function ensureLegacyMigrated(db, root) {
     throw new Error(`${error?.message || error} (backup kept at ${backupDir})`);
   }
   for (const file of files) rmQuiet(path.join(wsDir, file));
+}
+
+function migrateV2ToV3(db) {
+  // schemaSql() has already created the v3 tables/indexes. v2 data is carried
+  // through untouched; only the schema marker and workspace defaults change.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    setMeta(db, 'schema_version', SCHEMA_VERSION);
+    setMeta(db, 'schema_migrated_at', nowIso());
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw error;
+  }
+}
+
+function ensureWorkspaceModesInitialized(db) {
+  if (getMeta(db, 'workspace_modes_initialized')) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('INSERT OR IGNORE INTO workspace_modes (workspace_id, mode, updated_at) SELECT workspace_id, ?, ? FROM workspaces').run('manual', nowIso());
+    setMeta(db, 'workspace_modes_initialized', nowIso());
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw error;
+  }
 }
 
 function getDb() {
@@ -443,11 +549,16 @@ function getDb() {
     db.exec(schemaSql());
     const version = getMeta(db, 'schema_version');
     if (version !== undefined && version !== SCHEMA_VERSION) {
-      throw new Error(`workspace-hub: hub.sqlite schema version ${version} is not supported by this plugin build (expects ${SCHEMA_VERSION}). Backup and migrate explicitly.`);
+      if (version === '2') {
+        migrateV2ToV3(db);
+      } else {
+        throw new Error(`workspace-hub: hub.sqlite schema version ${version} is not supported by this plugin build (expects ${SCHEMA_VERSION}). Backup and migrate explicitly.`);
+      }
     }
     dbRoot = root;
     dbHandle = db;
     ensureLegacyMigrated(db, root);
+    ensureWorkspaceModesInitialized(db);
     return db;
   } catch (error) {
     try { db.close(); } catch { /* ignore */ }
@@ -474,6 +585,10 @@ export async function saveState(state) {
   state.tasks = Array.isArray(state.tasks) ? state.tasks : [];
   state.memories = Array.isArray(state.memories) ? state.memories : [];
   state.taskMemories = Array.isArray(state.taskMemories) ? state.taskMemories : [];
+  state.sessionRecords = Array.isArray(state.sessionRecords) ? state.sessionRecords : [];
+  state.sessionLinks = Array.isArray(state.sessionLinks) ? state.sessionLinks : [];
+  state.sessionMemories = Array.isArray(state.sessionMemories) ? state.sessionMemories : [];
+  state.taskNotes = Array.isArray(state.taskNotes) ? state.taskNotes : [];
   const db = getDb();
   let snap = snapshots.get(state.workspaceId);
   if (!snap) {
@@ -562,6 +677,40 @@ export async function saveSettings(settings) {
 
 export function verKey(workspaceId) {
   return crypto.createHash('sha1').update(`ver:${String(workspaceId)}`).digest('hex');
+}
+
+export function listWorkspaceModes() {
+  const db = getDb();
+  const rows = db.prepare('SELECT workspace_id, mode, updated_at FROM workspace_modes ORDER BY workspace_id').all();
+  const out = {};
+  for (const row of rows) out[row.workspace_id] = { mode: row.mode, updatedAt: row.updated_at };
+  return out;
+}
+
+export function getWorkspaceMode(workspaceId) {
+  const db = getDb();
+  const row = db.prepare('SELECT mode FROM workspace_modes WHERE workspace_id = ?').get(String(workspaceId || ''));
+  return row ? row.mode : null;
+}
+
+export function setWorkspaceModes(changes) {
+  const db = getDb();
+  const now = nowIso();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const upsert = db.prepare(`INSERT INTO workspace_modes (workspace_id, mode, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(workspace_id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at`);
+    const remove = db.prepare('DELETE FROM workspace_modes WHERE workspace_id = ?');
+    for (const [workspaceId, mode] of Object.entries(changes || {})) {
+      if (mode === null || mode === undefined || mode === 'off' || mode === '') remove.run(String(workspaceId));
+      else upsert.run(String(workspaceId), String(mode), now);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw error;
+  }
+  return listWorkspaceModes();
 }
 
 export async function backupDatabase() {

@@ -4,7 +4,9 @@
 
 本插件是本地 DSH bundle：Host 端提供工作区级任务中心的数据、状态机、派发与清理、Agent 工具和 UI 的 HTTP 接口；Client 端通过 DSH 已有扩展槽位加入界面，不替换宿主界面。
 
-- 包名：`@local/dsh-workspace-hub`，版本 `0.3.0`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
+> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准。
+
+- 包名：`@local/dsh-workspace-hub`，版本 `0.4.0`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
 - Host 入口：`host/index.js`（`inject = tools, webServer, workspaceRegistry, sessionController, agents, systemPrompt`；worktree 与 sessionSearch 等能力通过 `ctx.get` 可选获取）
 - Client 入口：`client.js`（`window.__ModuleLoader__.load`，只 `require('react')`）
 - 协议：`GET /workspace-hub-6b1e/state[?workspaceId=...]`；`POST /workspace-hub-6b1e/action`、`POST /search`、`POST /backup`、`POST /export`（POST 必须带 `x-workspace-hub: 1` 且为同源请求；路由默认复用 DSH 认证）
@@ -14,16 +16,19 @@
 | 文件 | 职责 |
 |---|---|
 | `host/constants.js` | 路由、任务类型与默认节点模板、状态标签、错误类型、`STORE_VERSION = 1` |
-| `host/store.js` | `%DSH_HOME%\workspace-hub` 下的存储：SQLite `hub.sqlite`（`node:sqlite`）、`settings.json`、旧 JSON 迁移、在线备份、JSON 导出 |
+| `host/store.js` | `%DSH_HOME%\workspace-hub` 下的存储：SQLite `hub.sqlite`（`node:sqlite`，schema v3，v2→v3 自动迁移）、`settings.json`、旧 JSON 迁移、在线备份、JSON 导出、工作区模式 |
 | `host/service.js` | `HubService` 读侧与调度：工作区解析、串行写锁、`getFullState`（含存储信息、`state.routing` 与归一化的需求验收顺序）、需求任务排序 `requirementTaskOrder`、看板筛选、事件过滤、历史检索、路由建议、通知队列 |
 | `host/actions-shared.js` | 节点推进、记忆生成/引用、交接包、Agent 会话工具、worktree 绑定/清理/恢复、`createTaskWorktree`（分支名避让）与 `enterTaskWorktree`（复用既有 worktree）、任务清理 |
 | `host/actions-requirements.js` | 模块与需求 CRUD 及需求状态机、收口检查、三栏总结候选记忆、需求级 `acceptanceGuide` / `acceptanceOrder` 校验与保存 |
 | `host/actions-tasks.js` | 任务 CRUD、认领/指派/独立会话/子代理/并入、缺陷回归 `reportRegression`、节点、提交/验收/退回、重开/取消/失败/重试、归档、清理、检查项、验收步骤（`setAcceptance` / `toggleAcceptanceStep`）与锁定/清空规则 |
 | `host/actions-memory.js` | 记忆的记住/提议/确认/编辑/替代/归档/恢复与设置更新 |
+| `host/actions-sessions.js` | v4：会话台账与关联、会话私有记忆、任务共享笔记、协作者、C 登记工作段与窄 B 内部动作、Fork 前缀识别与继承 |
+| `host/session-bridge.js` | v4 Host 事件接线：`agent/created` 注册 per-agent 记忆简报；`agent/pre-step` 记录用户轮次并刷新简报；`tools/result` 窄 B 兜底；镜像归档/恢复状态 |
 | `host/http.js` | 上述 HTTP 路由，接收 UI 请求并负责统一错误响应 |
-| `host/tools.js` | Agent 工具：`hub_board`、`hub_requirement`、`hub_task`、`hub_memory`、`hub_module`、`hub_timeline`、`hub_history`、`hub_route`；`hub_task` / `hub_requirement` 暴露验收指引字段 |
+| `host/tools.js` | Agent 工具：`hub_board`、`hub_requirement`、`hub_task`、`hub_session`、`hub_memory`、`hub_module`、`hub_timeline`、`hub_history`、`hub_route`；`hub_task` / `hub_requirement` 暴露验收指引字段，`hub_task` 支持任务笔记与协作者，`hub_session` 处理私有记忆/共享/提议 |
 | `host/index.js` | 插件组合：安装各动作、路由、工具和系统提示补充（提示中引导先 `hub_board`，派发建议用 `hub_route`） |
 | `tests/acceptance.test.mjs` | 验收指引 Host 回归（临时隔离 `DSH_HOME`，不读写真实数据）；`node tests/acceptance.test.mjs` 可复跑 |
+| `tests/v4.test.mjs` | v4 Host、会话桥、记忆权限、协作者、Fork 与事件接线回归；`node tests/v4.test.mjs` 可复跑 |
 
 ### 工作区解析
 
@@ -44,7 +49,7 @@
 
 - 计数器生成 `R-xx / T-xx / W-xx / TM-xx / M-xx / E-xxxx`；不重用编号。
 - 事件只追加，每个工作区保留最近 3000 条；`events` 同时驱动时间线、任务/需求/记忆的活动记录与收口检查。`getFullState` 只下发最近 800 条。
-- **SQLite schema v2**（`hub_meta.schema_version = '2'`）：
+- **SQLite schema v2**（v0.3 基线；v0.4 已升到 schema v3，新增内容见第 8 节）：
   - `hub_meta(key, value)`：`schema_version`、`legacy_migrated_at`。
   - `workspaces(workspace_id PK, revision, counters_json, created_at, updated_at)`。
   - `modules`、`requirements`、`tasks`、`memories`、`task_memories`、`events`：每表 `workspace_id` + `id` 复合主键、`data_json` 完整实体，并冗余常用查询列：
@@ -55,7 +60,7 @@
     - `events`：`type, action, level, at, task_id, requirement_id, memory_id, module_id, session_id`
     - `modules`：`archived_at, updated_at`
   - 为工作区+状态/模块/需求/来源/执行会话/更新时间/关联回归等建立索引。
-- 连接打开时设置 `journal_mode=WAL`、`synchronous=FULL`、`busy_timeout=5000`、`foreign_keys=ON`，并校验 schema 版本（不匹配时拒绝启动，不自动降级/破坏数据）。
+- 连接打开时设置 `journal_mode=WAL`、`synchronous=FULL`、`busy_timeout=5000`、`foreign_keys=ON`，并校验 schema 版本（v0.4 可自动把 v2 升到 v3；其他不支持的版本拒绝启动，不自动降级/破坏数据）。
 - 写入流程：按工作区加锁 → 读取状态 → 执行动作 → `saveState`（`revision + 1`、事件裁剪；在一个 `BEGIN IMMEDIATE` 事务中按快照做增量的 UPSERT/删除）→ 刷新待发通知。失败时抛出 `HubError`，事务回滚，不落半截状态。
 - **旧 JSON 迁移**：`ensureLegacyMigrated` 在首次打开数据库且未记录迁移时运行。若 `workspaces/*.json` 非空：先复制到 `backups/legacy-json-<stamp>/`（连同 `settings.json`），再事务导入每个文件并按实体数组、计数器、`revision` 逐项校验；全部一致才写入 `schema_version` / `legacy_migrated_at` 并删除旧 JSON。任一文件坏 JSON、缺少 `workspaceId` 或校验不一致都会回滚，且原文件保留。若数据库已有工作区数据而旧 JSON 仍在，则拒绝猜测并报错。
 - **仍不全量入库**：DSH 会话与消息、工作区注册表、worktree 实体与 Git 仓库、附件与文件、模型设置保持原归属；Hub 的 `settings.json`、备份（`backups/`）与导出（`exports/`）仍是文件。`storageInfo()` 暴露 `backend:'sqlite'`、`file`、`schemaVersion`、`legacyMigratedAt`，随 `GET /state` 返回并显示在设置弹窗。
@@ -145,8 +150,8 @@
 
 ## 5. HTTP 接口
 
-- `GET /state`：返回 `{ ok, version: '0.3.0', workspaces: [{id,title,path}] }`；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间）。
-- `POST /action`：`{ workspaceId, action, payload }`；需要请求头 `x-workspace-hub: 1`；返回完整状态加 `result`；动作名以 `module.`、`requirement.`、`task.`、`memory.`、`settings.` 开头，对应 Host 方法（新增 `task.report_regression`、`task.set_acceptance`、`task.toggle_acceptance_step`；`requirement.update` 支持 `acceptance_guide` / `acceptance_order`；`task.create` / `task.update` 支持 `acceptance_steps` / `acceptance_note`）。
+- `GET /state`：返回 `{ ok, version: '0.4.0', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
+- `POST /action`：`{ workspaceId, action, payload }`；需要请求头 `x-workspace-hub: 1`；返回完整状态加 `result`；动作名以 `module.`、`requirement.`、`task.`、`memory.`、`session.`、`settings.` 开头，对应 Host 方法（v0.3 的验收动作/字段保留；v0.4 新增 `task.add_note/add_collaborator/remove_collaborator` 与 `session.turn/ignore/add_memory/propose_memory/share_memory/register_task/auto_task/set_archived/resolve_fork`）。
 - `POST /search`：`{ workspaceId, query, limit?, fields?, module_id?, time_range?, from?, to?, include_archived? }`；需要请求头 `x-workspace-hub: 1`；`time_range` 为 `24h / 7d / 30d`（或 `all`）；若给出数值 `from` / `to`（毫秒时间戳，均为闭区间边界）则优先按 `eventTime` 范围过滤；`include_archived` 默认包含归档会话（传 `false` 排除），`fields` 限 `title / prompt / response / thinking / tool-call / tool-result`。返回命中条目（标题、cwd、时间、归档标记、`match` 的片段/字段/序号/高亮、`relations`：关联任务/需求/模块/记忆、`hasMore`、`complete`、`available`）。
 - `POST /backup`：需要 `x-workspace-hub: 1`；忽略请求体；返回 `{ ok: true, backup: { file, at, size } }`。
 - `POST /export`：需要 `x-workspace-hub: 1`；请求体 `{ workspaceId }`（必填且工作区必须存在）；返回 `{ ok: true, export: { file, at, size, workspaceId } }`。
@@ -207,3 +212,55 @@
 - 缺陷回归弹窗在 UI 上未用真实已完成任务实机走完（后端/工具/持久化测试通过）。
 - Host 写锁与 SQLite 连接按单个 DSH Host 进程设计，不支持多个 DSH Host 进程并发写同一个 `hub.sqlite`。
 - 插件卸载不会自动删除 `%DSH_HOME%\workspace-hub` 下的数据库、备份与导出；如需重置请先备份。旧的 v1 JSON 文件若曾被手动保留在别处，插件不会再次自动导入（迁移标记已写入 `hub_meta`）。
+
+## 8. v0.4 工作区纳管、会话桥与记忆协同
+
+### 8.1 工作区纳管与 HTTP
+
+- `workspace_modes` 是全局表：`workspace_id`、`mode(manual|auto)`、`updated_at`。没有记录即“未纳入”。`schema v2→v3` 自动迁移时，只为已有 `workspaces` 行补 `manual`；后续新建的 DSH 工作区没有记录。
+- `GET /state`（不带 `workspaceId`）返回 `workspaces`（仅已纳入）和 `allWorkspaces`（全部 DSH 工作区及模式，用于管理弹窗）。`GET /state?workspaceId=...` 也带 `allWorkspaces` 和 `workspace.mode`。
+- `POST /workspace-modes`，body `{ modes: { [workspaceId]: 'manual'|'auto'|null } }`；`null` 表示移出管理。返回 `workspaces`/`allWorkspaces`。移出只删模式行，不删任何任务中心数据。
+- `HubService.handleAction`、`getFullState`、`boardForWorkspace`、`searchHistory` 都先要求工作区已纳入；Agent 对未纳入工作区调用工具时会得到 `workspace/not-managed`。UI 的工作区选择器只显示已纳入项。
+- 管理弹窗单页完成「已纳入列表 + 新增工作区」：只列出未纳入项，可多选纳入，新增默认 `manual`；保存一次性提交变更；没有批量设置按钮。
+
+### 8.2 会话台账、关联与任务产生
+
+- 新增表：`session_records`（`id=sessionId`，标题/最后消息/轮次/模式/跟踪/归档/Fork 信息）、`session_links`（每个目标一条，`sessionId|targetType:targetId`，关系 `reference/created/executing/collaborator/inherited`，轮次锚点/轮次集合）、`session_memories`（`SM-xx`）、`task_notes`（`TN-xx`）；`tasks` 的 data_json 新增 `sourceTurn/sourceSessionTitle/collaborators` 等字段（按需）。
+- `session-bridge.js`：
+  - `agent/created`：对已纳入工作区中的顶层普通会话（非 subagent/side/rewind）注册 agent 级 systemPrompt 记忆简报；Fork/普通会话均可；Hub 派发任务会话不记录台账但可得到简报。
+  - `agent/pre-step`：只取 `source.kind==='user'` 且带文本的消息，调用 `session.turn` 去重逐条记入台账；解析 `T-xx`/`R-xx` 为只读引用。每轮 step 前都刷新简报，手输普通询问不会创建任务。
+  - `tools/result`：仅对无执行/创建类任务关联、模型未登记、会话尚无工作链接的顶层普通非 Fork 会话，在成功的 `write`/`edit`/`apply_patch`/`str_replace_editor`（非 view）调用后，延迟调用 `session.auto_task`（窄 B）。`bridgeAutoTask` 再次校验 auto 模式、会话存在且未忽略/归档、非 Fork、非 Hub 派发、无工作关联；成功后调用登记逻辑，只创建第一项任务。之后由台账链接阻止再次触发。
+  - `workspace/session-archived` / `workspace/session-unarchiving` 异步同步台账归档状态；归档后不再追加。
+  - `session.turn` 对 auto 工作区首轮建台账；手动工作区不自动建台账，但显式认领/登记/写私有记忆已建立台账后，后续用户消息继续记录。Hub 派发任务会话与子代理不自动新建台账。
+- A：`task.create` 在模型从会话调用时绑定 `sourceSessionId`/`sourceTurn` 并写 `created` 关联；`task.claim` 升级为 `executing` 并转移唯一执行者。系统提示要求实际工作请求时 create 后立即 claim；确认/询问不得创建或认领。
+- C：`session.register_task` 为一段当前工作建立任务并认领给该会话；可关联已确认/进行中需求或显式新建需求（新建需求自动确认并开始，以满足现有任务归属状态机）；`task.add_collaborator` 由用户或执行者添加协作者。
+- `recordTaskLink` 在任务执行者变化时把旧执行者的 `executing` 关联降为 `reference`；`collaborators` 与执行者互斥；协作者不获得提交权（沿用 `assertExecutor`）。初始化时为旧库中“普通用户会话作为执行者”的任务补台账/执行关联（不补子代理与 Hub 自动会话）。
+
+### 8.3 记忆分层与权限
+
+- 会话私有记忆（SM）：`session.add_memory` / `session.propose_memory` / `session.share_memory` / `session.ignore`。Agent 只能操作自己的会话；普通用户可从 UI 以会话身份操作。私有笔记默认不注入其他会话。
+- 任务共享笔记（TN）：`task.add_note`；Agent 需为该任务执行者或协作者；用户可直接以“用户”身份补充。提交任务时沿用 `finalizeTaskMemory` 生成正式 TM；交接包 `buildHandoff` 会带上最近共享笔记和已有 TM，会话记忆简报也会带上关联任务的 TM/共享笔记。
+- 项目记忆（W）：会话/任务笔记提议产生 `candidate`（记录 `sourceSessionId/sourceTurn/sourceSessionMemoryId`）；`memory.confirm` 后 `active`。`sessionMemoryBrief` 只取 `active` 且范围匹配项目记忆，并带当前会话自己的私有记忆与关联任务 TM/笔记；候选与其他会话私有记忆不注入。`memory.propose` 支持 `source_session_id/source_turn/source_session_memory_id`。
+- 权限：会话/任务私有与协作者规则在动作层按 `sessionId` 校验；没有独立用户账户/角色系统，本地能访问 `hub.sqlite` 或调用 UI HTTP 的人视为管理员。任务协同权限沿用现有 `assertExecutor`，协作者不能提交/改状态。
+
+### 8.4 Fork 继承
+
+- 普通 Fork 的 header 不保留来源会话 ID（0.4.0-rc.2 实测契约）。子会话进入时 `session.resolve_fork` 用其 `inheritedEventCount` 对应的前缀事件哈希，与当前在线、已有台账的会话逐一比较，唯一匹配时才继承；找不到/多个匹配时保留“来源待识别”，不做猜测。
+- 继承时把父会话未归档私有记忆复制成子会话的新 SM（`inheritedFrom/inheritedFromMemoryId`，重置共享/候选引用），任务与需求关联以 `inherited` 只读复制（保留来源关系 `inheritedFromRelation`），不改变任务执行者，也不会复制任务笔记或项目记忆（它们按实时共享范围读取）。
+- 子会话自己的私有笔记/后续变更不会回写父会话；父会话后续私有笔记也不会自动进入已存在的 Fork 快照。`resolve_fork` 也接受 `parent_session_id` 作为显式来源（服务层能力；当前 UI 未提供手动选父入口）。
+
+### 8.5 客户端界面
+
+- HubPage 增加 `allWorkspaces` 与「管理工作区」弹窗；只是纳入/模式/移出，不创建/删除 DSH 工作区。没有已纳入工作区时显示引导与管理入口。
+- 新增「会话记录」页签：显示会话、最后消息、模式、Fork/归档状态、全部关联（可跳任务/需求）和私有记忆；搜索覆盖这些文本。
+- 会话右侧「任务」页签新增「会话台账与关联 / 会话私有记忆」：进入时持续轮询当前工作区 state；可登记当前工作段、添加私有笔记、共享到有权限的关联任务、提议项目候选、不跟踪。登记弹窗支持已确认/进行中需求或显式新建需求。
+- 任务详情新增「协同与共享笔记」：显示执行者/协作者、添加/移出协作者、共享笔记历史与用户补充输入；来源轮次展示在产物区。任务执行/提交按钮仍按既有执行者状态机控制。
+- 工具/协议：新增 `hub_session` 工具、`hub_task` 的 `add_note`/`add_collaborator`/`remove_collaborator`；系统提示已改为 v4 工作流。
+
+### 8.6 v0.4 验证与边界
+
+- `node tests/v4.test.mjs`：57/57 通过（隔离 `DSH_HOME`，含会话桥真实事件处理器接线、窄 B 与排除条件、私有/共享/项目记忆注入、协作者、Fork 前缀识别、工具 schema）；`node tests/acceptance.test.mjs`：56/56 通过。
+- 隔离库 v2→v3 与真实库快照验证：既有 R-01（验收步骤/说明）、T-01..T-06、W-01、任务记忆、事件保留；新增集合可持久化并重开读回。真实库迁移前备份见 README。
+- **Fork 限制**：自动继承依赖父会话仍在线且继承前缀能唯一匹配；冷父会话/不唯一时不继承并显示“来源待识别”，需要服务层动作手动补来源。不是所有 DSH 原生 Fork 都能自动继承。
+- **窄 B 限制**：只覆盖文件写入/编辑类工具，不因 bash/终端命令建任务；不处理已有执行/创建类关联后的归属；不替代 A 或 C。
+- **UI 限制**：工作区管理的实机只打开/核对并取消，没有在真实库保存模式变更；私有笔记/共享/候选确认的核心逻辑及 API 由自动化覆盖，实机只读核对页面与弹窗。完整浏览器级 UI 自动化尚未建立（客户端无独立测试框架）。

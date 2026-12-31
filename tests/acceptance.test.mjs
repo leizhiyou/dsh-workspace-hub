@@ -65,6 +65,7 @@ const ctx = {
   get: (name) => (name === 'worktrees' ? {} : null),
 };
 const service = new HubService(ctx);
+store.setWorkspaceModes({ [ws.id]: 'manual' });
 const call = (action, payload) => service.handleAction(ws.id, action, payload, {});
 await store.saveSettings({ autoCleanup: false });
 

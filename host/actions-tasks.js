@@ -171,6 +171,12 @@ export function installTaskActions(HubService) {
         memoryRefs: { cited: [], produced: [] },
         sourceSessionId: fromAgent ? (c.agent?.id || c.sessionId) : (clean(p.source_session_id) || null),
         sourceLabel: fromAgent ? (c.actor?.label || null) : null,
+        sourceTurn: null,
+        sourceSessionTitle: null,
+        collaborators: [],
+        sourceTurn: null,
+        sourceSessionTitle: null,
+        collaborators: [],
         blocked: null,
         failure: null,
         createdAt: now,
@@ -194,6 +200,9 @@ export function installTaskActions(HubService) {
         requirementId: task.requirementId || undefined,
         moduleId: task.moduleId || undefined,
       });
+      if (task.sourceSessionId && typeof this.recordTaskLink === 'function') {
+        this.recordTaskLink(c, task, 'created', { sessionId: task.sourceSessionId, source: 'task' });
+      }
       return { task: this.compactTask(state, task) };
     },
 
@@ -309,6 +318,9 @@ export function installTaskActions(HubService) {
         moduleId: source.moduleId || undefined,
       });
       await this.activateRequirementIfConfirmed(state, c, task);
+      if (task.sourceSessionId && typeof this.recordTaskLink === 'function') {
+        this.recordTaskLink(c, task, 'created', { sessionId: task.sourceSessionId, source: 'task' });
+      }
       return { task: this.compactTask(state, task), source: this.compactTask(state, source) };
     },
 
@@ -447,6 +459,9 @@ export function installTaskActions(HubService) {
       task.startedAt = task.startedAt || now;
       task.blocked = null;
       task.updatedAt = now;
+      if (typeof this.recordTaskLink === 'function') {
+        this.recordTaskLink(c, task, 'executing', { sessionId, turn: null, source: 'claim' });
+      }
       this.claimNodes(task);
       this.citeMemoriesForTask(state, task);
       this.log(state, c, {
@@ -502,6 +517,9 @@ export function installTaskActions(HubService) {
       task.blocked = null;
       task.status = 'assigned';
       task.updatedAt = now;
+      if (typeof this.recordTaskLink === 'function') {
+        this.recordTaskLink(c, task, 'executing', { sessionId, turn: null, source: 'assign' });
+      }
       if (task.nodes[0] && task.nodes[0].status === 'pending') {
         task.nodes[0].status = 'active';
         task.nodes[0].startedAt = now;

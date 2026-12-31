@@ -14,6 +14,7 @@ import {
   MEMORY_KINDS,
   PROJECT_MEMORY_KINDS,
   MEMORY_STATUS_LABELS,
+  WORKSPACE_MODES,
   HubError,
   nowIso,
   isClosedStatus,
@@ -107,10 +108,12 @@ export class HubService {
 
   listWorkspaces() {
     try {
+      const modes = store.listWorkspaceModes();
       return this.ctx.workspaceRegistry.list().map((ws) => ({
         id: ws.id,
         title: ws.title,
         path: this.ctx.workspaceRegistry.environments.mainDirectory(ws.defaultEnvironmentId),
+        mode: modes[ws.id]?.mode || null,
       }));
     } catch (error) {
       this.warn(`listWorkspaces failed: ${String(error)}`);
@@ -125,7 +128,36 @@ export class HubService {
     } catch (error) {
       this.warn(`workspace main directory unavailable: ${String(error)}`);
     }
-    return { id: ws.id, title: ws.title, path: dir };
+    return { id: ws.id, title: ws.title, path: dir, mode: store.getWorkspaceMode(ws.id) };
+  }
+
+  managedWorkspaces() {
+    return this.listWorkspaces().filter((w) => w.mode === 'manual' || w.mode === 'auto');
+  }
+
+  requireManagedWorkspace(workspaceId) {
+    const mode = store.getWorkspaceMode(workspaceId);
+    if (!mode) {
+      throw new HubError('该工作区尚未纳入任务中心管理；请先在任务中心的工作区管理中添加它。', 'workspace/not-managed', 403);
+    }
+    return mode;
+  }
+
+  setWorkspaceModes(changes) {
+    if (!changes || typeof changes !== 'object' || Array.isArray(changes)) {
+      throw new HubError('需要提供 workspace 模式变更', 'workspace/modes-invalid', 400);
+    }
+    const known = new Set(this.listWorkspaces().map((w) => w.id));
+    const clean = {};
+    for (const [workspaceId, raw] of Object.entries(changes)) {
+      if (!known.has(workspaceId)) throw new HubError(`工作区不存在：${workspaceId}`, 'workspace/not-found', 404);
+      if (raw === null || raw === 'off' || raw === '') { clean[workspaceId] = null; continue; }
+      const mode = String(raw);
+      if (!Object.prototype.hasOwnProperty.call(WORKSPACE_MODES, mode)) throw new HubError('工作区模式只能是 manual 或 auto', 'workspace/mode-invalid', 400);
+      clean[workspaceId] = mode;
+    }
+    store.setWorkspaceModes(clean);
+    return { workspaces: this.managedWorkspaces(), allWorkspaces: this.listWorkspaces() };
   }
 
   findWorkspace(workspaceId) {
@@ -366,8 +398,10 @@ export class HubService {
       ? this.findWorkspace(workspaceId)
       : await this.resolveWorkspaceForAgent(context.agent);
     const actor = context.actor || (context.agent ? await this.actorForAgent(context.agent) : { kind: 'user', label: '你' });
+    this.requireManagedWorkspace(ws.id);
     return this.withLock(ws.id, async () => {
       const state = await store.loadState(ws.id);
+      if (typeof this.backfillSessionLedger === 'function') this.backfillSessionLedger(state, ws.id);
       const settings = await store.loadSettings();
       const c = {
         ws,
@@ -446,6 +480,19 @@ export class HubService {
       case 'task.checklist_remove': return this.removeChecklist(c);
       case 'task.set_acceptance': return this.setAcceptance(c);
       case 'task.toggle_acceptance_step': return this.toggleAcceptanceStep(c);
+      case 'task.add_note': return this.addTaskNote(c);
+      case 'task.add_collaborator': return this.addTaskCollaborator(c);
+      case 'task.remove_collaborator': return this.removeTaskCollaborator(c);
+      // ---- sessions / memories / collaboration ----
+      case 'session.turn': return this.sessionTurn(c);
+      case 'session.ignore': return this.ignoreSession(c);
+      case 'session.set_archived': return this.markSessionArchived(c);
+      case 'session.add_memory': return this.addSessionMemory(c);
+      case 'session.propose_memory': return this.proposeSessionMemory(c);
+      case 'session.share_memory': return this.shareSessionMemory(c);
+      case 'session.register_task': return this.registerSessionTask(c);
+      case 'session.auto_task': return this.bridgeAutoTask(c);
+      case 'session.resolve_fork': return this.resolveForkLink(c);
       // ---- memory ----
       case 'memory.remember': return this.rememberMemory(c);
       case 'memory.propose': return this.proposeMemory(c);
@@ -546,7 +593,11 @@ export class HubService {
 
   async getFullState(workspaceId) {
     const ws = this.findWorkspace(workspaceId);
+    this.requireManagedWorkspace(ws.id);
     const state = await store.loadState(ws.id);
+    if (typeof this.backfillSessionLedger === 'function' && this.backfillSessionLedger(state, ws.id)) {
+      await store.saveState(state);
+    }
     const settings = await store.loadSettings();
     const sessions = await this.listSessions(ws);
     const agentStatus = await this.agentStatuses(ws, state, sessions);
@@ -558,7 +609,8 @@ export class HubService {
     }
     return {
       ok: true,
-      workspaces: this.listWorkspaces(),
+      workspaces: this.managedWorkspaces(),
+      allWorkspaces: this.listWorkspaces(),
       workspaceId: ws.id,
       workspace: this.workspaceInfo(ws),
       state: {
@@ -697,6 +749,9 @@ export class HubService {
       acceptanceNote: task.acceptanceNote || '',
       sourceSessionId: task.sourceSessionId || null,
       sourceLabel: task.sourceLabel || null,
+      sourceTurn: task.sourceTurn || null,
+      sourceSessionTitle: task.sourceSessionTitle || null,
+      collaborators: Array.isArray(task.collaborators) ? task.collaborators.map((x) => ({ ...x })) : [],
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       submittedAt: task.submittedAt || null,
@@ -737,6 +792,7 @@ export class HubService {
       targetDate: req.targetDate || null,
       sourceSessionId: req.sourceSessionId || null,
       sourceLabel: req.sourceLabel || null,
+      sourceTurn: req.sourceTurn || null,
       taskCount: tasks.length,
       counts: {
         unclaimed: tasks.filter((t) => t.status === 'unclaimed' && !t.archivedAt).length,
@@ -773,6 +829,8 @@ export class HubService {
       sourceTaskId: mem.sourceTaskId || null,
       sourceRequirementId: mem.sourceRequirementId || null,
       sourceSessionId: mem.sourceSessionId || null,
+      sourceTurn: mem.sourceTurn || null,
+      sourceSessionMemoryId: mem.sourceSessionMemoryId || null,
       tags: mem.tags || [],
       supersedes: mem.supersedes || null,
       supersededBy: mem.supersededBy || null,
@@ -801,7 +859,7 @@ export class HubService {
   eventView(ev) {
     return {
       ...ev,
-      typeName: ev.type === 'requirement' ? '需求' : ev.type === 'task' ? '任务' : ev.type === 'memory' ? '记忆' : ev.type === 'cleanup' ? '清理' : ev.type,
+      typeName: ev.type === 'requirement' ? '需求' : ev.type === 'task' ? '任务' : ev.type === 'memory' ? '记忆' : ev.type === 'cleanup' ? '清理' : ev.type === 'session' ? '会话' : ev.type,
     };
   }
 
@@ -824,7 +882,11 @@ export class HubService {
   }
 
   async boardForWorkspace(ws, args = {}) {
+    this.requireManagedWorkspace(ws.id);
     const state = await store.loadState(ws.id);
+    if (typeof this.backfillSessionLedger === 'function' && this.backfillSessionLedger(state, ws.id)) {
+      await store.saveState(state);
+    }
     const view = str(args.view) || 'summary';
     const id = str(args.id);
     if (view === 'task') {
@@ -925,6 +987,7 @@ export class HubService {
   async searchHistory(workspaceId, query, options = {}) {
     const ws = workspaceId ? this.findWorkspace(workspaceId) : null;
     if (!ws) throw new HubError('缺少工作区', 'workspace/missing', 400);
+    this.requireManagedWorkspace(ws.id);
     const text = str(query);
     if (!text) return { ok: true, items: [], hasMore: false, complete: true, available: true };
     const search = this.ctx.get?.('sessionSearch');

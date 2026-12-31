@@ -19,6 +19,11 @@ function cleanName(value) {
   return String(value ?? '').trim();
 }
 
+function shortSessionId(value) {
+  const s = String(value ?? '');
+  return (s.startsWith('session-') ? s.slice(8) : s).slice(0, 8);
+}
+
 function splitLines(value) {
   if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter(Boolean);
   if (typeof value === 'string') return value.split(/\r?\n/).map((v) => v.trim()).filter(Boolean);
@@ -176,6 +181,8 @@ export function installSharedActions(HubService) {
         sourceTaskId: data.sourceTaskId || null,
         sourceRequirementId: data.sourceRequirementId || null,
         sourceSessionId: data.sourceSessionId || null,
+        sourceTurn: data.sourceTurn || null,
+        sourceSessionMemoryId: data.sourceSessionMemoryId || null,
         tags: Array.isArray(data.tags) ? data.tags : [],
         supersedes: data.supersedes || null,
         supersededBy: null,
@@ -302,6 +309,18 @@ export function installSharedActions(HubService) {
       }
       if (task.worktree && !task.worktree.cleanedAt) lines.push(`工作目录：${task.worktree.path}（分支 ${task.worktree.branch}）`);
       if (task.attachedToTaskId) lines.push(`本任务并入 ${task.attachedToTaskId} 所在会话，请与宿主任务一起处理，但分别提交结果。`);
+      const sharedNotes = (state.taskNotes || []).filter((n) => n.taskId === task.id).slice(-5);
+      if (sharedNotes.length > 0) {
+        lines.push('任务共享笔记（同一任务协作可见；协作者只能补笔记，不能提交结果）：');
+        for (const note of sharedNotes) {
+          const who = note.authorSessionId ? `会话 ${shortSessionId(note.authorSessionId)}` : '用户';
+          lines.push(`- ${note.id} ${who}：${String(note.content || '').replace(/\s+/g, ' ').slice(0, 400)}`);
+        }
+      }
+      const existingTaskMemory = (state.taskMemories || []).find((m) => m.taskId === task.id);
+      if (existingTaskMemory?.content) {
+        lines.push(`已有任务记忆 ${existingTaskMemory.id}：${String(existingTaskMemory.content).replace(/\s+/g, ' ').slice(0, 900)}`);
+      }
       if (task.checklist?.length) {
         lines.push('检查项：');
         for (const item of task.checklist) lines.push(`- [${item.done ? 'x' : ' '}] ${item.text}`);

@@ -109,7 +109,7 @@ export function registerTools(ctx, service) {
     makeTool({
       name: 'hub_task',
       description:
-        'Create, dispatch and advance tasks in the workspace task center. Workflow: create task(s) (optionally under a confirmed requirement) -> assign to a session, dispatch_session (new independent session, optional worktree), dispatch_subagent (needs parent_session or current session as parent), attach to an active task, or leave in the claim pool -> executor claims (action=claim) -> update_node -> submit -> accept (user/main session) or return. Actions: create, update, claim, assign, dispatch_session, dispatch_subagent, attach, release, block, unblock, update_node, submit, accept, return, reopen, cancel, fail, retry, archive, restore, cleanup, checklist_add, checklist_toggle, checklist_remove, report_regression, set_acceptance, toggle_acceptance_step. Acceptance steps live on the task (acceptance_steps: [{action, expect, note?}] plus acceptance_note); they are editable before submission (not in review/done), locked after submit, and a reviewer ticks them during review with toggle_acceptance_step (step_id). report_regression is for a done task: use task_id of the original task and optional title, description, priority, size, tags, module_id to create a linked bug whose relatedTo points at the original task (the original task history is preserved). Cancel requires confirm=true. Agents should only accept, close, archive or report a regression when the user explicitly asks.',
+        'Create, dispatch and advance tasks in the workspace task center. Workflow: create task(s) (optionally under a confirmed requirement) -> assign to a session, dispatch_session (new independent session, optional worktree), dispatch_subagent (needs parent_session or current session as parent), attach to an active task, or leave in the claim pool -> executor claims (action=claim) -> update_node -> submit -> accept (user/main session) or return. In an auto-record workspace, when the user asks for actual work and no task exists yet, create the task for the current work segment and then claim it as the current session; pure questions/confirmation and references to T-/R- ids are read-only and must not create or claim tasks. A session may own multiple tasks and tasks may be linked to several sessions. Actions: create, update, claim, assign, dispatch_session, dispatch_subagent, attach, release, block, unblock, update_node, submit, accept, return, reopen, cancel, fail, retry, archive, restore, cleanup, checklist_add, checklist_toggle, checklist_remove, report_regression, set_acceptance, toggle_acceptance_step, add_note, add_collaborator, remove_collaborator. add_note appends a shared task note (executor/collaborator or user); add_collaborator/remove_collaborator use session_id. Acceptance steps live on the task (acceptance_steps: [{action, expect, note?}] plus acceptance_note); they are editable before submission (not in review/done), locked after submit, and a reviewer ticks them during review with toggle_acceptance_step (step_id). report_regression is for a done task: use task_id of the original task and optional title, description, priority, size, tags, module_id to create a linked bug whose relatedTo points at the original task (the original task history is preserved). Cancel requires confirm=true. Agents should only accept, close, archive or report a regression when the user explicitly asks.',
       properties: {
         action: prop('string', 'One of the actions listed in the description.'),
         task_id: prop('string', 'Task id (T-01 …) for update/claim/assign/… operations.'),
@@ -144,6 +144,7 @@ export function registerTools(ctx, service) {
         stop_session: prop('boolean', 'For cancel: also stop the executor session current turn (default false).'),
         text: prop('string', 'For checklist_add: checklist item text.'),
         item_id: prop('string', 'For checklist_toggle / checklist_remove: checklist item id (c1 …).'),
+        content: prop('string', 'For add_note: shared task note content.'),
       },
       required: ['action'],
       async execute(args, exec) {
@@ -153,7 +154,7 @@ export function registerTools(ctx, service) {
           'task_id', 'title', 'description', 'acceptance', 'acceptance_steps', 'acceptance_note', 'step_id', 'type', 'priority', 'size', 'tags', 'module_id',
           'requirement_id', 'session_id', 'session_label', 'worktree', 'parent_session', 'name', 'host_task_id',
           'reason', 'node', 'note', 'result_summary', 'result_changes', 'result_tests', 'result_risks',
-          'result_next', 'memory_candidates', 'confirm', 'stop_session', 'text', 'item_id',
+          'result_next', 'memory_candidates', 'confirm', 'stop_session', 'text', 'item_id', 'content',
         ]);
         if (payload.task_id) payload.id = payload.task_id;
         if (action === 'create') {
@@ -211,6 +212,37 @@ export function registerTools(ctx, service) {
         }
         const payload = compactPayload(args, ['id', 'kind', 'title', 'content', 'scope', 'module_id', 'tags', 'source_task_id', 'source_requirement_id']);
         return run(agent, `memory.${action}`, payload);
+      },
+    }),
+  );
+
+  // ------------------------------------------------------------------
+  add(
+    makeTool({
+      name: 'hub_session',
+      description:
+        'Work with the current session\'s private memory and task collaboration. Actions: note (save a private session memory; content required, optional kind finding|decision|todo|question|note and task_id), share (share private memory id to a task; only an executor or collaborator can share; task_id defaults to the note target), propose (turn private memory id into a project-memory candidate; kind/title/content/scope/module_id optional; candidate needs user confirmation), task_note (append a shared task note; task_id and content required; executor/collaborator only), add_collaborator / remove_collaborator (task_id and session_id; user or current executor only). A collaborator can add shared notes but cannot change task status or submit results. Fork children inherit private memory as a writable copy and task relations read-only; they must not be treated as executor.',
+      properties: {
+        action: prop('string', 'note | share | propose | task_note | add_collaborator | remove_collaborator'),
+        id: prop('string', 'Session memory id (SM-01 …) for share/propose.'),
+        task_id: prop('string', 'Task id (T-01 …) for share/propose/task_note/collaborator actions.'),
+        session_id: prop('string', 'Target session for add_collaborator/remove_collaborator.'),
+        content: prop('string', 'Memory or shared note content.'),
+        kind: prop('string', 'Session memory kind for note (finding|decision|todo|question|note) or project memory kind for propose (convention|decision|architecture|pitfall|summary).'),
+        title: prop('string', 'Project-memory candidate title for propose.'),
+        scope: prop('string', 'For propose: workspace (default) or module.'),
+        module_id: prop('string', 'Module id when propose scope=module.'),
+      },
+      required: ['action'],
+      async execute(args, exec) {
+        const agent = agentOf(exec);
+        const action = clean(args.action);
+        const payload = compactPayload(args, ['id', 'task_id', 'session_id', 'content', 'kind', 'title', 'scope', 'module_id']);
+        if (action === 'note' || action === 'share' || action === 'propose') return run(agent, `session.${action === 'note' ? 'add_memory' : `${action}_memory`}`, payload);
+        if (action === 'task_note') return run(agent, 'task.add_note', payload);
+        if (action === 'add_collaborator') return run(agent, 'task.add_collaborator', payload);
+        if (action === 'remove_collaborator') return run(agent, 'task.remove_collaborator', payload);
+        throw new HubError(`未知 hub_session 操作：${action}`, 'session/unknown-action', 400);
       },
     }),
   );
