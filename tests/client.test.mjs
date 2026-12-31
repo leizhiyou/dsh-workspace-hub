@@ -314,5 +314,29 @@ check('requirement detail shows and lets the user reassign the coordinating sess
   && /coordinatorChoices/.test(source) && /'协调会话'/.test(source) && /requirement\.set_coordinator/.test(source)
   && /'改派需求协调会话'/.test(source) && /'打开协调会话'/.test(source));
 
+const queueSampleState = {
+  tasks: [
+    { id: 'T-2', status: 'assigned', queueState: 'queued', queuePosition: 2, queueEnteredAt: '2026-01-02T00:00:00Z', executor: { sessionId: 's1' } },
+    { id: 'T-1', status: 'assigned', queueState: 'queued', queuePosition: 1, queueEnteredAt: '2026-01-01T00:00:00Z', executor: { sessionId: 's1' } },
+    { id: 'T-3', status: 'assigned', queueState: null, executor: { sessionId: 's1' } },
+    { id: 'T-4', status: 'in_progress', queueState: 'queued', executor: { sessionId: 's1' } },
+    { id: 'T-5', status: 'assigned', queueState: 'queued', executor: { sessionId: 's2' } },
+    { id: 'T-6', status: 'assigned', queueState: 'queued', archivedAt: 'x', executor: { sessionId: 's1' } },
+  ],
+};
+const queuedForS1 = test.sessionQueuedTasks(queueSampleState, 's1');
+check('session queue helper returns only queued assigned tasks for the session in queue order', queuedForS1.map((task) => task.id).join(',') === 'T-1,T-2'
+  && test.sessionQueuedTasks(queueSampleState, 's2').length === 1 && test.sessionQueuedTasks(queueSampleState, 'missing').length === 0, queuedForS1.map((task) => task.id));
+check('dispatch mode labels match the three settings choices', test.DISPATCH_MODE_LABELS.suggest === '仅建议' && test.DISPATCH_MODE_LABELS.queue === '自动入队' && test.DISPATCH_MODE_LABELS.auto === '自动派发');
+check('settings modal exposes the workspace dispatch mode selector and sends it with settings', /dispatch_mode: dispatchMode/.test(source)
+  && /'当前工作区任务派发模式'/.test(source) && /'仅建议（默认）/.test(source) && /'自动入队 —/.test(source) && /'自动派发 —/.test(source)
+  && /只影响此后新建或重试的任务/.test(source));
+check('task detail displays dispatch mode, lock/queue state and supports queueing', /'派发与队列'/.test(source) && /'执行者锁定'/.test(source)
+  && /'自动派发'/.test(source) && /'最近决策'/.test(source) && /'加入会话队列…'/.test(source) && /task\.enqueue/.test(source)
+  && /queueMode/.test(source) && /'加入队列'/.test(source));
+check('session panel shows current task and queue with pause/resume/clear controls', /'会话任务队列'/.test(source) && /'暂停队列'/.test(source)
+  && /'恢复队列'/.test(source) && /'清空队列'/.test(source) && /task\.queue_pause/.test(source) && /task\.queue_resume/.test(source)
+  && /task\.queue_clear/.test(source) && /'当前任务：'/.test(source));
+
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);

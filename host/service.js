@@ -15,6 +15,7 @@ import {
   PROJECT_MEMORY_KINDS,
   MEMORY_STATUS_LABELS,
   WORKSPACE_MODES,
+  DISPATCH_MODES,
   taskNoteVisibility,
   HubError,
   nowIso,
@@ -347,7 +348,7 @@ export class HubService {
   queueNotify(c, sessionId, text, options = {}) {
     if (!sessionId) return;
     const skip = new Set(options.skip || []);
-    if (c.agent?.id) skip.add(c.agent.id);
+    if (c.agent?.id && !options.allowSelf) skip.add(c.agent.id);
     if (skip.has(sessionId)) return;
     const existing = c.notifications.find((n) => n.sessionId === sessionId);
     if (existing) {
@@ -461,6 +462,10 @@ export class HubService {
       case 'task.update': return this.updateTask(c);
       case 'task.claim': return this.claimTask(c);
       case 'task.assign': return this.assignTask(c);
+      case 'task.enqueue': return this.enqueueTask(c);
+      case 'task.queue_pause': return this.pauseSessionQueue(c);
+      case 'task.queue_resume': return this.resumeSessionQueue(c);
+      case 'task.queue_clear': return this.clearSessionQueue(c);
       case 'task.dispatch_session': return this.dispatchSessionTask(c);
       case 'task.dispatch_subagent': return this.dispatchSubagentTask(c);
       case 'task.attach': return this.attachTask(c);
@@ -604,6 +609,11 @@ export class HubService {
     return req?.coordinatorSessionId || req?.sourceSessionId || null;
   }
 
+  dispatchModeFor(settings, workspaceId) {
+    const value = String(settings?.dispatchModes?.[workspaceId] || '').trim().toLowerCase();
+    return DISPATCH_MODES.includes(value) ? value : 'suggest';
+  }
+
   compactInboxMessage(message) {
     return message ? { ...message } : null;
   }
@@ -684,6 +694,7 @@ export class HubService {
       state: {
         ...state,
         routing,
+        dispatchMode: this.dispatchModeFor(settings, ws.id),
         requirements: state.requirements.map((r) => ({
           ...r,
           acceptanceOrder: this.requirementTaskOrder(state, r).map((t) => t.id),
@@ -693,6 +704,7 @@ export class HubService {
       sessions,
       agentStatus,
       settings,
+      dispatchMode: this.dispatchModeFor(settings, ws.id),
       storage: store.storageInfo(),
       inbox: this.buildInbox(state),
       serverTime: nowIso(),
@@ -768,9 +780,70 @@ export class HubService {
     return out;
   }
 
+  dispatchCandidates(state, task) {
+    if (!task) return [];
+    const req = task.requirementId ? (state.requirements || []).find((item) => item.id === task.requirementId) : null;
+    const excluded = new Set([req?.coordinatorSessionId, req?.sourceSessionId, task.sourceSessionId].filter(Boolean));
+    const records = new Map((state.sessionRecords || []).map((record) => [record.id, record]));
+    const byId = new Map();
+    const add = (sessionId, score, reason) => {
+      if (!sessionId || excluded.has(sessionId)) return;
+      const record = records.get(sessionId);
+      if (record && (record.archivedAt || record.ignored || record.queuePaused)) return;
+      let item = byId.get(sessionId);
+      if (!item) {
+        const activeTasks = (state.tasks || []).filter((t) => !t.archivedAt && t.executor?.sessionId === sessionId && ['assigned', 'in_progress', 'blocked'].includes(t.status));
+        const label = record?.title || (state.tasks || []).find((t) => t.executor?.sessionId === sessionId)?.executor?.label || `会话 ${shortId(sessionId)}`;
+        item = {
+          sessionId,
+          label,
+          score: 0,
+          reasons: [],
+          queueLength: activeTasks.filter((t) => t.status === 'assigned' && t.queueState === 'queued').length,
+          activeCount: activeTasks.length,
+          updatedAt: record?.updatedAt || null,
+        };
+        byId.set(sessionId, item);
+      }
+      item.score = Math.max(item.score, score);
+      if (reason && !item.reasons.includes(reason)) item.reasons.push(reason);
+    };
+    for (const link of state.sessionLinks || []) {
+      if (!link || link.active === false) continue;
+      if (link.targetType === 'task' && link.targetId === task.id) add(link.sessionId, 55, '已显式关联本任务');
+    }
+    const liveStatuses = ['assigned', 'in_progress', 'blocked', 'review'];
+    for (const other of state.tasks || []) {
+      if (!other || other.id === task.id || other.archivedAt) continue;
+      const sessionId = other.executor?.sessionId;
+      if (!sessionId || other.executor?.kind !== 'session' || !liveStatuses.includes(other.status)) continue;
+      if (task.requirementId && other.requirementId === task.requirementId) {
+        add(sessionId, 45, `已在需求 ${task.requirementId} 执行或排队 ${other.id}`);
+      }
+      if (task.moduleId && other.moduleId === task.moduleId) {
+        add(sessionId, 25, `已在同模块执行或排队 ${other.id}`);
+      }
+      if ((task.tags || []).length && (other.tags || []).some((tag) => (task.tags || []).includes(tag))) {
+        add(sessionId, 15, `已有同标签任务 ${other.id}`);
+      }
+    }
+    return [...byId.values()]
+      .filter((item) => item.score > 0)
+      .sort((a, b) => (b.score - a.score)
+        || (a.queueLength - b.queueLength)
+        || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  }
+
   compactTask(state, task) {
     const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
     const current = task.nodes.find((n) => n.status === 'active') || task.nodes.find((n) => n.status === 'pending');
+    const queueList = task.executor?.sessionId
+      ? state.tasks
+          .filter((t) => !t.archivedAt && t.status === 'assigned' && t.queueState === 'queued' && t.executor?.sessionId === task.executor.sessionId)
+          .slice()
+          .sort((a, b) => String(a.queueEnteredAt || a.createdAt || '').localeCompare(String(b.queueEnteredAt || b.createdAt || '')) || String(a.id).localeCompare(String(b.id)))
+      : [];
+    const queueIndex = queueList.findIndex((t) => t.id === task.id);
     return {
       id: task.id,
       title: task.title,
@@ -790,6 +863,14 @@ export class HubService {
       executor: task.executor ? { ...task.executor } : null,
       executorLabel: task.executor?.label || (task.executor?.sessionId ? `会话 ${shortId(task.executor.sessionId)}` : ''),
       executorKind: task.executor?.kind || null,
+      queueState: task.queueState || null,
+      queuePosition: queueIndex >= 0 ? queueIndex + 1 : null,
+      queueEnteredAt: task.queueEnteredAt || null,
+      dispatchLock: task.dispatchLock === true,
+      dispatchReason: task.dispatchReason || '',
+      dispatchSource: task.dispatchSource || null,
+      autoDispatch: task.autoDispatch !== false,
+      allowSubagentDelegation: task.allowSubagentDelegation === true,
       attachedToTaskId: task.attachedToTaskId || null,
       relatedTo: task.relatedTo || null,
       relatedSource: task.relatedTo

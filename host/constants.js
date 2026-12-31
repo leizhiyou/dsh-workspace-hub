@@ -106,7 +106,14 @@ export const MEMORY_STATUS_LABELS = {
   archived: '已归档',
 };
 
-export const DEFAULT_SETTINGS = { autoCleanup: true };
+export const DEFAULT_SETTINGS = { autoCleanup: true, dispatchModes: {} };
+
+export const DISPATCH_MODES = ['suggest', 'queue', 'auto'];
+export const DISPATCH_MODE_LABELS = {
+  suggest: '仅建议',
+  queue: '自动入队',
+  auto: '自动派发',
+};
 
 export const WORKSPACE_MODES = {
   manual: '手动',

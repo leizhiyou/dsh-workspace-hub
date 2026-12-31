@@ -126,6 +126,352 @@ function clearAcceptanceTicks(task) {
 
 export function installTaskActions(HubService) {
   Object.assign(HubService.prototype, {
+    // ---------------- dispatch / queue helpers ----------------
+
+    queuedTasksForSession(state, sessionId) {
+      if (!sessionId) return [];
+      return (state.tasks || [])
+        .filter((task) => task && !task.archivedAt && task.status === 'assigned' && task.queueState === 'queued' && task.executor?.sessionId === sessionId)
+        .slice()
+        .sort((a, b) => String(a.queueEnteredAt || a.createdAt || '').localeCompare(String(b.queueEnteredAt || b.createdAt || ''))
+          || (Number(String(a.id).replace(/\D/g, '')) - Number(String(b.id).replace(/\D/g, ''))));
+    },
+
+    sessionHasQueueBlocker(state, sessionId) {
+      if (!sessionId) return false;
+      const active = (state.tasks || []).some((task) => task && !task.archivedAt
+        && task.executor?.sessionId === sessionId
+        && ['in_progress', 'blocked'].includes(task.status));
+      if (active) return true;
+      return (state.tasks || []).some((task) => task && !task.archivedAt
+        && (task.collaborationWaits || []).some((wait) => wait.sessionId === sessionId && ['waiting', 'satisfied'].includes(wait.status)));
+    },
+
+    async wakeQueueIfReady(c, sessionId, reason = '', opts = {}) {
+      const state = c.state;
+      if (!sessionId) return null;
+      const record = (state.sessionRecords || []).find((item) => item.id === sessionId);
+      if (record?.queuePaused) return null;
+      if (this.sessionHasQueueBlocker(state, sessionId)) return null;
+      const queued = this.queuedTasksForSession(state, sessionId);
+      if (queued.length === 0) return null;
+      const next = queued[0];
+      if (next.queueNotifiedAt && !opts.force) return null;
+      next.queueNotifiedAt = nowIso();
+      this.queueNotify(
+        c,
+        sessionId,
+        `[任务中心] 队列下一项：${next.id}「${next.title}」${reason ? `（${reason}）` : ''}。请用 hub_task action=claim 接取并继续；当前会话队列还有 ${queued.length} 项。`,
+        { allowSelf: true },
+      );
+      this.log(state, c, {
+        type: 'task',
+        action: 'queue-notified',
+        level: 'detail',
+        label: '任务 · 队列唤醒',
+        title: `通知会话处理队列下一项 ${next.id}`,
+        description: `${reason ? reason + '；' : ''}队列共 ${queued.length} 项；当前项：${next.id} ${next.title}`,
+        taskId: next.id,
+        requirementId: next.requirementId || undefined,
+        sessionId,
+      });
+      return next;
+    },
+
+    async placeTaskInQueue(c, task, sessionId, opts = {}) {
+      const state = c.state;
+      const sid = clean(sessionId);
+      if (!sid) throw new HubError('加入队列需要指定目标会话（session_id）', 'task/session-required', 400);
+      if (sid !== c.agent?.id) await this.sessionInWorkspace(c, sid);
+      if (task.worktree && !task.worktree.cleanedAt && task.executor?.sessionId !== sid) {
+        try {
+          const targetAgent = c.agent && c.agent.id === sid ? c.agent : await this.resolveAgentById(sid);
+          const reuse = await this.enterTaskWorktree(task, targetAgent);
+          if (!reuse || reuse.missing) throw new Error('原 worktree 目录缺失');
+        } catch (error) {
+          throw new HubError(`目标会话无法进入任务既有 worktree：${error?.message || error}`, 'task/worktree-reuse-failed', 400);
+        }
+      }
+      const now = nowIso();
+      const label = clean(opts.label) || (task.executor?.sessionId === sid ? task.executor?.label : '') || `会话 ${short(sid)}`;
+      task.executor = { kind: 'session', sessionId: sid, label, createdByHub: false };
+      task.attachedToTaskId = null;
+      task.blocked = null;
+      task.status = 'assigned';
+      task.queueState = 'queued';
+      task.queueEnteredAt = now;
+      task.queueNotifiedAt = null;
+      task.dispatchLock = opts.locked === true;
+      task.dispatchSource = opts.source || 'queue';
+      task.dispatchReason = clean(opts.reason) || '加入会话队列';
+      task.updatedAt = now;
+      if (task.nodes?.[0] && task.nodes[0].status === 'pending') {
+        task.nodes[0].status = 'active';
+        task.nodes[0].startedAt = now;
+      }
+      if (typeof this.recordTaskLink === 'function') {
+        this.recordTaskLink(c, task, 'executing', { sessionId: sid, turn: null, source: opts.source || 'queue' });
+      }
+      this.citeMemoriesForTask(state, task);
+      const position = this.queuedTasksForSession(state, sid).findIndex((item) => item.id === task.id) + 1;
+      this.log(state, c, {
+        type: 'task',
+        action: opts.logAction || 'queued',
+        level: 'key',
+        label: opts.logLabel || '任务 · 加入队列',
+        title: opts.logTitle || `${task.id} 加入会话 ${short(sid)} 的队列`,
+        description: `${opts.description || task.dispatchReason}；队列位置：第 ${position || 1} 位`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+        sessionId: sid,
+      });
+      if (opts.autoInvite !== false && typeof this.autoInviteWatchingCollaborators === 'function') {
+        this.autoInviteWatchingCollaborators(c, task, 'queue');
+      }
+      return { task: this.compactTask(state, task), sessionId: sid, queuePosition: position || null };
+    },
+
+    async autoDispatchTask(c, task) {
+      if (!task || task.archivedAt || task.executor || !['unclaimed', 'failed'].includes(task.status)) return null;
+      if (task.autoDispatch === false || task.dispatchLock === true) return null;
+      const mode = this.dispatchModeFor(c.settings, c.ws.id);
+      if (mode === 'suggest') return { mode, action: 'suggest', reason: '工作区派发模式为仅建议；未改派执行者。' };
+      const state = c.state;
+      const req = task.requirementId ? state.requirements.find((item) => item.id === task.requirementId) : null;
+
+      if (mode === 'auto' && task.allowSubagentDelegation === true) {
+        const parentId = task.sourceSessionId || req?.coordinatorSessionId || null;
+        const parentAgent = parentId ? this.ctx.agents?.get?.(parentId) || null : null;
+        const activeSubagents = parentId
+          ? (state.tasks || []).filter((item) => !item.archivedAt && item.executor?.kind === 'subagent'
+            && item.executor.parentSessionId === parentId && ['assigned', 'in_progress', 'blocked'].includes(item.status))
+          : [];
+        const subagents = this.ctx.get?.('subagents');
+        if (parentAgent && subagents?.startActivation && activeSubagents.length < 1) {
+          try {
+            const res = await this.dispatchSubagentTask({ ...c, payload: { id: task.id, parent_session: parentId } });
+            task.dispatchSource = 'auto';
+            task.dispatchReason = `自动派发：父会话 ${short(parentId)} 明确允许委派子代理（当前并发上限 1）。`;
+            task.dispatchLock = false;
+            task.queueState = null;
+            task.queueEnteredAt = null;
+            task.queueNotifiedAt = null;
+            task.updatedAt = nowIso();
+            this.log(state, c, {
+              type: 'task',
+              action: 'auto-dispatched',
+              level: 'key',
+              label: '任务 · 自动派发',
+              title: `${task.id} 自动派发给子代理`,
+              description: task.dispatchReason,
+              taskId: task.id,
+              requirementId: task.requirementId || undefined,
+              sessionId: res.childId,
+            });
+            return { mode, action: 'subagent', sessionId: res.childId, reason: task.dispatchReason, candidates: [] };
+          } catch (error) {
+            if (Array.isArray(c.warnings)) c.warnings.push(`自动派发子代理失败：${error?.message || error}；继续尝试其他路由。`);
+          }
+        }
+      }
+
+      const candidates = this.dispatchCandidates(state, task);
+      if (candidates.length > 0) {
+        const pick = candidates[0];
+        const reason = `${mode === 'queue' ? '自动入队' : '自动派发'}：${pick.reasons.join('；')}。目标会话 ${pick.label}，当前已有 ${pick.queueLength} 项排队。`;
+        await this.placeTaskInQueue(c, task, pick.sessionId, {
+          reason,
+          source: mode === 'queue' ? 'auto-queue' : 'auto-dispatch',
+          locked: false,
+          logAction: mode === 'queue' ? 'auto-queued' : 'auto-dispatched',
+          logLabel: mode === 'queue' ? '任务 · 自动入队' : '任务 · 自动派发',
+          logTitle: `${task.id} ${mode === 'queue' ? '自动加入' : '自动派发到'} ${pick.label} 的队列`,
+          description: reason,
+        });
+        let woke = null;
+        if (mode === 'auto') {
+          const rec = (state.sessionRecords || []).find((item) => item.id === pick.sessionId);
+          if (!rec?.queuePaused && !this.sessionHasQueueBlocker(state, pick.sessionId)) {
+            woke = await this.wakeQueueIfReady(c, pick.sessionId, '自动派发');
+          }
+        }
+        return { mode, action: mode === 'queue' ? 'queued' : (woke ? 'woke' : 'queued'), sessionId: pick.sessionId, reason, candidates: candidates.slice(0, 3) };
+      }
+
+      if (mode === 'queue') {
+        task.dispatchReason = '自动入队：没有可复用的相关会话，任务留在待认领池（自动入队模式不新建会话）。';
+        task.dispatchSource = 'auto';
+        task.updatedAt = nowIso();
+        this.log(state, c, {
+          type: 'task',
+          action: 'auto-dispatch-skipped',
+          level: 'detail',
+          label: '任务 · 自动入队跳过',
+          title: `${task.id} 留在待认领池`,
+          description: task.dispatchReason,
+          taskId: task.id,
+          requirementId: task.requirementId || undefined,
+        });
+        return { mode, action: 'pool', reason: task.dispatchReason, candidates: [] };
+      }
+
+      try {
+        const res = await this.dispatchSessionTask({ ...c, payload: { id: task.id, worktree: false } });
+        task.dispatchSource = 'auto';
+        task.dispatchReason = '自动派发：没有可复用的相关会话，创建新的独立会话。';
+        task.dispatchLock = false;
+        task.queueState = 'queued';
+        task.queueEnteredAt = nowIso();
+        task.queueNotifiedAt = nowIso();
+        task.updatedAt = nowIso();
+        this.log(state, c, {
+          type: 'task',
+          action: 'auto-dispatched',
+          level: 'key',
+          label: '任务 · 自动派发',
+          title: `${task.id} 自动派发到新会话`,
+          description: task.dispatchReason,
+          taskId: task.id,
+          requirementId: task.requirementId || undefined,
+          sessionId: res.sessionId,
+        });
+        return { mode, action: 'new-session', sessionId: res.sessionId, reason: task.dispatchReason, candidates: [] };
+      } catch (error) {
+        task.dispatchReason = `自动派发失败：${error?.message || error}；任务留在待认领池。`;
+        task.dispatchSource = 'auto';
+        task.updatedAt = nowIso();
+        if (Array.isArray(c.warnings)) c.warnings.push(`自动派发 ${task.id} 失败：${error?.message || error}`);
+        this.log(state, c, {
+          type: 'task',
+          action: 'auto-dispatch-failed',
+          level: 'key',
+          label: '任务 · 自动派发失败',
+          title: `${task.id} 自动派发失败`,
+          description: task.dispatchReason,
+          taskId: task.id,
+          requirementId: task.requirementId || undefined,
+        });
+        return { mode, action: 'failed', reason: task.dispatchReason, candidates: [] };
+      }
+    },
+
+    async enqueueTask(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.id || p.task_id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      if (!['unclaimed', 'assigned', 'failed'].includes(task.status)) {
+        throw new HubError(`只有待认领、已分派或失败的任务可以加入队列；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
+      }
+      const sid = clean(p.session_id);
+      if (!sid) throw new HubError('加入队列需要指定目标会话（session_id）', 'task/session-required', 400);
+      const reason = clean(p.reason) || '手动加入会话队列';
+      await this.placeTaskInQueue(c, task, sid, {
+        reason,
+        source: 'manual-queue',
+        locked: true,
+        logAction: 'queued',
+        logLabel: '任务 · 加入队列',
+        logTitle: `${task.id} 加入会话 ${short(sid)} 的队列`,
+        description: reason,
+      });
+      const rec = (state.sessionRecords || []).find((item) => item.id === sid);
+      let notified = null;
+      if (!rec?.queuePaused && !this.sessionHasQueueBlocker(state, sid)) {
+        notified = await this.wakeQueueIfReady(c, sid, '手动入队');
+      }
+      return { task: this.compactTask(state, task), sessionId: sid, notifiedTaskId: notified?.id || null };
+    },
+
+    async pauseSessionQueue(c) {
+      const state = c.state;
+      const p = c.payload;
+      const sid = clean(p.session_id || p.id);
+      if (!sid) throw new HubError('需要指定会话（session_id）', 'task/session-required', 400);
+      if (c.agent && c.agent.id !== sid) throw new HubError('只有该会话本身或用户可以暂停它的队列', 'task/queue-forbidden', 403);
+      const record = this.ensureSessionRecord
+        ? this.ensureSessionRecord(state, sid, { workspaceId: c.ws.id, source: 'queue' })
+        : (state.sessionRecords || []).find((item) => item.id === sid);
+      if (!record) throw new HubError('未找到该会话记录', 'task/session-not-found', 404);
+      const now = nowIso();
+      record.queuePaused = true;
+      record.queuePausedAt = now;
+      record.queuePausedBy = c.agent?.id || 'user';
+      record.updatedAt = now;
+      this.log(state, c, {
+        type: 'routing',
+        action: 'queue-paused',
+        level: 'key',
+        label: '任务 · 暂停队列',
+        title: `会话 ${short(sid)} 的任务队列已暂停`,
+        description: '暂停后不自动接取队列中的下一项；已在执行的任务不受影响。',
+        sessionId: sid,
+      });
+      return { sessionId: sid, queuePaused: true, queuedTaskIds: this.queuedTasksForSession(state, sid).map((task) => task.id) };
+    },
+
+    async resumeSessionQueue(c) {
+      const state = c.state;
+      const p = c.payload;
+      const sid = clean(p.session_id || p.id);
+      if (!sid) throw new HubError('需要指定会话（session_id）', 'task/session-required', 400);
+      if (c.agent && c.agent.id !== sid) throw new HubError('只有该会话本身或用户可以恢复它的队列', 'task/queue-forbidden', 403);
+      const record = (state.sessionRecords || []).find((item) => item.id === sid);
+      if (!record) throw new HubError('未找到该会话记录', 'task/session-not-found', 404);
+      const now = nowIso();
+      record.queuePaused = false;
+      record.queueResumedAt = now;
+      record.queueResumedBy = c.agent?.id || 'user';
+      record.updatedAt = now;
+      this.log(state, c, {
+        type: 'routing',
+        action: 'queue-resumed',
+        level: 'key',
+        label: '任务 · 恢复队列',
+        title: `会话 ${short(sid)} 的任务队列已恢复`,
+        description: this.sessionHasQueueBlocker(state, sid) ? '会话当前仍有执行中/阻塞任务或等待中的进度；队列暂不自动推进。' : '若存在排队任务，将通知会话接取下一项。',
+        sessionId: sid,
+      });
+      const notified = await this.wakeQueueIfReady(c, sid, '队列已恢复', { force: true });
+      return { sessionId: sid, queuePaused: false, notifiedTaskId: notified?.id || null, queuedTaskIds: this.queuedTasksForSession(state, sid).map((task) => task.id) };
+    },
+
+    async clearSessionQueue(c) {
+      const state = c.state;
+      const p = c.payload;
+      const sid = clean(p.session_id || p.id);
+      if (!sid) throw new HubError('需要指定会话（session_id）', 'task/session-required', 400);
+      if (c.agent && c.agent.id !== sid) throw new HubError('只有该会话本身或用户可以清空它的队列', 'task/queue-forbidden', 403);
+      const queued = this.queuedTasksForSession(state, sid);
+      const now = nowIso();
+      for (const task of queued) {
+        task.status = 'unclaimed';
+        task.executor = null;
+        task.attachedToTaskId = null;
+        task.blocked = null;
+        task.queueState = null;
+        task.queueEnteredAt = null;
+        task.queueNotifiedAt = null;
+        task.dispatchLock = false;
+        task.dispatchSource = 'queue-cleared';
+        task.dispatchReason = '会话队列被清空，退回待认领池。';
+        task.updatedAt = now;
+        this.resetNodes(task, 'unclaimed');
+        this.log(state, c, {
+          type: 'task',
+          action: 'queue-cleared',
+          level: 'key',
+          label: '任务 · 清空队列',
+          title: `${task.id} 从会话队列退回待认领池`,
+          description: clean(p.reason) || '会话队列被清空。',
+          taskId: task.id,
+          requirementId: task.requirementId || undefined,
+          sessionId: sid,
+        });
+      }
+      return { sessionId: sid, releasedTaskIds: queued.map((task) => task.id) };
+    },
+
     // ---------------- create / update ----------------
 
     async createTask(c) {
@@ -164,6 +510,9 @@ export function installTaskActions(HubService) {
       const acceptanceNote = has(p, 'acceptance_note') ? cleanAcceptanceNote(p.acceptance_note) : '';
       const now = nowIso();
       const fromAgent = Boolean(c.agent?.id || c.sessionId);
+      const autoDispatch = has(p, 'auto_dispatch')
+        ? asBool(p.auto_dispatch, true)
+        : (Boolean(requirementId) || !c.agent);
       const task = {
         id: store.nextId(state, 'T'),
         title,
@@ -183,6 +532,13 @@ export function installTaskActions(HubService) {
         acceptanceSteps,
         acceptanceNote,
         executor: null,
+        queueState: null,
+        queueEnteredAt: null,
+        dispatchLock: false,
+        dispatchReason: '',
+        dispatchSource: null,
+        autoDispatch,
+        allowSubagentDelegation: has(p, 'allow_subagent') ? asBool(p.allow_subagent, false) : false,
         worktree: null,
         attachedToTaskId: null,
         result: null,
@@ -225,7 +581,13 @@ export function installTaskActions(HubService) {
       if (task.sourceSessionId && typeof this.recordTaskLink === 'function') {
         this.recordTaskLink(c, task, 'created', { sessionId: task.sourceSessionId, source: 'task' });
       }
-      return { task: this.compactTask(state, task) };
+      let dispatchDecision = null;
+      try {
+        dispatchDecision = await this.autoDispatchTask(c, task);
+      } catch (error) {
+        c.warnings.push(`自动派发检查失败：${error?.message || error}`);
+      }
+      return { task: this.compactTask(state, task), dispatchDecision };
     },
 
     async reportRegression(c) {
@@ -380,6 +742,8 @@ export function installTaskActions(HubService) {
         }
       }
       if (has(p, 'tags')) task.tags = splitTags(p.tags);
+      if (has(p, 'auto_dispatch')) task.autoDispatch = asBool(p.auto_dispatch, task.autoDispatch !== false);
+      if (has(p, 'allow_subagent')) task.allowSubagentDelegation = asBool(p.allow_subagent, false);
       if (has(p, 'acceptance_steps') || has(p, 'acceptance_note')) {
         if (['review', 'done'].includes(task.status)) {
           throw new HubError('验收步骤在任务提交后已锁定；请先退回修改或重新打开任务后再编辑。', 'task/acceptance-locked', 400);
@@ -478,6 +842,9 @@ export function installTaskActions(HubService) {
       const now = nowIso();
       task.executor = executor;
       task.status = 'in_progress';
+      task.queueState = null;
+      task.queueEnteredAt = null;
+      task.queueNotifiedAt = null;
       task.startedAt = task.startedAt || now;
       task.blocked = null;
       task.updatedAt = now;
@@ -541,6 +908,12 @@ export function installTaskActions(HubService) {
       task.attachedToTaskId = null;
       task.blocked = null;
       task.status = 'assigned';
+      task.queueState = null;
+      task.queueEnteredAt = null;
+      task.queueNotifiedAt = null;
+      task.dispatchLock = true;
+      task.dispatchSource = 'manual';
+      task.dispatchReason = clean(p.reason) || '手动指派/改派，锁定执行者';
       task.updatedAt = now;
       if (typeof this.recordTaskLink === 'function') {
         this.recordTaskLink(c, task, 'executing', { sessionId, turn: null, source: 'assign' });
@@ -642,6 +1015,12 @@ export function installTaskActions(HubService) {
       task.attachedToTaskId = null;
       task.blocked = null;
       task.status = 'assigned';
+      task.queueState = null;
+      task.queueEnteredAt = null;
+      task.queueNotifiedAt = null;
+      task.dispatchLock = true;
+      task.dispatchSource = 'manual';
+      task.dispatchReason = clean(p.reason) || '手动派发到新会话，锁定执行者';
       task.updatedAt = now;
       if (typeof this.recordTaskLink === 'function') {
         // Hub-dispatched sessions are task-linked from the start. They belong in
@@ -718,6 +1097,12 @@ export function installTaskActions(HubService) {
       task.attachedToTaskId = null;
       task.blocked = null;
       task.status = 'in_progress';
+      task.queueState = null;
+      task.queueEnteredAt = null;
+      task.queueNotifiedAt = null;
+      task.dispatchLock = true;
+      task.dispatchSource = 'manual';
+      task.dispatchReason = clean(p.reason) || '手动派发给子代理，锁定执行者';
       task.startedAt = task.startedAt || now;
       task.updatedAt = now;
       this.claimNodes(task);
@@ -763,6 +1148,12 @@ export function installTaskActions(HubService) {
       task.attachedToTaskId = host.id;
       task.blocked = null;
       task.status = 'assigned';
+      task.queueState = null;
+      task.queueEnteredAt = null;
+      task.queueNotifiedAt = null;
+      task.dispatchLock = true;
+      task.dispatchSource = 'manual';
+      task.dispatchReason = '并入活跃任务会话，锁定执行者';
       task.updatedAt = now;
       if (task.nodes[0] && task.nodes[0].status === 'pending') {
         task.nodes[0].status = 'active';
@@ -801,6 +1192,10 @@ export function installTaskActions(HubService) {
       task.attachedToTaskId = null;
       task.blocked = null;
       task.status = 'unclaimed';
+      task.queueState = null;
+      task.queueEnteredAt = null;
+      task.queueNotifiedAt = null;
+      task.dispatchLock = false;
       this.resetNodes(task, 'unclaimed');
       task.updatedAt = nowIso();
       this.log(state, c, {
@@ -1055,6 +1450,9 @@ export function installTaskActions(HubService) {
       for (const target of targets) {
         this.queueNotify(c, target, notice, { skip, meta: card });
       }
+      if (task.executor?.sessionId) {
+        await this.wakeQueueIfReady(c, task.executor.sessionId, '当前任务已提交');
+      }
       return {
         task: this.compactTask(state, task),
         taskMemory: this.compactTaskMemory(taskMemory),
@@ -1201,6 +1599,10 @@ export function installTaskActions(HubService) {
       }
       task.status = 'unclaimed';
       task.executor = null;
+      task.queueState = null;
+      task.queueEnteredAt = null;
+      task.queueNotifiedAt = null;
+      task.dispatchLock = false;
       task.attachedToTaskId = null;
       task.blocked = null;
       task.failure = null;
@@ -1296,6 +1698,10 @@ export function installTaskActions(HubService) {
       task.status = 'unclaimed';
       task.failure = null;
       task.executor = null;
+      task.queueState = null;
+      task.queueEnteredAt = null;
+      task.queueNotifiedAt = null;
+      task.dispatchLock = false;
       task.attachedToTaskId = null;
       task.blocked = null;
       task.updatedAt = now;
@@ -1309,6 +1715,11 @@ export function installTaskActions(HubService) {
         taskId: task.id,
         requirementId: task.requirementId || undefined,
       });
+      try {
+        await this.autoDispatchTask(c, task);
+      } catch (error) {
+        c.warnings.push(`重试后的自动派发检查失败：${error?.message || error}`);
+      }
       return { task: this.compactTask(state, task) };
     },
 

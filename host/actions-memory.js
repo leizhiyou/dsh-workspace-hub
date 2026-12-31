@@ -2,6 +2,8 @@ import * as store from './store.js';
 import {
   PROJECT_MEMORY_KINDS,
   MEMORY_KINDS,
+  DISPATCH_MODES,
+  DISPATCH_MODE_LABELS,
   HubError,
   nowIso,
 } from './constants.js';
@@ -294,6 +296,17 @@ export function installMemoryActions(HubService) {
       const p = c.payload;
       const current = { ...c.settings };
       if (has(p, 'auto_cleanup')) current.autoCleanup = asBool(p.auto_cleanup, current.autoCleanup);
+      let modeChanged = null;
+      if (has(p, 'dispatch_mode')) {
+        const mode = clean(p.dispatch_mode).toLowerCase();
+        if (!DISPATCH_MODES.includes(mode)) {
+          throw new HubError(`派发模式必须是 ${DISPATCH_MODES.join(' / ')}`, 'settings/invalid-dispatch-mode', 400);
+        }
+        const wsId = clean(p.workspace_id) || c.ws.id;
+        if (wsId !== c.ws.id) throw new HubError('只能在当前工作区中调整派发模式', 'settings/dispatch-workspace', 400);
+        current.dispatchModes = { ...(current.dispatchModes || {}), [c.ws.id]: mode };
+        modeChanged = mode;
+      }
       const saved = await store.saveSettings(current);
       c.settings = saved;
       this.log(c.state, c, {
@@ -303,6 +316,17 @@ export function installMemoryActions(HubService) {
         label: '设置',
         title: `自动清理安全项：${saved.autoCleanup ? '开启' : '关闭'}`,
       });
+      if (modeChanged) {
+        this.log(c.state, c, {
+          type: 'routing',
+          action: 'dispatch-mode',
+          level: 'key',
+          label: '设置 · 派发模式',
+          title: `工作区派发模式改为「${DISPATCH_MODE_LABELS[modeChanged]}」`,
+          description: '新任务和重试任务按该模式路由；不自动拆分需求，不追溯批量改派已有任务。',
+          moduleId: undefined,
+        });
+      }
       return { settings: saved };
     },
   });

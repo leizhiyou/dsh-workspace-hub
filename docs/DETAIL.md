@@ -4,9 +4,9 @@
 
 本插件是本地 DSH bundle：Host 端提供工作区级任务中心的数据、状态机、派发与清理、Agent 工具和 UI 的 HTTP 接口；Client 端通过 DSH 已有扩展槽位加入界面，不替换宿主界面。
 
-> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准；v0.6 的会话私有记忆标题、结构化摘要、卡片折叠与可编辑提议以第 11 节为准；v0.7.0 的 AI 协同、层级记忆、共享审核与界面收敛（R-05），v0.7.1/v0.7.2 的记忆文本版式调整，v0.7.3 的协同进度点、等待与自动唤醒，以及 v0.7.4 的需求协调者与收件箱汇报消息以第 12 节为准。
+> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准；v0.6 的会话私有记忆标题、结构化摘要、卡片折叠与可编辑提议以第 11 节为准；v0.7.0 的 AI 协同、层级记忆、共享审核与界面收敛（R-05），v0.7.1/v0.7.2 的记忆文本版式调整，v0.7.3 的协同进度点、等待与自动唤醒，v0.7.4 的需求协调者与收件箱汇报消息，以及 v0.8.0 的会话队列与三档派发以第 12 节为准。
 
-- 包名：`@local/dsh-workspace-hub`，版本 `0.7.4`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
+- 包名：`@local/dsh-workspace-hub`，版本 `0.8.0`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
 - Host 入口：`host/index.js`（`inject = tools, webServer, workspaceRegistry, sessionController, agents, systemPrompt`；worktree 与 sessionSearch 等能力通过 `ctx.get` 可选获取）
 - Client 入口：`client.js`（`window.__ModuleLoader__.load`，只 `require('react')`）
 - 协议：`GET /workspace-hub-6b1e/state[?workspaceId=...]`；`POST /workspace-hub-6b1e/action`、`POST /search`、`POST /backup`、`POST /export`（POST 必须带 `x-workspace-hub: 1` 且为同源请求；路由默认复用 DSH 认证）
@@ -37,7 +37,8 @@
 | `tests/notes.test.mjs` | v0.7.2 共享笔记来源与审核状态、待确认可见性、提交兜底、任务记忆分节与「协作笔记」汇总、私有记忆按需共享回归；`node tests/notes.test.mjs` 可复跑 |
 | `tests/coordination.test.mjs` | v0.7.3 协同进度点、等待登记、all/any 条件、单次唤醒、合并投递、失败重试、人工取消、权限与任务状态边界回归；`node tests/coordination.test.mjs` 可复跑 |
 | `tests/inbox.test.mjs` | v0.7.4 需求协调者默认/改派、任务里程碑汇报、收件箱消息已读/关闭/去重与持久化、协调者通知权限回归；`node tests/inbox.test.mjs` 可复跑 |
-| `tests/client.test.mjs` | 客户端纯函数/组件回归：执行关系标签、编号展开、描述小节与多级层级解析、项目记忆模板与折叠渲染、记忆标题/预览/折叠判断、批量可选状态、共享顶部 toast 的 overlay 注册与位置、会话关联当前/历史分组、协作等待筛选与进度/等待界面控件、收件箱消息类型与协调会话改派入口；`node tests/client.test.mjs` 可复跑 |
+| `tests/dispatch.test.mjs` | v0.8.0 三档派发模式、会话队列排序/暂停/恢复/清空/改派、自动路由排除与原因、自动新建会话、手动锁定、子代理显式委派与并发上限回归；`node tests/dispatch.test.mjs` 可复跑 |
+| `tests/client.test.mjs` | 客户端纯函数/组件回归：执行关系标签、编号展开、描述小节与多级层级解析、项目记忆模板与折叠渲染、记忆标题/预览/折叠判断、批量可选状态、共享顶部 toast 的 overlay 注册与位置、会话关联当前/历史分组、协作等待筛选与进度/等待界面控件、收件箱消息类型与协调会话改派入口、派发模式/队列筛选与界面控件；`node tests/client.test.mjs` 可复跑 |
 
 ### 工作区解析
 
@@ -164,7 +165,7 @@
 
 ## 5. HTTP 接口
 
-- `GET /state`：返回 `{ ok, version: '0.7.4', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱（待处理 items + 汇报 messages）、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
+- `GET /state`：返回 `{ ok, version: '0.8.0', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、`state.dispatchMode`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱（待处理 items + 汇报 messages）、设置（含 `dispatchModes`）、`storage`、服务器时间；另带 `allWorkspaces`）。
 - `POST /action`：`{ workspaceId, action, payload }`；需要请求头 `x-workspace-hub: 1`；返回完整状态加 `result`；动作名以 `module.`、`requirement.`、`task.`、`memory.`、`session.`、`settings.` 开头，对应 Host 方法（v0.3 的验收动作/字段保留；v0.4 新增 `task.add_note/add_collaborator/remove_collaborator` 与 `session.turn/ignore/add_memory/propose_memory/share_memory/register_task/auto_task/set_archived/resolve_fork`）。
 - `POST /search`：`{ workspaceId, query, limit?, fields?, module_id?, time_range?, from?, to?, include_archived? }`；需要请求头 `x-workspace-hub: 1`；`time_range` 为 `24h / 7d / 30d`（或 `all`）；若给出数值 `from` / `to`（毫秒时间戳，均为闭区间边界）则优先按 `eventTime` 范围过滤；`include_archived` 默认包含归档会话（传 `false` 排除），`fields` 限 `title / prompt / response / thinking / tool-call / tool-result`。返回命中条目（标题、cwd、时间、归档标记、`match` 的片段/字段/序号/高亮、`relations`：关联任务/需求/模块/记忆、`hasMore`、`complete`、`available`）。
 - `POST /backup`：需要 `x-workspace-hub: 1`；忽略请求体；返回 `{ ok: true, backup: { file, at, size } }`。
@@ -355,9 +356,9 @@
 
 ### 10.7 验证与边界
 
-- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/v06.test.mjs`：26/26；`node tests/v07.test.mjs`：12/12；`node tests/collab.test.mjs`：44/44；`node tests/notes.test.mjs`：33/33；`node tests/coordination.test.mjs`：53/53；`node tests/inbox.test.mjs`：31/31；`node tests/client.test.mjs`：57/57（含 v0.7 的 4 项 toast、4 项关联分组、10 项层级解析/记忆模板/折叠检查、3 项协同候选/状态检查、3 项共享笔记辅助/审核检查、5 项进度点/等待界面检查与 4 项收件箱/协调者界面检查）；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
+- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/v06.test.mjs`：26/26；`node tests/v07.test.mjs`：12/12；`node tests/collab.test.mjs`：44/44；`node tests/notes.test.mjs`：33/33；`node tests/coordination.test.mjs`：53/53；`node tests/inbox.test.mjs`：31/31；`node tests/dispatch.test.mjs`：36/36；`node tests/client.test.mjs`：62/62（含 v0.7 的 4 项 toast、4 项关联分组、10 项层级解析/记忆模板/折叠检查、3 项协同候选/状态检查、3 项共享笔记辅助/审核检查、5 项进度点/等待界面检查、4 项收件箱/协调者界面检查与 5 项派发/队列界面检查）；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
 - `tests/v05.test.mjs` 覆盖批量归档/恢复的原子校验、幂等与标记清理；Fork 人工确认与之后不同步；Hub 派发会话台账与窄 B 跳过；提交自动摘要、手动复用、空会话拒绝；工具 schema、可读性说明和系统提示。
-- `tests/client.test.mjs` 通过 `vm` 加载 `client.js` 的插件工厂，访问纯函数/组件测试钩子；覆盖执行关系标签、对象清单解析与去重、小节/编号列表与多级层级解析及边界、项目记忆类型模板与折叠渲染、会话记忆标题/预览/折叠判断、批量可选状态，以及 v0.7 的 toast overlay、关联分组组件、协同候选/邀请状态辅助函数、共享笔记来源/状态辅助函数，v0.7.3 的等待状态/按会话筛选/任务详情和会话面板控件存在性，以及 v0.7.4 的收件箱消息类型、待处理/汇报 Tab、未读计数、已读/关闭动作与需求协调会话改派入口。这个测试钩子只是内部纯函数导出，DSH 加载器会忽略它。
+- `tests/client.test.mjs` 通过 `vm` 加载 `client.js` 的插件工厂，访问纯函数/组件测试钩子；覆盖执行关系标签、对象清单解析与去重、小节/编号列表与多级层级解析及边界、项目记忆类型模板与折叠渲染、会话记忆标题/预览/折叠判断、批量可选状态，以及 v0.7 的 toast overlay、关联分组组件、协同候选/邀请状态辅助函数、共享笔记来源/状态辅助函数，v0.7.3 的等待状态/按会话筛选/任务详情和会话面板控件存在性，v0.7.4 的收件箱消息类型、待处理/汇报 Tab、未读计数、已读/关闭动作与需求协调会话改派入口，以及 v0.8.0 的派发模式标签、队列筛选/排序、设置模式选择、任务详情派发状态与加入队列入口、会话面板队列控件。这个测试钩子只是内部纯函数导出，DSH 加载器会忽略它。
 - 实机观察：运行中的 DSH 会话右侧任务面板已显示新的执行关系标签（“曾任执行者”“执行中”）和“生成摘要候选”按钮；为避免影响正在运行的会话，未在该面板点击或改变任务。批量归档界面、说明渲染与 Fork/摘要面板的完整点击仍以客户端纯函数测试、Host 测试和代码检查为主。
 - **明确边界**：摘要候选是确定性整理，不是模型改写；批量操作只作用于当前筛选下已勾选的任务，页面刷新后选择不保留；Fork 手动来源只能做一次，不能更换已确认的父会话；Hub 派发子代理不进入普通会话台账；说明解析不是完整 Markdown 渲染器，历史记录不会被批量改写。
 
@@ -400,7 +401,7 @@
 
 ## 12. v0.7 AI 协同、层级记忆与界面收敛（R-05）
 
-> v0.7.0 已发布，包含 T-22～T-27：顶部居中悬浮提示、会话关联分组、层级解析与项目记忆规范、AI 协同邀请、共享笔记自动化与审核，以及全量回归、真实库备份核对、版本与文档收口。v0.7.1（T-28）按用户确认的完整样例调整了记忆文本版式：收口总结、任务记忆与决策写法改为“一个信息点一行、一个决策/任务一个小节”，并更新了 W-04 示例。v0.7.2（T-29）把“本轮范围”明确为可选小节，并按新格式重排保留该小节的 W-05。v0.7.3（T-30）增加协同进度点、等待登记与自动唤醒。v0.7.4（T-31）增加需求协调者、里程碑汇报与收件箱消息 Tab。以下记录实现、验证与已知边界。
+> v0.7.0 已发布，包含 T-22～T-27：顶部居中悬浮提示、会话关联分组、层级解析与项目记忆规范、AI 协同邀请、共享笔记自动化与审核，以及全量回归、真实库备份核对、版本与文档收口。v0.7.1（T-28）按用户确认的完整样例调整了记忆文本版式：收口总结、任务记忆与决策写法改为“一个信息点一行、一个决策/任务一个小节”，并更新了 W-04 示例。v0.7.2（T-29）把“本轮范围”明确为可选小节，并按新格式重排保留该小节的 W-05。v0.7.3（T-30）增加协同进度点、等待登记与自动唤醒。v0.7.4（T-31）增加需求协调者、里程碑汇报与收件箱消息 Tab。v0.8.0（T-32）增加会话队列与三档派发路由。以下记录实现、验证与已知边界。
 
 ### 12.1 共享顶部居中悬浮提示
 
@@ -513,3 +514,20 @@
 - **工具与提示**：`hub_requirement` 描述加入 `set_coordinator` / `report` 动作以及“协调者与执行者分离、汇报是消息不是候选记忆、必须基于事实”的约束；`hub_requirement` 字段新增 `coordinator_session_id`、`report_title`、`report_content`；系统提示新增“需求协调与汇报”段，说明协调者离线或通知失败不阻塞任务，任务事实以任务中心为准。
 - **测试**：新增 `tests/inbox.test.mjs` 31 项（隔离 `DSH_HOME`，fake Agent `followup` 记录通知），覆盖默认协调者、另一会话执行、提交/验收/阻塞/失败/收口消息、协调通知与汇报说明、同源事件去重、非协调者汇报拒绝、协调者/用户改派、旧协调者失权、消息持久化/未读计数/单条已读/全部已读/用户关闭与 Agent 不可关闭、工具字段和系统提示。`tests/client.test.mjs` 增至 57 项（新增 4 项：消息类型、汇报 Tab/未读/已读/关闭、徽标与头部计数、协调会话显示/改派）。全量回归：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 12、collab 44、notes 33、coordination 53、inbox 31、client 57，共 428 项；`client.js` 与全部 `host/*.js` 语法检查、`git diff --check` 通过。
 - **真实库与验证边界**：重载前先用 `VACUUM INTO` 备份真实库；新版本首次打开时创建 `inbox_messages` 表，未改写需求/任务/记忆。收件箱 Tab、协调会话改派的真实浏览器点击尚未逐项走查；本轮以 31 项 Host 回归、57 项客户端源码/辅助检查与真实库只读/结构核对覆盖。当前阶段不包含会话队列、自动入队/自动派发、需求自动拆分或自动改派执行者，这些留在 T-32/T-33。
+
+### 12.11 会话任务队列、三档派发与自动路由（v0.8.0 / T-32）
+
+- **派发模式**：工作区设置新增 `dispatchModes[workspaceId]`，取值为 `suggest`（仅建议，默认）、`queue`（自动入队）、`auto`（自动派发）。设置动作 `settings.update` 接受 `dispatch_mode`，校验后写入 `settings.json` 并记 `dispatch-mode` 事件；`getFullState` 同时返回顶层的 `dispatchMode` 与 `state.dispatchMode`。模式只影响之后新建或重试的任务，不追溯批量改派已有任务，也不自动拆分需求。
+- **任务字段**：任务新增 `queueState`（`null|queued`）、`queueEnteredAt`、`queueNotifiedAt`、`dispatchLock`、`dispatchReason`、`dispatchSource`、`autoDispatch`、`allowSubagentDelegation`。`compactTask` 返回这些字段与 `queuePosition`（当前会话队列中的 1-based 位置）。旧任务缺字段时默认未锁定、自动可派发、未队列化，不需要迁移。
+- **自动可派发判断**：`createTask` 的任务级默认值为：需求下的任务默认 `autoDispatch=true`；带需求创建的独立任务/用户界面创建任务也可自动路由；代理创建且不带需求的独立任务默认 `autoDispatch=false`，避免任务中心在会话即将认领前抢走任务。可用 `auto_dispatch=true` 显式开启、`auto_dispatch=false` 退出。`autoDispatchTask` 只处理无执行者且状态为 `unclaimed/failed` 的任务，并跳过 `dispatchLock=true` 或 `autoDispatch=false` 的任务。
+- **自动候选**：`service.dispatchCandidates(state, task)` 只考虑已有独立会话执行者/显式任务关联/同需求/同模块/同标签的会话，按分数、队列长度、最近更新时间排序；**排除需求协调者、需求发起会话和任务创建会话**。已暂停队列的会话不进入自动候选。被排除的会话仍可由用户手动指派/改派；这是“除非用户明确指定”的路径。优先级目前为：显式关联本任务 / 同需求已有执行或排队任务（45）→ 同模块（25）→ 同标签（15）；没有候选时按模式处理。
+- **queue 模式**：把任务自动放进首选相关会话队列（`status=assigned`、`queueState=queued`、`dispatchSource=auto-queue`、`dispatchLock=false`），记录选择原因与当时队列长度；**不新建会话，不因为入队本身唤醒空闲会话**。没有相关会话时任务留在待认领池并记录原因，不自动创建新会话。
+- **auto 模式**：有相关会话时入队并尝试唤醒空闲会话（`dispatchSource=auto-dispatch`），如果会话正在执行/阻塞/等待或队列暂停则只入队不唤醒；没有相关会话时调用既有 `dispatchSessionTask` 新建独立会话并发送 handoff，新任务标记为队列化（已发送首项通知）。新建会话失败时任务留在待认领池并写入警告和事件。
+- **子代理边界**：自动路由只有任务 `allowSubagentDelegation=true` 且 `auto` 模式才尝试子代理；父会话取任务来源会话或需求协调者，必须在线且已有自动子代理在途数 < 1（同一父会话同时最多 1 个自动子代理）。不允许时回落到相关会话/新会话路径。普通自动路由不会启用子代理；`task.update` 和 `create` 可设置 `allow_subagent`。
+- **队列推进**：`queuedTasksForSession` 按 `queueEnteredAt` 和任务编号稳定排序。`sessionHasQueueBlocker` 把当前会话有 `in_progress/blocked` 任务、或存在 `waiting/satisfied` 协作等待视为阻塞；会话记录 `queuePaused=true` 也阻止推进。`wakeQueueIfReady` 给会话投递下一条“队列下一项”消息，写入 `queueNotifiedAt` 并把事件记入 `queue-notified`；同一任务已有 `queueNotifiedAt` 时不会重复投递，`queue_resume` 可强制重投。`task.submit` 提交后调用该逻辑，因此同一会话可在任务提交后收到下一项；阻塞、失败、取消不触发。`claim` 清空队列状态，`release/retry/reopen` 也清理队列字段。
+- **人工控制**：`task.enqueue`（id、session_id、reason）把任务加入/移动到某会话队列，记录 `dispatchSource=manual-queue`、`dispatchLock=true`；`queue_pause` / `queue_resume` / `queue_clear` 以 `session_id` 操作会话队列，`queue_clear` 将排队任务退回待认领池并写 `queue-cleared` 事件。手动 `assign`/`dispatch_session`/`dispatch_subagent`/`attach` 设置 `dispatchLock=true` 和 `dispatchSource=manual`；`release` 解除锁。`queue_resume` 在会话空闲时尝试继续队首。
+- **不改变验收边界**：队列推进只通知会话 `claim` 下一项，不代替执行、节点推进、提交或验收；不自动接受任务，不自动拆分需求。队列消息复用现有 `queueNotify`/`notifications` 通道，在 `handleAction` 保存状态后发送，当前会话自己的队列通知也用同一批次（`allowSelf=true`），避免在保存前开启新轮次。
+- **界面**：设置弹窗新增“当前工作区任务派发模式”三档选择并随 `settings.update` 保存；任务详情侧栏新增“派发与队列”卡（派发模式、执行者锁定、自动派发、队列位置、最近决策、子代理许可），未认领/已分派任务新增“加入会话队列…”入口（复用指派弹窗但调用 `task.enqueue`）；会话右侧面板新增“会话任务队列”区，显示当前执行中任务、按序号排列的排队任务、暂停/恢复/清空按钮、等待协作等待时暂停推进的提示。`client.js` 导出 `DISPATCH_MODE_LABELS` 与 `sessionQueuedTasks`。
+- **工具与提示**：`hub_task` 描述加入 `enqueue / queue_pause / queue_resume / queue_clear` 及 `DISPATCH_GUIDE`；字段新增 `auto_dispatch`、`allow_subagent`；系统提示新增“分派与会话队列”段，说明三档模式、排除规则、队列阻塞与人工控制、不追溯改派、不自动拆需求。
+- **测试**：新增 `tests/dispatch.test.mjs` 36 项（隔离 `DSH_HOME`，fake Agent followup / sessionController / subagents）。覆盖默认仅建议、手动认领、自动入队、队列排序与位置、队列模式不唤醒、提交后单次队列唤醒、已通知队首不重复、暂停阻止推进与恢复重投、队列改派、清空退回池、自动派发空闲相关会话、自动新建会话、无候选项留在池、`auto_dispatch=false`、手动锁定与释放、需求协调者/发起者/任务创建会话排除、`allow_subagent` 显式委派及每父会话 1 个并发上限、工具字段与系统提示。`tests/client.test.mjs` 增至 62 项（新增 5 项：队列辅助、派发模式标签、设置选择器、任务详情派发状态/入队入口、会话队列/控制按钮）。全量回归：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 12、collab 44、notes 33、coordination 53、inbox 31、dispatch 36、client 62，共 469 项；语法检查与 `git diff --check` 通过。
+- **真实库与验证边界**：本阶段不新增表或 schema 版本，只在 `settings.json` 保存工作区派发模式、在任务记录上增加可选字段；重载后只读核对 schema 3、`integrity_check=ok`、42 个任务均无 `queueState`/`autoDispatch` 字段（按兼容默认读取）、`inbox_messages` 1 条（T-31 里程碑）、`settings.json` 未写入 `dispatchModes`（默认仅建议）；未执行任何真实自动派发。自动新建会话和自动子代理在测试中使用 fake `sessionController`/`subagents`，尚未在运行中的真实空闲会话上端到端验证。真实浏览器点击设置模式、任务详情队列入口和会话队列按钮仍由 62 项客户端检查覆盖，属于后续 T-33 发布核对项。

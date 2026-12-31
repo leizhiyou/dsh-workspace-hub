@@ -1027,6 +1027,16 @@ window.__ModuleLoader__.load({
       .wh-collab-row-meta { margin-top: 2px; color: var(--wh-muted); overflow-wrap: anywhere; }
       .wh-collab-row-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
       .wh-invite-block { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+      .wh-queue-block { border: 1px solid var(--wh-line); border-radius: 10px; padding: 7px 8px; margin-bottom: 8px; background: var(--wh-soft); }
+      .wh-queue-head { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11px; color: var(--wh-text2); }
+      .wh-queue-head b { font-weight: 600; color: var(--wh-text); }
+      .wh-queue-current { margin-top: 5px; font-size: 10.5px; color: var(--wh-text2); line-height: 1.45; overflow-wrap: anywhere; }
+      .wh-queue-current[role="button"] { cursor: pointer; }
+      .wh-queue-current[role="button"]:hover { color: var(--wh-accent-text); }
+      .wh-queue-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; padding: 4px 5px; border-radius: 6px; background: var(--wh-panel); border: 1px solid var(--wh-line); font-size: 10.5px; color: var(--wh-text2); cursor: pointer; min-width: 0; }
+      .wh-queue-row:hover { border-color: var(--wh-accent); }
+      .wh-queue-pos { width: 16px; height: 16px; border-radius: 8px; background: var(--wh-soft); color: var(--wh-muted); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 9px; }
+      .wh-queue-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--wh-text); }
       .wh-invite-card { border: 1px solid color-mix(in srgb, var(--wh-amber) 42%, var(--wh-line)); background: var(--wh-amber-soft); border-radius: 10px; padding: 8px 9px; }
       .wh-invite-card-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 10px; color: var(--wh-muted); }
       .wh-invite-card-title { margin-top: 3px; font-size: 12px; font-weight: 600; color: var(--wh-text); line-height: 1.45; overflow-wrap: anywhere; cursor: pointer; }
@@ -1370,6 +1380,13 @@ window.__ModuleLoader__.load({
       }
       return out.sort((a, b) => String(b.wait.updatedAt || b.wait.createdAt || '').localeCompare(String(a.wait.updatedAt || a.wait.createdAt || '')));
     }
+    function sessionQueuedTasks(state, sessionId) {
+      return asArray(state && state.tasks)
+        .filter((task) => task && !task.archivedAt && task.executor && task.executor.sessionId === sessionId && task.status === 'assigned' && task.queueState === 'queued')
+        .slice()
+        .sort((a, b) => (Number(a.queuePosition) || 9999) - (Number(b.queuePosition) || 9999)
+          || String(a.queueEnteredAt || a.createdAt || '').localeCompare(String(b.queueEnteredAt || b.createdAt || '')));
+    }
     function collaborationCandidateList(state, task, sessions) {
       if (!task) return [];
       const req = task.requirementId ? asArray(state && state.requirements).find((r) => r.id === task.requirementId) || null : null;
@@ -1460,6 +1477,7 @@ window.__ModuleLoader__.load({
       'requirement-complete': '需求收口',
       'system-notice': '系统通知',
     };
+    const DISPATCH_MODE_LABELS = { suggest: '仅建议', queue: '自动入队', auto: '自动派发' };
     const TONE_CLASS = { run: 'is-run', amber: 'is-amber', done: 'is-done', red: 'is-red', muted: 'is-muted', purple: 'is-purple', todo: 'is-muted' };
     const SEARCH_FIELD_LABEL = {
       title: '标题', message: '消息', messages: '消息', content: '消息', user: '用户消息', assistant: '助手消息',
@@ -3140,7 +3158,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function AssignModal({ task, sessions, agentStatus, act, onClose }) {
+    function AssignModal({ task, sessions, agentStatus, act, onClose, queueMode }) {
       const options = asArray(sessions).filter((s) => s && s.id && s.status !== 'archived' && (agentStatus || {})[s.id] !== 'archived');
       const initial = task.executor && task.executor.sessionId && options.some((s) => s.id === task.executor.sessionId) ? task.executor.sessionId : '';
       const [sessionId, setSessionId] = React.useState(initial);
@@ -3161,7 +3179,9 @@ window.__ModuleLoader__.load({
         setWorking(true);
         setError('');
         try {
-          const res = await act('task.assign', { id: task.id, session_id: sessionId, session_label: label }, isReassign ? '已改派给 ' + label : '已指派给 ' + label);
+          const res = queueMode
+            ? await act('task.enqueue', { id: task.id, session_id: sessionId, reason: '手动加入会话队列' }, '已加入 ' + label + ' 的队列')
+            : await act('task.assign', { id: task.id, session_id: sessionId, session_label: label }, isReassign ? '已改派给 ' + label : '已指派给 ' + label);
           if (res) onClose();
         } catch (e) {
           setError(errText(e));
@@ -3174,13 +3194,13 @@ window.__ModuleLoader__.load({
       return h(
         Dialog,
         {
-          title: (isReassign ? '改派任务 · ' : '指派给会话 · ') + task.id,
-          subtitle: task.title + '。指派后任务进入「已分派·待接取」，由执行会话认领。',
+          title: (queueMode ? '加入会话队列 · ' : (isReassign ? '改派任务 · ' : '指派给会话 · ')) + task.id,
+          subtitle: task.title + (queueMode ? '。任务进入所选会话的队列，按加入顺序处理；管理员/用户可暂停、清空或改派。' : '。指派后任务进入「已分派·待接取」，由执行会话认领。'),
           onClose,
           width: 560,
           footer: [
             h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: onClose, disabled: working }, '取消'),
-            h('button', { key: 'ok', type: 'button', className: 'wh-btn primary', onClick: submit, disabled: working || options.length === 0 }, working ? '处理中…' : (isReassign ? '确认改派' : '确认指派')),
+            h('button', { key: 'ok', type: 'button', className: 'wh-btn primary', onClick: submit, disabled: working || options.length === 0 }, working ? '处理中…' : (queueMode ? '加入队列' : (isReassign ? '确认改派' : '确认指派'))),
           ],
         },
         options.length === 0
@@ -3429,6 +3449,7 @@ window.__ModuleLoader__.load({
       const settings = (data && data.settings) || {};
       const storage = (data && data.storage) || null;
       const [autoCleanup, setAutoCleanup] = React.useState(settings.autoCleanup !== false);
+      const [dispatchMode, setDispatchMode] = React.useState((settings.dispatchModes || {})[data && data.workspaceId] || (data && data.dispatchMode) || 'suggest');
       const [working, setWorking] = React.useState(false);
       const [error, setError] = React.useState('');
       const [backupInfo, setBackupInfo] = React.useState(null);
@@ -3441,7 +3462,7 @@ window.__ModuleLoader__.load({
         setWorking(true);
         setError('');
         try {
-          const res = await act('settings.update', { auto_cleanup: !!autoCleanup }, '设置已保存');
+          const res = await act('settings.update', { auto_cleanup: !!autoCleanup, dispatch_mode: dispatchMode }, '设置已保存');
           if (res) onClose();
         } catch (e) {
           setError(errText(e));
@@ -3483,6 +3504,15 @@ window.__ModuleLoader__.load({
             h('button', { key: 'ok', type: 'button', className: 'wh-btn primary', onClick: submit, disabled: working }, working ? '保存中…' : '保存设置'),
           ],
         },
+        h('div', { className: 'wh-field', style: { marginBottom: '10px' } },
+          h('label', { style: { fontWeight: 600, fontSize: '12px' } }, '当前工作区任务派发模式'),
+          h('select', { className: 'wh-fselect', value: dispatchMode, style: { marginTop: '5px', width: '100%' }, 'aria-label': '任务派发模式', onChange: (e) => setDispatchMode(e.target.value) },
+            h('option', { value: 'suggest' }, '仅建议（默认）— 只给路由建议，不改执行者'),
+            h('option', { value: 'queue' }, '自动入队 — 放入相关会话队列，不新建会话'),
+            h('option', { value: 'auto' }, '自动派发 — 入队并唤醒，必要时新建独立会话'),
+          ),
+          h('div', { className: 'wh-field-hint', style: { marginTop: '4px' } }, '只影响此后新建或重试的任务，不追溯改派已有任务；自动路由不会把需求协调者/发起会话或任务创建会话选为执行者，也不会自动拆分需求。'),
+        ),
         h('label', { className: 'wh-checkline' },
           h('input', { type: 'checkbox', checked: autoCleanup, onChange: (e) => setAutoCleanup(e.target.checked) }),
           h('span', {}, h('b', { style: { fontWeight: 600 } }, '关闭后自动清理安全项'), h('div', { className: 'wh-field-hint', style: { marginTop: '2px' } }, '任务验收通过或需求关闭时，自动清理安全的 worktree（已合并且工作区干净，保留分支与提交）并归档任务专属会话。不满足条件的项只提示、不删除。关闭后改为保留提示与手动「清理安全项」。')),
@@ -3678,6 +3708,8 @@ window.__ModuleLoader__.load({
       const progressWaits = taskCollabWaits(task);
       const progressSignalByKey = new Map(progressSignals.map((signal) => [signal.key, signal]));
       const progressActive = !task.archivedAt && ['assigned', 'in_progress', 'blocked'].includes(task.status);
+      const dispatchMode = state.dispatchMode || 'suggest';
+      const dispatchModeLabel = DISPATCH_MODE_LABELS[dispatchMode] || dispatchMode;
       const collabHistory = asArray(task.collaborationInvites)
         .filter((i) => ['declined', 'withdrawn', 'left', 'removed'].includes(i.status))
         .slice()
@@ -4072,6 +4104,17 @@ window.__ModuleLoader__.load({
       const aside = h('aside', { className: 'wh-detail-aside' },
         h('div', { className: 'wh-aside-card' },
           h('div', { className: 'wh-sec-head' },
+            h('h3', { className: 'wh-sec-title' }, '派发与队列'),
+            h(Chip, { tone: dispatchMode === 'auto' ? 'good' : dispatchMode === 'queue' ? 'amber' : undefined }, dispatchModeLabel),
+          ),
+          h(ArtRow, { label: '执行者锁定' }, task.dispatchLock ? '已锁定（手动/显式）' : '未锁定'),
+          h(ArtRow, { label: '自动派发' }, task.autoDispatch === false ? '不自动派发' : '允许'),
+          task.queueState === 'queued' ? h(ArtRow, { label: '会话队列' }, '第 ' + (task.queuePosition || '?') + ' 位排队') : null,
+          task.dispatchReason ? h(ArtRow, { label: '最近决策' }, h('span', { style: { overflowWrap: 'anywhere' } }, task.dispatchReason)) : null,
+          task.allowSubagentDelegation ? h(ArtRow, { label: '子代理' }, '允许自动委派（每父会话 1 个）') : null,
+        ),
+        h('div', { className: 'wh-aside-card' },
+          h('div', { className: 'wh-sec-head' },
             h('h3', { className: 'wh-sec-title' }, '验收进度'),
             h('span', { className: 'wh-muted', style: { marginLeft: 'auto', fontSize: '10.5px' } }, acceptanceSteps.length ? Math.round((acceptanceDone / acceptanceSteps.length) * 100) + '%' : '—'),
           ),
@@ -4136,6 +4179,7 @@ window.__ModuleLoader__.load({
         addAction('恢复任务', () => act('task.restore', { id: task.id }, '任务已恢复'), { primary: true });
       } else if (task.status === 'unclaimed') {
         addAction('指派给会话…', () => setDlg({ type: 'assign' }), { primary: true });
+        addAction('加入会话队列…', () => setDlg({ type: 'assign', queue: true }));
         addAction('派给子代理…', () => setDlg({ type: 'dispatch-subagent' }));
         addAction('新建独立会话…', () => setDlg({ type: 'dispatch-session' }));
         addAction('并入活跃任务…', () => setDlg({ type: 'attach' }));
@@ -4143,6 +4187,7 @@ window.__ModuleLoader__.load({
         addAction('取消', () => setDlg({ type: 'cancel' }), { danger: true });
       } else if (task.status === 'assigned') {
         addAction('改派…', () => setDlg({ type: 'assign' }), { primary: true });
+        addAction('加入会话队列…', () => setDlg({ type: 'assign', queue: true }));
         addAction('退回待认领', () => setDlg({ type: 'release' }));
         addAction('标记阻塞', () => setDlg({ type: 'block' }));
         addAction('标记失败', () => setDlg({ type: 'fail' }), { danger: true });
@@ -4195,7 +4240,7 @@ window.__ModuleLoader__.load({
         } else if (dlg.type === 'acceptance') {
           dialog = h(AcceptanceStepsModal, { task, act, onClose: closeDlg });
         } else if (dlg.type === 'assign') {
-          dialog = h(AssignModal, { task, sessions, agentStatus, act, onClose: closeDlg });
+          dialog = h(AssignModal, { task, sessions, agentStatus, act, onClose: closeDlg, queueMode: !!dlg.queue });
         } else if (dlg.type === 'dispatch-session') {
           dialog = h(DispatchSessionModal, { task, act, onClose: closeDlg });
         } else if (dlg.type === 'dispatch-subagent') {
@@ -8298,6 +8343,10 @@ window.__ModuleLoader__.load({
       const pendingInvitesToMe = collaborationPendingForSession(state, sessionId);
       const watchingForMe = collaborationWatchingForSession(state, sessionId);
       const waitsForMe = collaborationWaitsForSession(state, sessionId);
+      const sessionRecordForQueue = asArray(state.sessionRecords).find((record) => record.id === sessionId) || null;
+      const queuePausedForMe = !!(sessionRecordForQueue && sessionRecordForQueue.queuePaused);
+      const queuedForMe = sessionQueuedTasks(state, sessionId);
+      const activeTaskForMe = openTasks.find((task) => task.executor && task.executor.sessionId === sessionId && ['in_progress', 'blocked'].includes(task.status)) || null;
       const statusRank = { review: 0, in_progress: 1, blocked: 2, assigned: 3, failed: 4, done: 5, cancelled: 6 };
       const mainTasks = myTasks.slice().sort((a, b) => (statusRank[a.status] == null ? 9 : statusRank[a.status]) - (statusRank[b.status] == null ? 9 : statusRank[b.status]) || byUpdatedDesc(a, b));
       const claimableAll = openTasks.filter((t) => t.status === 'unclaimed');
@@ -8794,6 +8843,36 @@ window.__ModuleLoader__.load({
           )
         : null;
 
+      const queueNode = (queuedForMe.length > 0 || queuePausedForMe)
+        ? h('div', { className: 'wh-queue-block' },
+            h('div', { className: 'wh-queue-head' },
+              h('b', {}, '会话任务队列'),
+              h(Chip, { tone: queuePausedForMe ? 'amber' : 'accent' }, queuePausedForMe ? '已暂停' : '自动推进'),
+              h('span', { className: 'wh-muted' }, queuedForMe.length + ' 项排队'),
+              h('span', { style: { marginLeft: 'auto', display: 'inline-flex', gap: '5px' } },
+                queuePausedForMe
+                  ? h('button', { type: 'button', className: 'wh-btn xs primary', disabled: busy, onClick: () => act('task.queue_resume', { session_id: sessionId }, '已恢复本会话队列') }, '恢复队列')
+                  : h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => act('task.queue_pause', { session_id: sessionId }, '已暂停本会话队列') }, '暂停队列'),
+                h('button', { type: 'button', className: 'wh-btn xs ghost', disabled: busy || queuedForMe.length === 0, title: '清空后，排队任务退回待认领池', onClick: () => act('task.queue_clear', { session_id: sessionId, reason: '用户在会话面板清空队列' }, '已清空本会话队列') }, '清空队列'),
+              ),
+            ),
+            activeTaskForMe
+              ? h('div', { className: 'wh-queue-current', role: 'button', tabIndex: 0, onClick: () => jumpTask(activeTaskForMe.id), onKeyDown: onEnterKey(() => jumpTask(activeTaskForMe.id)) }, '当前任务：' + activeTaskForMe.id + '「' + activeTaskForMe.title + '」')
+              : h('div', { className: 'wh-queue-current' }, '当前没有执行中的任务；队列等待会话接取下一项。'),
+            queuedForMe.map((task, index) => h('div', {
+              key: task.id, className: 'wh-queue-row', role: 'button', tabIndex: 0, title: '查看 ' + task.id,
+              onClick: () => jumpTask(task.id), onKeyDown: onEnterKey(() => jumpTask(task.id)),
+            },
+              h('span', { className: 'wh-queue-pos' }, String(index + 1)),
+              h('span', { className: 'wh-queue-title' }, task.id + ' · ' + task.title),
+              h('span', { className: 'wh-muted', style: { fontSize: '9.5px' } }, task.dispatchSource === 'auto-queue' || task.dispatchSource === 'auto-dispatch' ? '自动入队' : '手动入队'),
+            )),
+            waitsForMe.length > 0
+              ? h('div', { className: 'wh-form-note' }, '本会话还有协作等待；等待期间队列暂不自动推进。')
+              : null,
+          )
+        : null;
+
       let scrollContent = null;
       if (!data && loading) {
         scrollContent = h('div', { className: 'wh-tab-loading' }, '正在加载本会话任务…');
@@ -8809,6 +8888,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'wh-btn xs', style: { marginLeft: '4px' }, onClick: () => { setError(''); setReloadKey((v) => v + 1); } }, '重试'),
           ) : null,
           inviteTasksNode,
+          queueNode,
           v4BlockNode,
 
           h('div', { className: 'wh-section-label' }, '可认领 · ' + claimable.length + ' · 等待会话或子代理接取'),
@@ -8968,6 +9048,8 @@ window.__ModuleLoader__.load({
         collaborationWatchingForSession,
         COLLAB_WAIT_STATUS,
         INBOX_MESSAGE_KIND_LABEL,
+        DISPATCH_MODE_LABELS,
+        sessionQueuedTasks,
         taskProgressSignals,
         taskCollabWaits,
         collabWaitStatusInfo,
