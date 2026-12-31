@@ -250,6 +250,9 @@ check('task detail renders invite history with inviter, invitee, reason and acce
   && /'接受邀请，成为协作者'/.test(source) && /'直接加入，成为协作者'/.test(source)
   && /'由 ' \+ inviter \+ ' 邀请加入'/.test(source) && /'由 ' \+ inviter \+ ' 直接加入'/.test(source)
   && /' · 说明：'/.test(source));
+check('inviter and registrar names prefer current session titles over stored short labels', /const sessionNameOf = \(id, fallback\)/.test(source)
+  && /label !== shortId\(id\)/.test(source) && /sessionNameOf\(inv\.invitedBy, inv\.invitedByLabel\)/.test(source)
+  && /sessionNameOf\(invite\.invitedBy, invite\.invitedByLabel\)/.test(source) && /sessionNameOf\(w\.createdBy, w\.createdByLabel\)/.test(source));
 
 check('ended tasks and requirements are history while active targets stay current', test.sessionLinkHistory({ targetType: 'task' }, { status: 'done' }) && test.sessionLinkHistory({ targetType: 'task' }, { status: 'failed' }) && test.sessionLinkHistory({ targetType: 'requirement' }, { status: 'cancelled' }) && test.sessionLinkHistory({ targetType: 'task' }, { status: 'active', archivedAt: 'x' }) && test.sessionLinkHistory({ targetType: 'task' }, null) && !test.sessionLinkHistory({ targetType: 'task' }, { status: 'in_progress' }) && !test.sessionLinkHistory({ targetType: 'requirement' }, { status: 'active' }));
 const linkIdx = {

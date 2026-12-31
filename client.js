@@ -3794,6 +3794,13 @@ window.__ModuleLoader__.load({
         const rec = asArray(state.sessionRecords).find((r) => r.id === id);
         return (s && s.title) || (rec && rec.title) || shortId(id);
       };
+      const sessionNameOf = (id, fallback) => {
+        if (id) {
+          const label = sessionLabelOf(id);
+          if (label && label !== shortId(id)) return label;
+        }
+        return fallback || (id ? sessionLabelOf(id) : '用户');
+      };
       const progressConditionsText = (wait) => asArray(wait && wait.conditions).map((key) => {
         const signal = progressSignalByKey.get(key);
         return '「' + (signal ? signal.title || signal.key : key) + '」' + (signal && signal.status === 'reached' ? '已到达' : '未到达');
@@ -3872,13 +3879,13 @@ window.__ModuleLoader__.load({
           h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '一个执行者 · 被邀请方接受后才可见共享内容 · 协作者只能补笔记'),
         ),
         h('div', { className: 'wh-collab-people' },
-          h('span', { className: 'wh-collab-person' }, h(Dot, { tone: 'run' }), '执行者', h('b', {}, execSessionId ? (ex.label || shortId(execSessionId)) : '暂无')),
+          h('span', { className: 'wh-collab-person' }, h(Dot, { tone: 'run' }), '执行者', h('b', {}, execSessionId ? sessionNameOf(execSessionId, ex.label) : '暂无')),
           collaborators.length === 0
             ? h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '暂无协作者')
             : collaborators.map((c) => {
                 const invite = asArray(task.collaborationInvites).find((i) => i.id === c.inviteId)
                   || asArray(task.collaborationInvites).slice().reverse().find((i) => i.sessionId === c.sessionId && i.status === 'accepted');
-                const inviter = invite ? (invite.invitedByLabel || (invite.invitedBy ? sessionLabelOf(invite.invitedBy) : '用户')) : '';
+                const inviter = invite ? sessionNameOf(invite.invitedBy, invite.invitedByLabel) : '';
                 const joinedVia = c.mode === 'direct'
                   ? (inviter ? '由 ' + inviter + ' 直接加入' : '直接加入')
                   : (inviter ? '由 ' + inviter + ' 邀请加入' : '邀请加入');
@@ -3898,7 +3905,7 @@ window.__ModuleLoader__.load({
                   h('b', { className: 'wh-collab-row-title' }, sessionLabelOf(inv.sessionId)),
                   h('span', { className: 'wh-muted', style: { marginLeft: 'auto', fontSize: '9.5px' } }, fmtDateTime(inv.invitedAt)),
                 ),
-                h('div', { className: 'wh-collab-row-meta' }, '邀请方：' + (inv.invitedByLabel || '用户') + ' · 被邀请人：' + sessionLabelOf(inv.sessionId) + ' · 原因：' + (inv.reason || '未填写') + (inv.source === 'auto' ? ' · 待协同自动补发' : '')),
+                h('div', { className: 'wh-collab-row-meta' }, '邀请方：' + sessionNameOf(inv.invitedBy, inv.invitedByLabel) + ' · 被邀请人：' + sessionLabelOf(inv.sessionId) + ' · 原因：' + (inv.reason || '未填写') + (inv.source === 'auto' ? ' · 待协同自动补发' : '')),
                 task.archivedAt ? null : h('div', { className: 'wh-collab-row-actions' },
                   h('button', { type: 'button', className: 'wh-btn xs primary', disabled: busy, onClick: () => act('task.accept_invite', { task_id: task.id, invite_id: inv.id, session_id: inv.sessionId }, '已接受协同邀请') }, '接受'),
                   h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => setDlg({ type: 'decline-invite', invite: inv }) }, '拒绝…'),
@@ -3917,7 +3924,7 @@ window.__ModuleLoader__.load({
                   h('b', { className: 'wh-collab-row-title' }, sessionLabelOf(w.sessionId)),
                   h('span', { className: 'wh-muted', style: { marginLeft: 'auto', fontSize: '9.5px' } }, fmtDateTime(w.createdAt)),
                 ),
-                h('div', { className: 'wh-collab-row-meta' }, '登记人：' + (w.createdByLabel || '用户') + ' · 原因：' + (w.reason || '未填写') + (execSessionId ? ' · 已有执行者，可直接发送邀请' : ' · 任务尚无执行者')),
+                h('div', { className: 'wh-collab-row-meta' }, '登记人：' + sessionNameOf(w.createdBy, w.createdByLabel) + ' · 原因：' + (w.reason || '未填写') + (execSessionId ? ' · 已有执行者，可直接发送邀请' : ' · 任务尚无执行者')),
                 task.archivedAt ? null : h('div', { className: 'wh-collab-row-actions' },
                   execSessionId
                     ? h('button', { type: 'button', className: 'wh-btn xs primary', disabled: busy, onClick: () => act('task.invite_collaborator', { task_id: task.id, session_id: w.sessionId, reason: w.reason }, '已发送协同邀请') }, '发送邀请')
@@ -3936,7 +3943,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'wh-collab-list' },
                 collabHistory.map((inv) => {
                   const statusInfo = COLLAB_INVITE_STATUS[inv.status] || { tone: 'muted', label: inv.status || '记录' };
-                  const inviter = inv.invitedByLabel || (inv.invitedBy ? sessionLabelOf(inv.invitedBy) : '用户');
+                  const inviter = sessionNameOf(inv.invitedBy, inv.invitedByLabel);
                   const invitee = sessionLabelOf(inv.sessionId);
                   const result = inv.status === 'accepted'
                     ? (inv.acceptedMode === 'direct' ? '直接加入，成为协作者' : '接受邀请，成为协作者')
