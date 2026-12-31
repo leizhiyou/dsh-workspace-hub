@@ -367,6 +367,8 @@ check('wait cards show conditions, mode, times, attempts, resume hint, failure/c
 check('session panel renders a waiting card with retry and cancel actions for the waiting session', /const waitsForMe = collaborationWaitsForSession\(state, sessionId\)/.test(source)
   && /'本会话正在等待（'/.test(source) && /'取消等待'/.test(source) && /'重试唤醒'/.test(source) && /'投递失败：'/.test(source)
   && /等待者本人、执行者或用户可重试唤醒或取消等待/.test(source) && /waitForMe/.test(source) === false);
+check('manual shared-note input explains the structured section and nested-list format',
+  /'手工共享笔记也请使用短小节标题 \+ 编号\/嵌套列表（1\.、1\.1），每个独立要点单独一行；不要整段粘贴或只按句子换行。'/.test(source));
 
 check('inbox message kind labels distinguish milestones, coordinator reports and requirement completion', test.INBOX_MESSAGE_KIND_LABEL['requirement-milestone'] === '任务里程碑'
   && test.INBOX_MESSAGE_KIND_LABEL['requirement-report'] === '协调汇报' && test.INBOX_MESSAGE_KIND_LABEL['requirement-complete'] === '需求收口'

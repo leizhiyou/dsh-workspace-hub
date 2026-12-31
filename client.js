@@ -4604,6 +4604,7 @@ window.__ModuleLoader__.load({
         task.archivedAt ? null : h('div', { className: 'wh-collab-add' },
           h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: noteDraft, placeholder: '添加任务共享笔记（用户）…', 'aria-label': '添加任务共享笔记', onChange: (e) => setNoteDraft(e.target.value), style: { flex: '1 1 220px' } }),
           h('button', { type: 'button', className: 'wh-btn sm', disabled: busy || !noteDraft.trim(), onClick: addTaskSharedNote }, '添加共享笔记'),
+          h('div', { className: 'wh-form-note', style: { flexBasis: '100%', fontSize: '10px', lineHeight: 1.55 } }, '手工共享笔记也请使用短小节标题 + 编号/嵌套列表（1.、1.1），每个独立要点单独一行；不要整段粘贴或只按句子换行。'),
         ),
       );
       sections.push(h('section', { key: 'accept', className: 'wh-sec' },

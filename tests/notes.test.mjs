@@ -247,7 +247,10 @@ check('shared-note tools expose confirm_note/reject_note and needs_confirmation'
   && Boolean(hubTask.parameters.properties.note_id) && Boolean(hubTask.parameters.properties.needs_confirmation)
   && Boolean(hubSession.parameters.properties.needs_confirmation));
 const promptSource = fs.readFileSync(path.join(process.cwd(), 'host', 'index.js'), 'utf8');
-check('system prompt asks AI to write structured shared notes at key nodes and explains review', promptSource.includes('共享笔记：执行者与已接受协作者应在关键节点主动写结构化共享笔记') && promptSource.includes('needs_confirmation=true') && promptSource.includes('协作笔记') && promptSource.includes('项目记忆候选仍需用户确认'));
+check('system prompt asks AI and users to write structured shared notes, including manual notes with short sections and nested lists, and explains review',
+  promptSource.includes('共享笔记：执行者、已接受协作者与用户应在关键节点主动写结构化共享笔记')
+  && promptSource.includes('手工共享笔记同样使用短小节标题 + 编号/嵌套列表（1.、1.1），每个独立要点单独一行')
+  && promptSource.includes('needs_confirmation=true') && promptSource.includes('协作笔记') && promptSource.includes('项目记忆候选仍需用户确认'));
 
 // ---------------------------------------------------------------- T-47 note-level event filtering
 const t5 = await makeTask('共享笔记事件的按笔记权限过滤');
