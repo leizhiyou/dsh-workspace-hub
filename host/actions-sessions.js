@@ -7,6 +7,11 @@ import {
   REQUIREMENT_STATUS_LABELS,
   MEMORY_KINDS,
   PROJECT_MEMORY_KINDS,
+  TASK_NOTE_VISIBILITIES,
+  TASK_NOTE_SOURCES,
+  taskNoteVisibility,
+  taskNoteSource,
+  taskNoteVisibleToSession,
   HubError,
   nowIso,
 } from './constants.js';
@@ -321,6 +326,29 @@ export function installSessionActions(HubService) {
         .slice(0, 8);
       const lines = [];
       lines.push('[任务中心记忆简报] 以下只包含本会话私有记忆、已生效的项目记忆和关联任务记忆；不是全部记忆。候选项目记忆未生效，其他会话的私有记忆不可见。');
+      const pendingInvites = [];
+      const pendingWatches = [];
+      for (const task of state.tasks || []) {
+        if (task.archivedAt) continue;
+        for (const invite of task.collaborationInvites || []) {
+          if (invite.sessionId === sessionId && invite.status === 'pending') pendingInvites.push({ task, invite });
+        }
+        for (const watch of task.collaborationWatches || []) {
+          if (watch.sessionId === sessionId && watch.status === 'watching') pendingWatches.push({ task, watch });
+        }
+      }
+      if (pendingInvites.length > 0) {
+        lines.push('待回复的协同邀请（接受前只看摘要，不含共享笔记 / 任务记忆正文）：');
+        for (const { task, invite } of pendingInvites.slice(0, 8)) {
+          lines.push(`- 邀请 ${invite.id}：${task.id}「${task.title}」；状态：${TASK_STATUS_LABELS[task.status] || task.status}；邀请方：${invite.invitedByLabel || '用户'}；原因：${invite.reason || '未填写'}；任务目标摘要：${truncate(task.description, 240) || '（未填写描述）'}。接受用 hub_task action=accept_invite task_id=${task.id} invite_id=${invite.id}；拒绝用 action=decline_invite 并填写 reason。接受后才可查看共享笔记和任务记忆。`);
+        }
+      }
+      if (pendingWatches.length > 0) {
+        lines.push('已登记待协同（任务有执行者后系统会自动补发邀请；当前不展示共享笔记 / 任务记忆正文）：');
+        for (const { task, watch } of pendingWatches.slice(0, 8)) {
+          lines.push(`- 待协同 ${watch.id}：${task.id}「${task.title}」；当前状态：${TASK_STATUS_LABELS[task.status] || task.status}；登记原因：${watch.reason || '未填写'}。`);
+        }
+      }
       if (own.length > 0) {
         lines.push('本会话私有记忆（仅当前会话）：');
         for (const m of own.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))).slice(0, 10)) {
@@ -337,12 +365,32 @@ export function installSessionActions(HubService) {
         lines.push('本会话关联任务（共享记忆 / 当前状态）：');
         for (const task of tasks.slice(0, 6)) {
           const link = links.find((l) => l.targetType === 'task' && l.targetId === task.id);
+          const role = this.sessionRoleInTask(task, sessionId);
+          const restricted = !role && (
+            (task.collaborationInvites || []).some((invite) => invite.sessionId === sessionId)
+            || (task.collaborationWatches || []).some((watch) => watch.sessionId === sessionId)
+          );
+          const hasPendingInvite = (task.collaborationInvites || []).some((invite) => invite.sessionId === sessionId && invite.status === 'pending');
+          const hasPendingWatch = (task.collaborationWatches || []).some((watch) => watch.sessionId === sessionId && watch.status === 'watching');
           const tm = (state.taskMemories || []).find((m) => m.taskId === task.id);
           lines.push(`- ${task.id}「${task.title}」状态：${TASK_STATUS_LABELS[task.status] || task.status}；会话角色：${sessionTaskRoleLabel(link, task)}${task.requirementId ? '；需求 ' + task.requirementId : ''}`);
-          if (tm?.content) lines.push(`  任务记忆 ${tm.id}：${truncate(tm.content, 700)}`);
-          for (const note of (state.taskNotes || []).filter((n) => n.taskId === task.id).slice(-4)) {
-            const who = note.authorSessionId ? shortSession(note.authorSessionId) : '你';
-            lines.push(`  共享笔记 ${note.id}（${who}）：${truncate(note.content, 300)}`);
+          if (restricted) {
+            if (hasPendingInvite) lines.push('  协同邀请待回复：接受前不展示共享笔记与任务记忆正文。');
+            else if (hasPendingWatch) lines.push('  已登记待协同：任务有执行者后会补发邀请；当前不展示共享笔记与任务记忆正文。');
+          } else {
+            if (tm?.content) lines.push(`  任务记忆 ${tm.id}：${truncate(tm.content, 700)}`);
+            const visibleNotes = (state.taskNotes || []).filter((n) => {
+              if (n.taskId !== task.id) return false;
+              if (role === 'executor' || role === 'collaborator') return taskNoteVisibleToSession(n, role, sessionId);
+              return ['visible', 'confirmed'].includes(taskNoteVisibility(n));
+            }).slice(-6);
+            for (const note of visibleNotes) {
+              const who = note.authorSessionId ? shortSession(note.authorSessionId) : '你';
+              const visibility = taskNoteVisibility(note);
+              const source = taskNoteSource(note);
+              const label = TASK_NOTE_VISIBILITIES[visibility] || visibility;
+              lines.push(`  共享笔记 ${note.id}（${who}，${TASK_NOTE_SOURCES[source] || source}，${label}）：${truncate(note.content, 400)}`);
+            }
           }
           if (link?.relation === 'executing' && !task.archivedAt && !ENDED_TASK_STATUS.has(task.status)) {
             lines.push('  你是该任务执行者：完成后调用 hub_task action=submit 提交结果；可用 hub_task action=add_note 补充共享笔记。');
@@ -774,25 +822,37 @@ export function installSessionActions(HubService) {
       }
       const taskNote = this.appendTaskNoteRecord(state, {
         task, authorSessionId: sid, authorRole: role, content: note.content, fromSessionMemoryId: note.id, actor: c.actor || c.agent,
+        needsConfirmation: p.needs_confirmation === true || p.needsConfirmation === true,
       });
       note.sharedToTaskId = task.id;
       note.sharedAt = taskNote.createdAt;
       note.updatedAt = taskNote.createdAt;
+      if (typeof this.refreshTaskMemoryFromNotes === 'function') this.refreshTaskMemoryFromNotes(state, task);
       this.log(state, c, {
         type: 'session',
         action: 'shared',
         level: 'key',
         label: '会话 · 共享到任务',
         title: `会话记忆 ${note.id} 共享到 ${task.id}`,
-        description: truncate(note.content, 400),
+        description: `共享状态：${TASK_NOTE_VISIBILITIES[taskNote.visibility]}；${truncate(note.content, 400)}`,
         sessionId: sid,
         taskId: task.id,
       });
       return { memory: { ...note }, note: { ...taskNote }, brief: this.sessionMemoryBrief(state, sid) };
     },
 
-    appendTaskNoteRecord(state, { task, authorSessionId, authorRole, content, fromSessionMemoryId = null, actor }) {
+    appendTaskNoteRecord(state, { task, authorSessionId, authorRole, content, fromSessionMemoryId = null, actor, source = null, visibility = null, needsConfirmation = false, auto = false }) {
       const now = nowIso();
+      let resolvedSource = clean(source);
+      if (!TASK_NOTE_SOURCES[resolvedSource]) {
+        if (fromSessionMemoryId) resolvedSource = 'shared-memory';
+        else if (authorRole === 'collaborator') resolvedSource = 'collaborator';
+        else if (authorRole === 'user') resolvedSource = 'user';
+        else resolvedSource = 'ai';
+      }
+      let resolvedVisibility = clean(visibility);
+      if (!TASK_NOTE_VISIBILITIES[resolvedVisibility]) resolvedVisibility = needsConfirmation ? 'pending' : 'visible';
+      const pendingReview = resolvedVisibility === 'pending';
       const note = {
         id: store.nextId(state, 'TN'),
         taskId: task.id,
@@ -801,6 +861,15 @@ export function installSessionActions(HubService) {
         authorLabel: actor?.label || null,
         content,
         fromSessionMemoryId: fromSessionMemoryId || null,
+        source: resolvedSource,
+        visibility: resolvedVisibility,
+        auto: !!auto,
+        needsConfirmation: pendingReview,
+        confirmedAt: null,
+        confirmedBy: null,
+        hiddenAt: null,
+        hiddenBy: null,
+        reviewReason: '',
         createdAt: now,
         updatedAt: now,
       };
@@ -829,14 +898,18 @@ export function installSessionActions(HubService) {
         role = this.sessionRoleInTask(task, sid);
         if (!role) throw new HubError('只有该任务的执行者或协作者可以补充共享笔记', 'task/note-forbidden', 403);
       }
-      const note = this.appendTaskNoteRecord(state, { task, authorSessionId: sid || null, authorRole: role, content, actor: c.actor || c.agent });
+      const note = this.appendTaskNoteRecord(state, {
+        task, authorSessionId: sid || null, authorRole: role, content, actor: c.actor || c.agent,
+        needsConfirmation: p.needs_confirmation === true || p.needsConfirmation === true,
+      });
+      if (typeof this.refreshTaskMemoryFromNotes === 'function') this.refreshTaskMemoryFromNotes(state, task);
       this.log(state, c, {
         type: 'task',
         action: 'note-added',
         level: 'detail',
         label: '任务 · 共享笔记',
         title: `${task.id} 新增共享笔记 ${note.id}`,
-        description: truncate(content, 400),
+        description: `共享状态：${TASK_NOTE_VISIBILITIES[note.visibility]}；${truncate(content, 400)}`,
         taskId: task.id,
         sessionId: sid || undefined,
       });
@@ -844,10 +917,576 @@ export function installSessionActions(HubService) {
       return { note: { ...note } };
     },
 
+    assertCanReviewTaskNotes(c, task) {
+      if (c.agent) {
+        if (!task.executor || task.executor.sessionId !== c.agent.id) {
+          throw new HubError('只有任务执行者或用户可以确认或不共享共享笔记', 'task/note-review-forbidden', 403);
+        }
+      } else if (c.actor?.kind !== 'user') {
+        throw new HubError('只有任务执行者或用户可以确认或不共享共享笔记', 'task/note-review-forbidden', 403);
+      }
+    },
+
+    requireTaskNote(state, task, noteId) {
+      const id = clean(noteId);
+      if (!id) throw new HubError('需要指定共享笔记（note_id）', 'task-note/id-required', 400);
+      const note = (state.taskNotes || []).find((n) => n.taskId === task.id && n.id === id) || null;
+      if (!note) throw new HubError('找不到这条任务共享笔记', 'task-note/not-found', 404);
+      return note;
+    },
+
+    async confirmTaskNote(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const note = this.requireTaskNote(state, task, p.note_id || p.noteId);
+      this.assertCanReviewTaskNotes(c, task);
+      const visibility = taskNoteVisibility(note);
+      if (visibility === 'visible' || visibility === 'confirmed') {
+        return { task: this.compactTask(state, task), note: { ...note }, already: true };
+      }
+      if (visibility === 'hidden') throw new HubError('这条共享笔记已标记为不共享，不能直接确认', 'task/note-hidden', 400);
+      const now = nowIso();
+      note.visibility = 'confirmed';
+      note.needsConfirmation = false;
+      note.confirmedAt = now;
+      note.confirmedBy = c.agent?.id || 'user';
+      note.reviewReason = '';
+      note.updatedAt = now;
+      task.updatedAt = now;
+      if (typeof this.refreshTaskMemoryFromNotes === 'function') this.refreshTaskMemoryFromNotes(state, task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'note-confirmed',
+        level: 'key',
+        label: '任务 · 共享笔记确认',
+        title: `${task.id} 确认共享笔记 ${note.id}`,
+        description: `确认后协作者可见；来源：${TASK_NOTE_SOURCES[taskNoteSource(note)] || taskNoteSource(note)}；${truncate(note.content, 300)}`,
+        taskId: task.id,
+        sessionId: note.authorSessionId || undefined,
+      });
+      this.queueNotify(c, note.authorSessionId, `[任务中心] 共享笔记 ${note.id} 已由执行者/用户确认，现在协作者可见，并会汇入任务记忆。`);
+      return { task: this.compactTask(state, task), note: { ...note } };
+    },
+
+    async rejectTaskNote(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const note = this.requireTaskNote(state, task, p.note_id || p.noteId);
+      this.assertCanReviewTaskNotes(c, task);
+      if (taskNoteVisibility(note) === 'hidden') {
+        return { task: this.compactTask(state, task), note: { ...note }, already: true };
+      }
+      const reason = clean(p.reason) || '未共享';
+      const now = nowIso();
+      note.visibility = 'hidden';
+      note.needsConfirmation = false;
+      note.reviewReason = reason;
+      note.hiddenAt = now;
+      note.hiddenBy = c.agent?.id || 'user';
+      note.updatedAt = now;
+      task.updatedAt = now;
+      if (typeof this.refreshTaskMemoryFromNotes === 'function') this.refreshTaskMemoryFromNotes(state, task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'note-hidden',
+        level: 'key',
+        label: '任务 · 共享笔记不共享',
+        title: `${task.id} 将共享笔记 ${note.id} 标记为不共享`,
+        description: `原因：${reason}；不再对协作者或任务记忆可见；${truncate(note.content, 300)}`,
+        taskId: task.id,
+        sessionId: note.authorSessionId || undefined,
+      });
+      this.queueNotify(c, note.authorSessionId, `[任务中心] 共享笔记 ${note.id} 已被执行者/用户标记为不共享（${reason}），协作者不可见，也不会汇入任务记忆。`);
+      return { task: this.compactTask(state, task), note: { ...note } };
+    },
+
+    canManageTaskCollaboration(c, task) {
+      if (!c.agent) return c.actor?.kind === 'user';
+      if (task.executor?.sessionId === c.agent.id) return true;
+      if (task.sourceSessionId && task.sourceSessionId === c.agent.id) return true;
+      if (task.requirementId) {
+        const req = (c.state.requirements || []).find((r) => r.id === task.requirementId);
+        if (req?.sourceSessionId === c.agent.id) return true;
+      }
+      return false;
+    },
+
+    assertCanManageTaskCollaboration(c, task) {
+      if (!this.canManageTaskCollaboration(c, task)) {
+        throw new HubError('只有用户、任务创建会话或当前执行者可以发起或撤回协同邀请', 'task/collaborator-forbidden', 403);
+      }
+    },
+
+    notifyTaskInvite(c, task, invite) {
+      const summary = truncate(task.description, 260) || '（任务未填写描述）';
+      this.queueNotify(
+        c,
+        invite.sessionId,
+        `[任务中心] 协同邀请 ${invite.id}：${task.id}「${task.title}」\n邀请方：${invite.invitedByLabel || '用户'}\n邀请原因：${invite.reason || '未填写'}\n任务目标摘要：${summary}\n当前状态：待回复。接受前你只能看到摘要，看不到共享笔记和任务记忆正文。\n接受：hub_task action=accept_invite task_id=${task.id} invite_id=${invite.id}；拒绝：hub_task action=decline_invite task_id=${task.id} invite_id=${invite.id} reason="原因"。接受后你成为协作者：可读共享笔记/任务记忆并补充共享笔记，但不能提交结果或修改任务状态。`,
+      );
+    },
+
+    createTaskInvite(state, c, task, sessionId, opts = {}) {
+      task.collaborationInvites = Array.isArray(task.collaborationInvites) ? task.collaborationInvites : [];
+      const existing = task.collaborationInvites.find((i) => i.sessionId === sessionId && i.status === 'pending');
+      if (existing) return { invite: existing, already: true };
+      const now = nowIso();
+      const invite = {
+        id: store.nextId(state, 'INV'),
+        taskId: task.id,
+        sessionId,
+        status: 'pending',
+        reason: clean(opts.reason) || '相关会话协同',
+        invitedAt: now,
+        invitedBy: c.agent?.id || null,
+        invitedByLabel: c.actor?.label || (c.agent ? `会话 ${shortSession(c.agent.id)}` : '用户'),
+        source: opts.source === 'auto' ? 'auto' : 'invite',
+        watchId: opts.watchId || null,
+        respondedAt: null,
+        respondedBy: null,
+        responseReason: '',
+        acceptedMode: null,
+      };
+      task.collaborationInvites.push(invite);
+      task.updatedAt = now;
+      if (opts.watchId) {
+        const watch = (task.collaborationWatches || []).find((w) => w.id === opts.watchId);
+        if (watch) {
+          watch.status = 'invited';
+          watch.inviteId = invite.id;
+          watch.updatedAt = now;
+        }
+      }
+      this.log(state, c, {
+        type: 'task',
+        action: opts.source === 'auto' ? 'collaboration-auto-invited' : 'collaboration-invited',
+        level: 'key',
+        label: opts.source === 'auto' ? '任务 · 待协同转邀请' : '任务 · 协同邀请',
+        title: `${task.id} 邀请会话 ${shortSession(sessionId)} 协同`,
+        description: `原因：${invite.reason}；任务状态：${TASK_STATUS_LABELS[task.status] || task.status}；${opts.trigger ? '触发：' + opts.trigger : '来源：主动邀请'}`,
+        taskId: task.id,
+        sessionId,
+        requirementId: task.requirementId || undefined,
+      });
+      this.notifyTaskInvite(c, task, invite);
+      return { invite, already: false };
+    },
+
+    /** Called after task.claim / assign / dispatch / attach: watching sessions get a pending invite. */
+    autoInviteWatchingCollaborators(c, task, trigger) {
+      const state = c.state;
+      const executorId = task.executor?.sessionId;
+      if (!executorId) return [];
+      task.collaborationWatches = Array.isArray(task.collaborationWatches) ? task.collaborationWatches : [];
+      task.collaborationInvites = Array.isArray(task.collaborationInvites) ? task.collaborationInvites : [];
+      task.collaborators = Array.isArray(task.collaborators) ? task.collaborators : [];
+      const now = nowIso();
+      const sent = [];
+      for (const watch of task.collaborationWatches) {
+        if (watch.status !== 'watching') continue;
+        if (watch.sessionId === executorId) {
+          watch.status = 'cancelled';
+          watch.cancelReason = '该会话已成为任务执行者';
+          watch.updatedAt = now;
+          continue;
+        }
+        if (task.collaborators.some((x) => x.sessionId === watch.sessionId)) {
+          watch.status = 'direct';
+          watch.updatedAt = now;
+          continue;
+        }
+        let invite = task.collaborationInvites.find((i) => i.sessionId === watch.sessionId && i.status === 'pending');
+        if (!invite) {
+          invite = this.createTaskInvite(state, c, task, watch.sessionId, {
+            reason: watch.reason,
+            source: 'auto',
+            watchId: watch.id,
+            trigger: trigger || 'executor-ready',
+          }).invite;
+        }
+        watch.status = 'invited';
+        watch.inviteId = invite.id;
+        watch.updatedAt = now;
+        if (!sent.includes(invite.id)) sent.push(invite.id);
+      }
+      for (const invite of task.collaborationInvites) {
+        if (invite.status === 'pending' && invite.sessionId === executorId) {
+          invite.status = 'withdrawn';
+          invite.responseReason = '该会话已成为任务执行者';
+          invite.respondedAt = now;
+        }
+      }
+      return sent;
+    },
+
+    collaborationCandidates(c) {
+      const state = c.state;
+      const task = this.requireTask(state, c.payload.task_id || c.payload.id);
+      const req = task.requirementId ? this.findRequirement(state, task.requirementId) : null;
+      const records = new Map((state.sessionRecords || []).map((r) => [r.id, r]));
+      const found = new Map();
+      const add = (sessionId, reason, score) => {
+        const sid = clean(sessionId);
+        if (!sid || sid === task.executor?.sessionId) return;
+        const rec = records.get(sid) || {};
+        let item = found.get(sid);
+        if (!item) {
+          item = { sessionId: sid, title: rec.title || '', reasons: [], score: 0, lastActiveAt: rec.updatedAt || null };
+          found.set(sid, item);
+        }
+        if (reason && !item.reasons.includes(reason)) item.reasons.push(reason);
+        item.score = Math.max(item.score, score || 0);
+      };
+      for (const rec of state.sessionRecords || []) {
+        if (rec.archivedAt || rec.ignored) continue;
+        add(rec.id, '同工作区会话', 1);
+      }
+      add(task.sourceSessionId, '创建了该任务', 90);
+      if (req) add(req.sourceSessionId, `发起了需求 ${req.id}「${req.title}」`, 80);
+      for (const link of state.sessionLinks || []) {
+        if (link.active === false) continue;
+        if (link.targetType === 'task' && link.targetId === task.id) add(link.sessionId, `已显式关联任务 ${task.id}`, 70);
+        if (req && link.targetType === 'requirement' && link.targetId === req.id) add(link.sessionId, `关联了需求 ${req.id}「${req.title}」`, 60);
+      }
+      if (req) {
+        for (const other of state.tasks || []) {
+          if (other.id === task.id || other.requirementId !== req.id || other.archivedAt) continue;
+          const reason = `参与同需求任务 ${other.id}「${other.title}」`;
+          if (other.executor?.sessionId) add(other.executor.sessionId, reason, 50);
+          for (const collab of other.collaborators || []) add(collab.sessionId, reason, 50);
+        }
+      }
+      const collaborators = new Set((task.collaborators || []).map((x) => x.sessionId));
+      const candidates = [];
+      for (const item of found.values()) {
+        if (collaborators.has(item.sessionId)) continue;
+        const pendingInvite = [...(task.collaborationInvites || [])].reverse().find((i) => i.sessionId === item.sessionId && i.status === 'pending') || null;
+        const watching = [...(task.collaborationWatches || [])].reverse().find((w) => w.sessionId === item.sessionId && w.status === 'watching') || null;
+        candidates.push({
+          sessionId: item.sessionId,
+          title: item.title || (records.get(item.sessionId) || {}).title || '',
+          reasons: item.reasons,
+          status: pendingInvite ? 'invited' : watching ? 'watching' : 'available',
+          inviteId: pendingInvite ? pendingInvite.id : null,
+          watchId: watching ? watching.id : null,
+          lastActiveAt: item.lastActiveAt,
+          score: item.score,
+        });
+      }
+      candidates.sort((a, b) => (b.score - a.score) || String(b.lastActiveAt || '').localeCompare(String(a.lastActiveAt || '')) || a.sessionId.localeCompare(b.sessionId));
+      for (const item of candidates) delete item.score;
+      return { taskId: task.id, taskState: TASK_STATUS_LABELS[task.status] || task.status, candidates };
+    },
+
+    async watchTaskCollaborator(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const sessionId = clean(p.session_id);
+      if (!sessionId) throw new HubError('需要指定要邀请的会话（session_id）', 'task/session-required', 400);
+      if (task.executor?.sessionId === sessionId) throw new HubError('该会话已经是任务执行者', 'task/already-executor', 400);
+      this.assertCanManageTaskCollaboration(c, task);
+      await this.sessionInWorkspace(c, sessionId);
+      task.collaborators = Array.isArray(task.collaborators) ? task.collaborators : [];
+      task.collaborationInvites = Array.isArray(task.collaborationInvites) ? task.collaborationInvites : [];
+      task.collaborationWatches = Array.isArray(task.collaborationWatches) ? task.collaborationWatches : [];
+      if (task.collaborators.some((x) => x.sessionId === sessionId)) {
+        return { task: this.compactTask(state, task), already: true, watching: false, collaborator: true };
+      }
+      const pending = [...task.collaborationInvites].reverse().find((i) => i.sessionId === sessionId && i.status === 'pending');
+      if (pending) return { task: this.compactTask(state, task), invite: { ...pending }, already: true, watching: false };
+      const now = nowIso();
+      const reason = clean(p.reason) || '相关会话协同';
+      let watch = [...task.collaborationWatches].reverse().find((w) => w.sessionId === sessionId && w.status === 'watching');
+      if (!watch) {
+        watch = {
+          id: store.nextId(state, 'CW'),
+          taskId: task.id,
+          sessionId,
+          reason,
+          status: 'watching',
+          inviteId: null,
+          createdAt: now,
+          createdBy: c.agent?.id || null,
+          createdByLabel: c.actor?.label || (c.agent ? `会话 ${shortSession(c.agent.id)}` : '用户'),
+          updatedAt: now,
+        };
+        task.collaborationWatches.push(watch);
+        this.log(state, c, {
+          type: 'task',
+          action: 'collaboration-watch',
+          level: 'key',
+          label: '任务 · 登记待协同',
+          title: `${task.id} 登记待协同会话 ${shortSession(sessionId)}`,
+          description: `原因：${reason}；${task.executor?.sessionId ? '任务已有执行者，随后立即生成邀请' : '任务尚无执行者，将在认领/派发/并入后自动补发邀请'}`,
+          taskId: task.id,
+          sessionId,
+          requirementId: task.requirementId || undefined,
+        });
+      } else if (reason !== watch.reason) {
+        watch.reason = reason;
+        watch.updatedAt = now;
+      }
+      let invite = null;
+      if (task.executor?.sessionId) {
+        const made = this.createTaskInvite(state, c, task, sessionId, {
+          reason,
+          source: 'invite',
+          watchId: watch.id,
+          trigger: 'invite',
+        });
+        invite = made.invite;
+        watch.status = 'invited';
+        watch.inviteId = invite.id;
+        watch.updatedAt = nowIso();
+      }
+      return {
+        task: this.compactTask(state, task),
+        watch: { ...watch },
+        invite: invite ? { ...invite } : null,
+        watching: watch.status === 'watching',
+        already: false,
+      };
+    },
+
+    async inviteTaskCollaborator(c) {
+      return this.watchTaskCollaborator(c);
+    },
+
+    async withdrawTaskInvite(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      this.assertCanManageTaskCollaboration(c, task);
+      const now = nowIso();
+      const inviteId = clean(p.invite_id);
+      const sessionId = clean(p.session_id);
+      let invite = null;
+      if (inviteId) {
+        invite = (task.collaborationInvites || []).find((i) => i.id === inviteId && i.status === 'pending') || null;
+      } else if (sessionId) {
+        invite = [...(task.collaborationInvites || [])].reverse().find((i) => i.sessionId === sessionId && i.status === 'pending') || null;
+      }
+      if (invite) {
+        invite.status = 'withdrawn';
+        invite.respondedAt = now;
+        invite.respondedBy = c.agent?.id || 'user';
+        invite.responseReason = clean(p.reason) || '邀请方撤回邀请';
+        const watch = (task.collaborationWatches || []).find((w) => w.inviteId === invite.id);
+        if (watch) {
+          watch.status = 'cancelled';
+          watch.cancelReason = invite.responseReason;
+          watch.updatedAt = now;
+        }
+        task.updatedAt = now;
+        this.log(state, c, {
+          type: 'task',
+          action: 'collaboration-withdrawn',
+          level: 'key',
+          label: '任务 · 撤回邀请',
+          title: `${task.id} 撤回对会话 ${shortSession(invite.sessionId)} 的邀请`,
+          description: `原因：${invite.responseReason}；任务状态：${TASK_STATUS_LABELS[task.status] || task.status}`,
+          taskId: task.id,
+          sessionId: invite.sessionId,
+          requirementId: task.requirementId || undefined,
+        });
+        return { task: this.compactTask(state, task), invite: { ...invite } };
+      }
+      const watchId = clean(p.watch_id);
+      let watch = null;
+      if (watchId) watch = (task.collaborationWatches || []).find((w) => w.id === watchId && w.status === 'watching') || null;
+      else if (sessionId) watch = [...(task.collaborationWatches || [])].reverse().find((w) => w.sessionId === sessionId && w.status === 'watching') || null;
+      if (watch) {
+        watch.status = 'cancelled';
+        watch.cancelReason = clean(p.reason) || '邀请方取消待协同';
+        watch.updatedAt = now;
+        task.updatedAt = now;
+        this.log(state, c, {
+          type: 'task',
+          action: 'collaboration-watch-cancelled',
+          level: 'key',
+          label: '任务 · 取消待协同',
+          title: `${task.id} 取消会话 ${shortSession(watch.sessionId)} 的待协同`,
+          description: `原因：${watch.cancelReason}`,
+          taskId: task.id,
+          sessionId: watch.sessionId,
+          requirementId: task.requirementId || undefined,
+        });
+        return { task: this.compactTask(state, task), watch: { ...watch } };
+      }
+      throw new HubError('找不到可撤回的待回复邀请或待协同记录', 'task/invite-not-found', 404);
+    },
+
+    findTaskInviteForResponse(c, task, p) {
+      const inviteId = clean(p.invite_id);
+      if (inviteId) {
+        const invite = (task.collaborationInvites || []).find((i) => i.id === inviteId) || null;
+        if (!invite) throw new HubError('找不到这条协同邀请', 'task/invite-not-found', 404);
+        return invite;
+      }
+      const sessionId = c.agent?.id || clean(p.session_id);
+      if (!sessionId) throw new HubError('需要指定协同邀请（invite_id 或 session_id）', 'task/invite-required', 400);
+      const invite = [...(task.collaborationInvites || [])].reverse().find((i) => i.sessionId === sessionId) || null;
+      if (!invite) throw new HubError('找不到发给该会话的协同邀请', 'task/invite-not-found', 404);
+      return invite;
+    },
+
+    assertCanRespondToInvite(c, invite) {
+      if (c.agent) {
+        if (invite.sessionId !== c.agent.id) throw new HubError('只能回应发给当前会话的协同邀请', 'task/invite-forbidden', 403);
+      } else if (c.actor?.kind !== 'user') {
+        throw new HubError('只有被邀请会话或用户可以回应协同邀请', 'task/invite-forbidden', 403);
+      }
+    },
+
+    async acceptTaskInvite(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const invite = this.findTaskInviteForResponse(c, task, p);
+      this.assertCanRespondToInvite(c, invite);
+      if (invite.status !== 'pending') throw new HubError(`邀请当前是「${invite.status}」，不能重复处理`, 'task/invite-not-pending', 400);
+      if (task.executor?.sessionId === invite.sessionId) throw new HubError('该会话已经是任务执行者，无需接受协同邀请', 'task/already-executor', 400);
+      const now = nowIso();
+      task.collaborators = Array.isArray(task.collaborators) ? task.collaborators : [];
+      let collaborator = task.collaborators.find((x) => x.sessionId === invite.sessionId) || null;
+      if (!collaborator) {
+        collaborator = {
+          sessionId: invite.sessionId,
+          addedAt: now,
+          addedBy: invite.invitedBy || null,
+          acceptedAt: now,
+          inviteId: invite.id,
+          mode: 'invite',
+        };
+        task.collaborators.push(collaborator);
+      } else {
+        collaborator.inviteId = invite.id;
+        collaborator.acceptedAt = collaborator.acceptedAt || now;
+        collaborator.mode = collaborator.mode || 'invite';
+      }
+      this.ensureSessionRecord(state, invite.sessionId, { workspaceId: c.ws.id, source: 'collaborator' });
+      this.ensureSessionLink(state, invite.sessionId, 'task', task.id, 'collaborator', { turn: null, source: 'invite' });
+      invite.status = 'accepted';
+      invite.respondedAt = now;
+      invite.respondedBy = c.agent?.id || 'user';
+      invite.responseReason = '';
+      invite.acceptedMode = 'invite';
+      const watch = (task.collaborationWatches || []).find((w) => w.inviteId === invite.id || (w.sessionId === invite.sessionId && w.status === 'invited'));
+      if (watch) {
+        watch.status = 'accepted';
+        watch.updatedAt = now;
+      }
+      task.updatedAt = now;
+      this.log(state, c, {
+        type: 'task',
+        action: 'collaboration-accepted',
+        level: 'key',
+        label: '任务 · 接受协同',
+        title: `会话 ${shortSession(invite.sessionId)} 接受 ${task.id} 的协同邀请`,
+        description: `邀请 ${invite.id}；原因：${invite.reason}；现在可读共享笔记/任务记忆并补充共享笔记，但不能提交结果`,
+        taskId: task.id,
+        sessionId: invite.sessionId,
+        requirementId: task.requirementId || undefined,
+      });
+      const notice = `[任务中心] 会话 ${shortSession(invite.sessionId)} 已接受 ${task.id}「${task.title}」的协同邀请。现在可查看该任务的共享笔记与任务记忆，并可补充共享笔记；协作者不能提交结果或修改任务状态。`;
+      this.queueNotify(c, task.executor?.sessionId, notice);
+      if (task.sourceSessionId) this.queueNotify(c, task.sourceSessionId, notice);
+      return { task: this.compactTask(state, task), invite: { ...invite }, brief: this.sessionMemoryBrief(state, invite.sessionId) };
+    },
+
+    async declineTaskInvite(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      const invite = this.findTaskInviteForResponse(c, task, p);
+      this.assertCanRespondToInvite(c, invite);
+      if (invite.status !== 'pending') throw new HubError(`邀请当前是「${invite.status}」，不能重复处理`, 'task/invite-not-pending', 400);
+      const reason = clean(p.reason);
+      if (!reason) throw new HubError('拒绝协同需要填写原因', 'task/invite-reason-required', 400);
+      const now = nowIso();
+      invite.status = 'declined';
+      invite.respondedAt = now;
+      invite.respondedBy = c.agent?.id || 'user';
+      invite.responseReason = reason;
+      const watch = (task.collaborationWatches || []).find((w) => w.inviteId === invite.id || (w.sessionId === invite.sessionId && w.status === 'invited'));
+      if (watch) {
+        watch.status = 'declined';
+        watch.updatedAt = now;
+      }
+      task.updatedAt = now;
+      this.log(state, c, {
+        type: 'task',
+        action: 'collaboration-declined',
+        level: 'key',
+        label: '任务 · 拒绝协同',
+        title: `会话 ${shortSession(invite.sessionId)} 拒绝 ${task.id} 的协同邀请`,
+        description: `原因：${reason}；拒绝后仍不可访问共享笔记和任务记忆正文`,
+        taskId: task.id,
+        sessionId: invite.sessionId,
+        requirementId: task.requirementId || undefined,
+      });
+      const notice = `[任务中心] 会话 ${shortSession(invite.sessionId)} 拒绝了 ${task.id}「${task.title}」的协同邀请。原因：${reason}`;
+      this.queueNotify(c, task.executor?.sessionId, notice);
+      if (task.sourceSessionId) this.queueNotify(c, task.sourceSessionId, notice);
+      return { task: this.compactTask(state, task), invite: { ...invite } };
+    },
+
+    async leaveTaskCollaboration(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const sessionId = c.agent?.id || clean(p.session_id);
+      if (!sessionId) throw new HubError('需要当前协作者会话身份（session_id）', 'task/session-required', 400);
+      if (c.agent && clean(p.session_id) && clean(p.session_id) !== c.agent.id) throw new HubError('只能让当前会话退出协同', 'task/collaborator-forbidden', 403);
+      if (!c.agent && c.actor?.kind !== 'user') throw new HubError('只有协作者或用户可以退出协同', 'task/collaborator-forbidden', 403);
+      if (task.executor?.sessionId === sessionId) throw new HubError('执行者不能退出协同；请改用改派或退回认领池', 'task/is-executor', 400);
+      const index = (task.collaborators || []).findIndex((x) => x.sessionId === sessionId);
+      if (index < 0) throw new HubError('当前会话不是该任务的协作者', 'task/collaborator-not-found', 404);
+      const reason = clean(p.reason) || '未填写原因';
+      const now = nowIso();
+      task.collaborators.splice(index, 1);
+      const invite = [...(task.collaborationInvites || [])].reverse().find((i) => i.sessionId === sessionId && i.status === 'accepted');
+      if (invite) {
+        invite.status = 'left';
+        invite.responseReason = reason;
+        invite.respondedAt = now;
+        invite.respondedBy = c.agent?.id || 'user';
+      }
+      const watch = [...(task.collaborationWatches || [])].reverse().find((w) => w.sessionId === sessionId && w.status === 'accepted');
+      if (watch) watch.status = 'left';
+      const link = this.sessionLinkRecord(state, sessionId, 'task', task.id);
+      if (link && link.relation === 'collaborator') state.sessionLinks = state.sessionLinks.filter((l) => l !== link);
+      task.updatedAt = now;
+      this.log(state, c, {
+        type: 'task',
+        action: 'collaboration-left',
+        level: 'key',
+        label: '任务 · 退出协同',
+        title: `会话 ${shortSession(sessionId)} 退出 ${task.id} 协作`,
+        description: `原因：${reason}；退出后不再显示共享笔记/任务记忆，也不能再补充共享笔记`,
+        taskId: task.id,
+        sessionId,
+        requirementId: task.requirementId || undefined,
+      });
+      const notice = `[任务中心] 会话 ${shortSession(sessionId)} 退出了 ${task.id}「${task.title}」的协同。原因：${reason}`;
+      this.queueNotify(c, task.executor?.sessionId, notice);
+      if (task.sourceSessionId) this.queueNotify(c, task.sourceSessionId, notice);
+      return { task: this.compactTask(state, task) };
+    },
+
     async addTaskCollaborator(c) {
       const state = c.state;
       const p = c.payload;
       const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
       const sessionId = clean(p.session_id);
       if (!sessionId) throw new HubError('需要指定协作者会话（session_id）', 'task/session-required', 400);
       if (task.executor?.sessionId === sessionId) throw new HubError('该会话已经是任务执行者', 'task/already-executor', 400);
@@ -860,21 +1499,56 @@ export function installSessionActions(HubService) {
       task.collaborators = Array.isArray(task.collaborators) ? task.collaborators : [];
       if (task.collaborators.some((x) => x.sessionId === sessionId)) return { task: this.compactTask(state, task), already: true };
       const now = nowIso();
-      task.collaborators.push({ sessionId, addedAt: now, addedBy: c.agent?.id || null });
+      task.collaborationInvites = Array.isArray(task.collaborationInvites) ? task.collaborationInvites : [];
+      const pending = [...task.collaborationInvites].reverse().find((i) => i.sessionId === sessionId && i.status === 'pending');
+      let invite = pending || null;
+      if (invite) {
+        invite.status = 'accepted';
+        invite.respondedAt = now;
+        invite.respondedBy = c.agent?.id || 'user';
+        invite.responseReason = '直接加入';
+        invite.acceptedMode = 'direct';
+      } else {
+        invite = {
+          id: store.nextId(state, 'INV'),
+          taskId: task.id,
+          sessionId,
+          status: 'accepted',
+          reason: '直接加入（快速路径）',
+          invitedAt: now,
+          invitedBy: c.agent?.id || null,
+          invitedByLabel: c.actor?.label || (c.agent ? `会话 ${shortSession(c.agent.id)}` : '用户'),
+          source: 'direct',
+          watchId: null,
+          respondedAt: now,
+          respondedBy: c.agent?.id || 'user',
+          responseReason: '直接加入',
+          acceptedMode: 'direct',
+        };
+        task.collaborationInvites.push(invite);
+      }
+      task.collaborators.push({ sessionId, addedAt: now, addedBy: c.agent?.id || null, acceptedAt: now, inviteId: invite.id, mode: 'direct' });
+      const watch = [...(task.collaborationWatches || [])].reverse().find((w) => w.sessionId === sessionId && ['watching', 'invited'].includes(w.status));
+      if (watch) {
+        watch.status = 'accepted';
+        watch.inviteId = invite.id;
+        watch.updatedAt = now;
+      }
       task.updatedAt = now;
       this.ensureSessionRecord(state, sessionId, { workspaceId: c.ws.id, source: 'collaborator' });
-      this.ensureSessionLink(state, sessionId, 'task', task.id, 'collaborator', { turn: null, source: 'user' });
+      this.ensureSessionLink(state, sessionId, 'task', task.id, 'collaborator', { turn: null, source: 'direct' });
       this.log(state, c, {
         type: 'task',
         action: 'collaborator-added',
         level: 'key',
-        label: '任务 · 加入协同',
-        title: `会话 ${shortSession(sessionId)} 加入 ${task.id} 协作`,
-        description: '可补充任务共享笔记；不可提交结果',
+        label: '任务 · 直接加入协同',
+        title: `会话 ${shortSession(sessionId)} 直接加入 ${task.id} 协作`,
+        description: `来源：${pending ? '待回复邀请直接加入' : '执行者/用户直接加入'}；可补充任务共享笔记；不可提交结果`,
         taskId: task.id,
         sessionId,
+        requirementId: task.requirementId || undefined,
       });
-      return { task: this.compactTask(state, task), collaborator: { sessionId } };
+      return { task: this.compactTask(state, task), collaborator: { sessionId, mode: 'direct' }, invite: { ...invite } };
     },
 
     async removeTaskCollaborator(c) {
@@ -884,20 +1558,33 @@ export function installSessionActions(HubService) {
       const sessionId = clean(p.session_id);
       if (!sessionId) throw new HubError('需要指定协作者会话（session_id）', 'task/session-required', 400);
       if (c.agent && (!task.executor || task.executor.sessionId !== c.agent.id)) throw new HubError('只有执行者或用户可以移出协作者', 'task/collaborator-forbidden', 403);
+      const now = nowIso();
+      const reason = clean(p.reason) || '执行者移出协作者';
       task.collaborators = (task.collaborators || []).filter((x) => x.sessionId !== sessionId);
+      const invite = [...(task.collaborationInvites || [])].reverse().find((i) => i.sessionId === sessionId && i.status === 'accepted');
+      if (invite) {
+        invite.status = 'removed';
+        invite.responseReason = reason;
+        invite.respondedAt = now;
+        invite.respondedBy = c.agent?.id || 'user';
+      }
+      const watch = [...(task.collaborationWatches || [])].reverse().find((w) => w.sessionId === sessionId && ['accepted', 'invited'].includes(w.status));
+      if (watch) watch.status = 'removed';
       const link = this.sessionLinkRecord(state, sessionId, 'task', task.id);
       if (link && link.relation === 'collaborator') {
         state.sessionLinks = state.sessionLinks.filter((l) => l !== link);
       }
-      task.updatedAt = nowIso();
+      task.updatedAt = now;
       this.log(state, c, {
         type: 'task',
         action: 'collaborator-removed',
-        level: 'detail',
+        level: 'key',
         label: '任务 · 移出协同',
         title: `会话 ${shortSession(sessionId)} 移出 ${task.id} 协作`,
+        description: `原因：${reason}`,
         taskId: task.id,
         sessionId,
+        requirementId: task.requirementId || undefined,
       });
       return { task: this.compactTask(state, task) };
     },

@@ -54,8 +54,17 @@ function findElement(node, predicate) {
   if (predicate(node)) return node;
   return findElement(node.children, predicate);
 }
+function countElements(node, predicate) {
+  if (!node || typeof node !== 'object') return 0;
+  if (Array.isArray(node)) return node.reduce((sum, item) => sum + countElements(item, predicate), 0);
+  return (predicate(node) ? 1 : 0) + countElements(node.children, predicate);
+}
 
 check('client exports its slot plugin shape and pure test hooks', Array.isArray(plugin.inject) && typeof plugin.apply === 'function' && typeof test.sessionLinkDisplay === 'function');
+check('client registers a shared shell.overlay toast layer', /ctx\.slots\.inject\('shell\.overlay'/.test(source) && /id: 'workspace-hub-toast'/.test(source) && /function WhToastOverlay/.test(source));
+check('toast layer is fixed at the top-center and click-through in both contexts', /\.wh-toast-layer \{ position: fixed; top: 64px; left: 50%;/.test(source) && /\.wh-toast-layer\.hub \{ top: 112px; \}/.test(source) && /\.wh-toast \{ pointer-events: none;/.test(source));
+check('task page and session panel call the shared toast with their area', /showWhToast\(text, isError, 'hub'\)/.test(source) && /showWhToast\(text, isError, 'session'\)/.test(source));
+check('bottom-anchored toasts were removed', !/wh-tab-toast/.test(source) && !/\.wh-toast \{ position: absolute; right: 20px; bottom: 18px/.test(source));
 
 const activeLink = test.sessionLinkDisplay({ relation: 'executing', targetType: 'task' }, { status: 'in_progress' });
 check('an active task link still reads 执行中', activeLink.label === '执行中' && activeLink.ended === false, activeLink);
@@ -103,6 +112,51 @@ check('a plain paragraph stays a paragraph', plain.length === 1 && plain[0].type
 const numberedColon = test.parseDescriptionBlocks('1. 功能点一：\n2. 功能点二：');
 check('a numbered line ending in a colon is still a list item, not a heading', numberedColon.length === 1 && numberedColon[0].type === 'list' && numberedColon[0].items.length === 2, numberedColon);
 
+const nested = '## 决定\n1. 先识别会话\n   1.1 被邀请方判断是否需要协同\n      1.1.1 接受前不展示共享笔记\n2. 直接加入作为快路径\n   2.1 只用于用户明确指定';
+const nestedBlocks = test.parseDescriptionBlocks(nested);
+const nestedList = nestedBlocks[1];
+check('explicit 1 / 1.1 / 1.1.1 numbering becomes a three-level tree', nestedBlocks.length === 2 && nestedBlocks[0].text === '决定'
+  && nestedList.type === 'list' && nestedList.start === 1
+  && nestedList.nodes.length === 2 && nestedList.nodes[0].children.length === 1
+  && nestedList.nodes[0].children[0].children.length === 1
+  && nestedList.nodes[0].children[0].children[0].text === '接受前不展示共享笔记'
+  && nestedList.nodes[1].children.length === 1, nestedBlocks);
+check('the flat items list keeps every nested point in reading order', nestedList.items.join('|') === '先识别会话|被邀请方判断是否需要协同|接受前不展示共享笔记|直接加入作为快路径|只用于用户明确指定', nestedList.items);
+const nestedRendered = test.StructuredDescription({ text: nested });
+const nestedListCount = countElements(nestedRendered, (node) => node.type === 'ol' && node.props.className === 'wh-desc-list');
+check('the renderer nests ordered lists across three levels and shows full hierarchical numbers', nestedListCount === 4
+  && textOf(nestedRendered).includes('1.先识别会话') && textOf(nestedRendered).includes('1.1.被邀请方判断是否需要协同') && textOf(nestedRendered).includes('1.1.1.接受前不展示共享笔记'), { count: nestedListCount, text: textOf(nestedRendered) });
+
+const indented = test.parseDescriptionBlocks('- 第一条\n  - 子条\n    - 孙条\n- 第二条');
+check('indented bullets normalize to a three-level numbered tree', indented.length === 1 && indented[0].start === 1
+  && indented[0].nodes.length === 2 && indented[0].nodes[0].children[0].children[0].text === '孙条'
+  && indented[0].items.join('|') === '第一条|子条|孙条|第二条', indented);
+const mixedTree = test.parseDescriptionBlocks('3. 第三点\n   3.1 子项\n4. 第四点');
+const mixedRendered = test.StructuredDescription({ text: '3. 第三点\n   3.1 子项\n4. 第四点' });
+check('nested lists respect a starting number and blank hierarchy is not invented', mixedTree[0].nodes[0].children.length === 1 && textOf(mixedRendered).includes('3.第三点') && textOf(mixedRendered).includes('3.1.子项') && textOf(mixedRendered).includes('4.第四点'), { tree: mixedTree, text: textOf(mixedRendered) });
+const oldPlainText = '旧的决策记录仍是一段纯文本，不包含任何编号。';
+const oldPlainBlocks = test.parseDescriptionBlocks(oldPlainText);
+check('legacy plain-text memories remain a readable paragraph', oldPlainBlocks.length === 1 && oldPlainBlocks[0].type === 'paragraph' && oldPlainBlocks[0].text === oldPlainText, oldPlainBlocks);
+
+check('every project-memory kind has a type-specific writing hint and template', ['convention', 'decision', 'architecture', 'pitfall', 'summary'].every((kind) => Boolean(test.MEMORY_TYPE_HINTS[kind]) && Boolean(test.MEMORY_TYPE_PLACEHOLDERS[kind]))
+  && test.MEMORY_TYPE_HINTS.decision.includes('决定') && test.MEMORY_TYPE_HINTS.decision.includes('原因') && test.MEMORY_TYPE_HINTS.decision.includes('影响与边界')
+  && test.MEMORY_TYPE_PLACEHOLDERS.decision.includes('1.1.1'), test.MEMORY_TYPE_HINTS);
+
+hookValue = null;
+const longMemoryText = '## 决定\n1. ' + '先识别相关会话并说明协同范围。'.repeat(8) + '\n   1.1 ' + '被邀请方判断是否需要协同。'.repeat(6) + '\n## 原因\n1. 先确认协作意愿，避免直接暴露共享笔记。';
+const memoryLongProps = { text: longMemoryText, collapsible: true };
+const collapsedMemory = test.MemoryStructuredText(memoryLongProps);
+const memoryExpand = findElement(collapsedMemory, (node) => node.type === 'button' && textOf(node) === '展开全文');
+check('a long project memory collapses behind an expand control without dropping content', Boolean(memoryExpand) && Boolean(findElement(collapsedMemory, (node) => node.props && String(node.props.className || '').includes('collapsed')))
+  && Boolean(findElement(collapsedMemory, (node) => node.type === test.StructuredDescription && node.props.text === longMemoryText)), textOf(collapsedMemory));
+let prevented = false;
+memoryExpand.props.onClick({ stopPropagation() {}, preventDefault() { prevented = true; } });
+const expandedMemory = test.MemoryStructuredText(memoryLongProps);
+check('expanding project memory shows the same structured text and a collapse control', prevented && !findElement(expandedMemory, (node) => node.props && String(node.props.className || '').includes('collapsed')) && Boolean(findElement(expandedMemory, (node) => node.type === 'button' && textOf(node) === '收起')), textOf(expandedMemory));
+hookValue = null;
+const shortMemory = test.MemoryStructuredText({ text: '简单记忆，一段话即可。', collapsible: true });
+check('a short legacy memory needs no expand control and still renders as structured text', !findElement(shortMemory, (node) => node.type === 'button') && Boolean(findElement(shortMemory, (node) => node.type === test.StructuredDescription && node.props.text === '简单记忆，一段话即可。')));
+
 const structuredSummary = '本轮概要\n1. 任务「整理导出日志字段说明」已提交，当前状态：待验收。\n\n关键点\n1. 日志保留事件时间与会话编号。\n\n下一步\n1. 等待验收。';
 const summaryBlocks = test.parseDescriptionBlocks(structuredSummary);
 check('memory section headings and numbered points parse into blocks', summaryBlocks.length === 6
@@ -131,6 +185,88 @@ const expandedCard = test.SessionMemoryCard(cardProps);
 const bodyNode = findElement(expandedCard, (node) => node.props && node.props.text === structuredSummary);
 const collapseNode = findElement(expandedCard, (node) => node.type === 'button' && textOf(node) === '收起全文');
 check('expanding the card renders the structured body and a collapse control', Boolean(bodyNode) && Boolean(collapseNode) && !findElement(expandedCard, (node) => node.props && node.props.className === 'wh-mem-preview'), textOf(expandedCard));
+
+check('shared-note helpers preserve legacy visibility and derive sources for old records', test.taskNoteVisibility({}) === 'visible'
+  && test.taskNoteSource({}) === 'ai'
+  && test.taskNoteSource({ fromSessionMemoryId: 'SM-1' }) === 'shared-memory'
+  && test.taskNoteSource({ authorRole: 'collaborator' }) === 'collaborator'
+  && test.taskNoteSource({ authorRole: 'user' }) === 'user'
+  && test.taskNoteVisibility({ visibility: 'pending' }) === 'pending' && test.taskNoteVisibility({ visibility: 'unknown' }) === 'visible');
+check('shared-note status/source labels cover visible, pending, confirmed, hidden and fallback', test.TASK_NOTE_VIS.pending.label === '待确认' && test.TASK_NOTE_VIS.confirmed.label === '已确认' && test.TASK_NOTE_VIS.hidden.label === '不共享' && test.TASK_NOTE_SRC['submit-fallback'] === '提交兜底' && test.TASK_NOTE_SRC.ai === 'AI 主动');
+check('task detail and inbox source expose shared-note review controls', /task\.confirm_note/.test(source) && /task\.reject_note/.test(source) && /'note-review'/.test(source) && /待确认共享笔记/.test(source) && /已确认共享笔记/.test(source));
+
+const collabState = {
+  requirements: [{ id: 'R-1', title: '协同需求', sourceSessionId: 's1' }],
+  tasks: [
+    {
+      id: 'T-1', title: '主任务', status: 'in_progress', requirementId: 'R-1', sourceSessionId: 's1',
+      executor: { sessionId: 's1' }, collaborators: [],
+      collaborationInvites: [
+        { id: 'INV-1', sessionId: 's2', status: 'pending', reason: '需要一起核对', invitedAt: '2026-01-02T00:00:00Z' },
+        { id: 'INV-2', sessionId: 's2', status: 'declined', reason: '旧邀请', responseReason: '排期不匹配' },
+      ],
+      collaborationWatches: [{ id: 'CW-1', sessionId: 's3', status: 'watching', reason: '等执行者' }],
+    },
+    { id: 'T-2', title: '同需求任务', status: 'in_progress', requirementId: 'R-1', executor: { sessionId: 's4' }, collaborators: [] },
+    { id: 'T-9', title: '已归档任务', status: 'done', archivedAt: '2026-01-03T00:00:00Z', requirementId: 'R-1', collaborationInvites: [{ id: 'INV-9', sessionId: 's2', status: 'pending' }] },
+  ],
+  sessionRecords: [
+    { id: 's1', title: '发起会话', updatedAt: '2026-01-01T00:00:00Z' },
+    { id: 's2', title: '受邀会话', updatedAt: '2026-01-02T00:00:00Z' },
+    { id: 's3', title: '待协同会话', updatedAt: '2026-01-02T00:00:00Z' },
+    { id: 's4', title: '同需求会话', updatedAt: '2026-01-02T00:00:00Z' },
+    { id: 's5', title: '普通会话', updatedAt: '2026-01-02T00:00:00Z' },
+  ],
+  sessionLinks: [
+    { sessionId: 's2', targetType: 'task', targetId: 'T-1', relation: 'reference', active: true },
+    { sessionId: 's4', targetType: 'requirement', targetId: 'R-1', relation: 'executing', active: true },
+  ],
+};
+const collabSessions = collabState.sessionRecords.map((s) => ({ id: s.id, title: s.title }));
+const candidates = test.collaborationCandidateList(collabState, collabState.tasks[0], collabSessions);
+const candOf = (id) => candidates.find((c) => c.sessionId === id);
+check('collaboration candidates carry related-session reasons and current invite state', candOf('s2')?.status === 'invited' && candOf('s2')?.inviteId === 'INV-1' && candOf('s2')?.reasons.includes('已显式关联任务 T-1')
+  && candOf('s3')?.status === 'watching' && candOf('s3')?.watchId === 'CW-1'
+  && candOf('s4')?.status === 'available' && candOf('s4')?.reasons.some((r) => r.includes('同一需求') || r.includes('同需求任务'))
+  && candOf('s5')?.status === 'available' && candOf('s5')?.reasons.includes('同工作区会话')
+  && !candOf('s1'), candidates);
+check('pending invite and watch helpers only surface active records for the target session', test.collaborationPendingForSession(collabState, 's2').length === 1
+  && test.collaborationPendingForSession(collabState, 's2')[0].invite.id === 'INV-1'
+  && test.collaborationWatchingForSession(collabState, 's3').length === 1
+  && test.collaborationWatchingForSession(collabState, 's2').length === 0
+  && test.taskPendingInvites(collabState.tasks[0]).length === 1 && test.taskWatchingWatches(collabState.tasks[0]).length === 1);
+check('collaboration status labels distinguish pending, accepted and ended states', test.COLLAB_INVITE_STATUS.pending.label === '待回复' && test.COLLAB_INVITE_STATUS.declined.label === '已拒绝' && test.COLLAB_INVITE_STATUS.left.label === '已退出' && test.COLLAB_WATCH_STATUS.watching.label === '待协同' && test.COLLAB_WATCH_STATUS.cancelled.label === '已取消');
+
+check('ended tasks and requirements are history while active targets stay current', test.sessionLinkHistory({ targetType: 'task' }, { status: 'done' }) && test.sessionLinkHistory({ targetType: 'task' }, { status: 'failed' }) && test.sessionLinkHistory({ targetType: 'requirement' }, { status: 'cancelled' }) && test.sessionLinkHistory({ targetType: 'task' }, { status: 'active', archivedAt: 'x' }) && test.sessionLinkHistory({ targetType: 'task' }, null) && !test.sessionLinkHistory({ targetType: 'task' }, { status: 'in_progress' }) && !test.sessionLinkHistory({ targetType: 'requirement' }, { status: 'active' }));
+const linkIdx = {
+  taskMap: new Map([
+    ['T-1', { id: 'T-1', title: '进行中的任务', status: 'in_progress', archivedAt: null }],
+    ['T-2', { id: 'T-2', title: '已归档的任务', status: 'done', archivedAt: 'x' }],
+    ['T-3', { id: 'T-3', title: '失败的任务', status: 'failed', archivedAt: null }],
+  ]),
+  reqMap: new Map([
+    ['R-1', { id: 'R-1', title: '进行中的需求', status: 'active', archivedAt: null }],
+    ['R-2', { id: 'R-2', title: '已完成的需求', status: 'done', archivedAt: null }],
+    ['R-3', { id: 'R-3', title: '已归档的需求', status: 'active', archivedAt: 'x' }],
+  ]),
+};
+const linkRows = [
+  { id: 's1', targetType: 'task', targetId: 'T-1', relation: 'executing', createdAt: '2026-01-01T00:00:01Z' },
+  { id: 's2', targetType: 'requirement', targetId: 'R-1', relation: 'created', createdAt: '2026-01-01T00:00:02Z' },
+  { id: 's3', targetType: 'task', targetId: 'T-2', relation: 'executing', createdAt: '2026-01-01T00:00:03Z' },
+  { id: 's4', targetType: 'task', targetId: 'T-3', relation: 'executing', createdAt: '2026-01-01T00:00:04Z' },
+  { id: 's5', targetType: 'requirement', targetId: 'R-2', relation: 'created', createdAt: '2026-01-01T00:00:05Z' },
+  { id: 's6', targetType: 'requirement', targetId: 'R-3', relation: 'created', createdAt: '2026-01-01T00:00:06Z' },
+];
+hookValue = null;
+const foldedLinks = test.SessionLinks({ links: linkRows, idx: linkIdx, openTask: () => {}, openReq: () => {} });
+const foldedText = textOf(foldedLinks);
+const historyToggle = findElement(foldedLinks, (node) => node.type === 'button' && /历史关联 4 项/.test(textOf(node)));
+check('session links show titles for current work and collapse older relations', foldedText.includes('进行中的任务') && foldedText.includes('进行中的需求') && !foldedText.includes('已归档的任务') && Boolean(historyToggle), foldedText);
+historyToggle.props.onClick();
+const openedLinks = textOf(test.SessionLinks({ links: linkRows, idx: linkIdx, openTask: () => {}, openReq: () => {} }));
+check('expanding history shows ended tasks and requirements with titles', ['已归档的任务', '失败的任务', '已完成的需求', '已归档的需求'].every((title) => openedLinks.includes(title)) && openedLinks.includes('收起历史关联'), openedLinks);
+check('empty worktree fields are no longer rendered', !/未绑定分支/.test(source) && !/未绑定 worktree/.test(source));
 
 check('batch helpers accept only terminal unarchived tasks for archive', test.canBulkArchiveTask({ status: 'done' }) && test.canBulkArchiveTask({ status: 'cancelled' }) && test.canBulkArchiveTask({ status: 'failed' }) && !test.canBulkArchiveTask({ status: 'in_progress' }) && !test.canBulkArchiveTask({ status: 'done', archivedAt: 'x' }));
 check('batch helper accepts archived tasks for restore', test.canBulkRestoreTask({ archivedAt: 'x' }) && !test.canBulkRestoreTask({ archivedAt: null }));

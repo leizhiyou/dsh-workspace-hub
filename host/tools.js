@@ -39,6 +39,9 @@ function compactPayload(args, keys) {
 
 const READABLE_GUIDE = 'Write titles, descriptions and acceptance for a person who has not seen the prior context: say why it matters, what outcome is wanted and what done looks like. For a description with several points, use short section headings (for example 任务目标, 背景描述, 功能描述) and put each point on its own numbered line (1., 2., 3.). Do not use bare ids (such as R-01 or T-07), version labels or internal nicknames instead of an explanation; when citing an id, include the object title or a short plain-language note.';
 const SESSION_MEMORY_GUIDE = 'Private-note format: give every note a short readable title and structure the content instead of one long paragraph. Use short section headings and numbered lines. Patterns: finding = conclusion / evidence / impact; decision = decision / reason / impact; todo = action / condition / next step; question = question / known facts / what needs confirming; note = 2-3 key points; summary = 本轮概要 / 关键点 / 下一步. Focus on the current work; a task-submit summary covers the submitted task and its relevant notes/results, and a manual summarize covers current or recent tasks and recent notes, never a dump of all old tasks. A proposed project memory is only a candidate until the user confirms it.';
+const PROJECT_MEMORY_GUIDE = 'Project-memory format: use short section headings and numbered points on separate lines; nest related points as 1.1 and 1.1.1 instead of writing one long paragraph. Templates by kind: convention = 规则 / 适用 / 例外; decision = 决定 / 原因 / 影响与边界; architecture = 结构 / 约束 / 取舍; pitfall = 现象 / 原因 / 规避; summary = 结果 / 关键点 / 遗留. A summary keeps only the result, key points and leftovers; do not copy a full requirement description or every task result. Existing plain-text memories are left unchanged.';
+const COLLABORATION_GUIDE = 'AI collaboration: collaboration_candidates lists relevant workspace sessions (same requirement, explicit task/requirement links, creator) with reasons and invitation state. invite_collaborator sends a pending invitation when the task has an executor, or registers a watch (collaboration-watch) when it does not; claim / assign / dispatch / attach automatically turns watches into pending invitations. The invitee sees only the task summary and reason before accepting, not shared notes or task memory. The invitee responds with accept_invite / decline_invite (reason required to decline) or becomes a collaborator by direct add; add_collaborator is the direct-join fast path. withdraw_invite withdraws a pending invitation or cancels a watch; leave_collaboration lets a collaborator exit. Accepted collaborators can read shared notes/task memory, add shared notes and share their own private notes, but cannot submit results or change task state. Every invite/accept/decline/withdraw/watch/leave/remove is logged.';
+const TASK_NOTE_GUIDE = 'Shared task notes: the executor and accepted collaborators should write concise structured notes at key nodes (progress / finding / decision / todo), not only at submission. Use hub_task action=add_note or hub_session action=task_note; use short section headings and numbered lines so the note is readable. Normal shared notes become visible immediately. Set needs_confirmation=true for sensitive or unverified content: it is shown only to its author, the executor and the user, and is not visible to other collaborators or included in task memory until the executor/user confirms it with hub_task action=confirm_note (or rejects it with reject_note, which marks it 不共享). At submission, if no visible/confirmed shared note exists, the Hub automatically creates a 结果与交接 fallback note. Visible and confirmed notes are merged into the task memory under 协作笔记; pending/hidden notes are not. Project-memory candidates still require explicit user confirmation. A private session note remains private until explicitly shared; sharing does not rewrite or delete the original private note.';
 
 export function registerTools(ctx, service) {
   const tools = [];
@@ -112,7 +115,7 @@ export function registerTools(ctx, service) {
     makeTool({
       name: 'hub_task',
       description:
-        'Create, dispatch and advance tasks in the workspace task center. Workflow: create task(s) (optionally under a confirmed requirement) -> assign to a session, dispatch_session (new independent session, optional worktree), dispatch_subagent (needs parent_session or current session as parent), attach to an active task, or leave in the claim pool -> executor claims (action=claim) -> update_node -> submit -> accept (user/main session) or return. In an auto-record workspace, when the user asks for actual work and no task exists yet, create the task for the current work segment and then claim it as the current session; pure questions/confirmation and references to T-/R- ids are read-only and must not create or claim tasks. A session may own multiple tasks and tasks may be linked to several sessions. Actions: create, update, claim, assign, dispatch_session, dispatch_subagent, attach, release, block, unblock, update_node, submit, accept, return, reopen, cancel, fail, retry, archive, restore, archive_many, restore_many, cleanup, checklist_add, checklist_toggle, checklist_remove, report_regression, set_acceptance, toggle_acceptance_step, add_note, add_collaborator, remove_collaborator. archive_many and restore_many take ids (an array of task ids) and act on several terminal tasks in one call; other archive/restore calls use task_id. add_note appends a shared task note (executor/collaborator or user); add_collaborator/remove_collaborator use session_id. Acceptance steps live on the task (acceptance_steps: [{action, expect, note?}] plus acceptance_note); they are editable before submission (not in review/done), locked after submit, and a reviewer ticks them during review with toggle_acceptance_step (step_id). report_regression is for a done task: use task_id of the original task and optional title, description, priority, size, tags, module_id to create a linked bug whose relatedTo points at the original task (the original task history is preserved). Cancel requires confirm=true. Agents should only accept, close, archive or report a regression when the user explicitly asks. ' + READABLE_GUIDE,
+        'Create, dispatch and advance tasks in the workspace task center. Workflow: create task(s) (optionally under a confirmed requirement) -> assign to a session, dispatch_session (new independent session, optional worktree), dispatch_subagent (needs parent_session or current session as parent), attach to an active task, or leave in the claim pool -> executor claims (action=claim) -> update_node -> submit -> accept (user/main session) or return. In an auto-record workspace, when the user asks for actual work and no task exists yet, create the task for the current work segment and then claim it as the current session; pure questions/confirmation and references to T-/R- ids are read-only and must not create or claim tasks. A session may own multiple tasks and tasks may be linked to several sessions. Actions: create, update, claim, assign, dispatch_session, dispatch_subagent, attach, release, block, unblock, update_node, submit, accept, return, reopen, cancel, fail, retry, archive, restore, archive_many, restore_many, cleanup, checklist_add, checklist_toggle, checklist_remove, report_regression, set_acceptance, toggle_acceptance_step, add_note, confirm_note, reject_note, add_collaborator, remove_collaborator, collaboration_candidates, invite_collaborator, watch_collaborator, withdraw_invite, accept_invite, decline_invite, leave_collaboration. archive_many and restore_many take ids (an array of task ids) and act on several terminal tasks in one call; other archive/restore calls use task_id. add_note appends a shared task note (executor/collaborator or user); add_collaborator/remove_collaborator use session_id. Acceptance steps live on the task (acceptance_steps: [{action, expect, note?}] plus acceptance_note); they are editable before submission (not in review/done), locked after submit, and a reviewer ticks them during review with toggle_acceptance_step (step_id). report_regression is for a done task: use task_id of the original task and optional title, description, priority, size, tags, module_id to create a linked bug whose relatedTo points at the original task (the original task history is preserved). Cancel requires confirm=true. Agents should only accept, close, archive or report a regression when the user explicitly asks. ' + COLLABORATION_GUIDE + ' ' + TASK_NOTE_GUIDE + ' ' + READABLE_GUIDE,
       properties: {
         action: prop('string', 'One of the actions listed in the description.'),
         task_id: prop('string', 'Task id (T-01 …) for update/claim/assign/… operations.'),
@@ -129,13 +132,17 @@ export function registerTools(ctx, service) {
         tags: prop('string', 'Comma-separated tags.'),
         module_id: prop('string', 'Module id (M-01) or empty to clear.'),
         requirement_id: prop('string', 'Requirement id to link (or empty to unlink).'),
-        session_id: prop('string', 'Target session id for assign (or session to claim for).'),
+        session_id: prop('string', 'Target session id for assign, invite/watch/direct-add, or session to claim for.'),
         session_label: prop('string', 'Display label for the target session (optional).'),
         worktree: prop('boolean', 'For dispatch_session: create a git worktree/branch for the new session.'),
         parent_session: prop('string', 'For dispatch_subagent: parent session id (defaults to the calling session).'),
         name: prop('string', 'For dispatch_subagent: optional subagent name (lowercase letters, digits, hyphens).'),
         host_task_id: prop('string', 'For attach: the active host task whose session/worktree will take this task.'),
-        reason: prop('string', 'Reason for block / return / reopen / cancel / fail.'),
+        reason: prop('string', 'Reason for block / return / reopen / cancel / fail / reject_note / decline_invite / leave_collaboration.'),
+        invite_id: prop('string', 'Invitation id (INV-xx) for withdraw_invite / accept_invite / decline_invite.'),
+        watch_id: prop('string', 'Watch id (CW-xx) for canceling a pending collaboration watch via withdraw_invite.'),
+        note_id: prop('string', 'Shared task note id (TN-xx) for confirm_note / reject_note.'),
+        needs_confirmation: prop('boolean', 'For add_note: mark this shared note pending review. It stays hidden from other collaborators and out of task memory until the executor/user confirms it.'),
         node: prop('string', 'For update_node: node key or name (e.g. implement, 实现, regress, 回归).'),
         note: prop('string', 'Optional node note.'),
         result_summary: prop('string', 'For submit: required result summary.'),
@@ -158,7 +165,7 @@ export function registerTools(ctx, service) {
           'task_id', 'ids', 'title', 'description', 'acceptance', 'acceptance_steps', 'acceptance_note', 'step_id', 'type', 'priority', 'size', 'tags', 'module_id',
           'requirement_id', 'session_id', 'session_label', 'worktree', 'parent_session', 'name', 'host_task_id',
           'reason', 'node', 'note', 'result_summary', 'result_changes', 'result_tests', 'result_risks',
-          'result_next', 'memory_candidates', 'confirm', 'stop_session', 'text', 'item_id', 'content',
+          'result_next', 'memory_candidates', 'confirm', 'stop_session', 'text', 'item_id', 'content', 'invite_id', 'watch_id', 'note_id', 'needs_confirmation',
         ]);
         if (payload.task_id) payload.id = payload.task_id;
         if (action === 'create') {
@@ -179,13 +186,13 @@ export function registerTools(ctx, service) {
     makeTool({
       name: 'hub_memory',
       description:
-        'Work with workspace memory. Actions: remember (create active project memory directly; kind, title, content, optional scope/module_id/tags), propose (candidate memory awaiting user confirmation), confirm (candidate -> active), edit, supersede (id + new content; creates a new active memory and marks old as superseded), archive, restore, search (query). Kinds: convention, decision, architecture, pitfall, summary. Task memories are created automatically by task submission; do not create them here. Memory is never auto-deleted; never archive or supersede without need.',
+        'Work with workspace memory. Actions: remember (create active project memory directly; kind, title, content, optional scope/module_id/tags), propose (candidate memory awaiting user confirmation), confirm (candidate -> active), edit, supersede (id + new content; creates a new active memory and marks old as superseded), archive, restore, search (query). Kinds: convention, decision, architecture, pitfall, summary. Task memories are created automatically by task submission; do not create them here. Memory is never auto-deleted; never archive or supersede without need. ' + PROJECT_MEMORY_GUIDE,
       properties: {
         action: prop('string', 'remember | propose | confirm | edit | supersede | archive | restore | search'),
         id: prop('string', 'Project memory id (W-01 …) for confirm/edit/supersede/archive/restore.'),
         kind: prop('string', 'convention | decision | architecture | pitfall | summary'),
         title: prop('string', 'Memory title.'),
-        content: prop('string', 'Memory content.'),
+        content: prop('string', 'Memory content. ' + PROJECT_MEMORY_GUIDE),
         scope: prop('string', 'workspace (default) or module.'),
         module_id: prop('string', 'Module id when scope=module.'),
         tags: prop('string', 'Comma-separated tags.'),
@@ -225,13 +232,17 @@ export function registerTools(ctx, service) {
     makeTool({
       name: 'hub_session',
       description:
-        'Work with the current session\'s private memory and task collaboration. Actions: note (save a private session memory; content required, optional title, kind finding|decision|todo|question|note|summary, and task_id), share (share private memory id to a task; only an executor or collaborator can share; task_id defaults to the note target), propose (turn private memory id into a project-memory candidate; kind/title/content/scope/module_id optional; edits to title/content are allowed; candidate needs user confirmation), summarize (create a session-private summary candidate; a submission-time summary focuses on that task, while a manual summarize focuses on current or recent tasks and recent notes; it is not shared or proposed automatically and reuses an existing identical candidate), task_note (append a shared task note; task_id and content required; executor/collaborator only), add_collaborator / remove_collaborator (task_id and session_id; user or current executor only). A collaborator can add shared notes but cannot change task status or submit results. Fork children inherit private memory as a writable copy and task relations read-only; they must not be treated as executor. ' + SESSION_MEMORY_GUIDE,
+        'Work with the current session\'s private memory and task collaboration. Actions: note (save a private session memory; content required, optional title, kind finding|decision|todo|question|note|summary, and task_id), share (share private memory id to a task; only an executor or collaborator can share; task_id defaults to the note target; set needs_confirmation=true for sensitive shares), propose (turn private memory id into a project-memory candidate; kind/title/content/scope/module_id optional; edits to title/content are allowed; candidate needs user confirmation), summarize (create a session-private summary candidate; a submission-time summary focuses on that task, while a manual summarize focuses on current or recent tasks and recent notes; it is not shared or proposed automatically and reuses an existing identical candidate), task_note (append a shared task note; task_id and content required; executor/collaborator only; supports needs_confirmation), confirm_note / reject_note (executor or user reviews a shared note), accept_invite / decline_invite (respond to an invitation addressed to the current session; decline needs reason), leave_collaboration (exit a task you joined), add_collaborator / remove_collaborator (task_id and session_id; user or current executor only; add is the direct-join fast path). A collaborator can read shared notes/task memory and add shared notes, but cannot change task status or submit results. Fork children inherit private memory as a writable copy and task relations read-only; they must not be treated as executor. ' + COLLABORATION_GUIDE + ' ' + TASK_NOTE_GUIDE + ' ' + SESSION_MEMORY_GUIDE,
       properties: {
-        action: prop('string', 'note | share | propose | summarize | task_note | add_collaborator | remove_collaborator'),
+        action: prop('string', 'note | share | propose | summarize | task_note | confirm_note | reject_note | add_collaborator | remove_collaborator | accept_invite | decline_invite | leave_collaboration'),
         id: prop('string', 'Session memory id (SM-01 …) for share/propose.'),
         task_id: prop('string', 'Task id (T-01 …) for share/propose/task_note/collaborator actions.'),
         session_id: prop('string', 'Target session for add_collaborator/remove_collaborator.'),
         content: prop('string', 'Memory or shared note content. For a private note, use short section headings and numbered points instead of one long paragraph.'),
+        invite_id: prop('string', 'Invitation id (INV-xx) for accept_invite / decline_invite; optional when the current session has one pending invitation for task_id.'),
+        reason: prop('string', 'Reason for decline_invite (required) or leave_collaboration.'),
+        note_id: prop('string', 'Shared task note id (TN-xx) for confirm_note / reject_note.'),
+        needs_confirmation: prop('boolean', 'For task_note / share: mark the shared note pending review; it stays hidden from other collaborators and out of task memory until confirmed.'),
         kind: prop('string', 'Session memory kind for note (finding|decision|todo|question|note|summary) or project memory kind for propose (convention|decision|architecture|pitfall|summary).'),
         title: prop('string', 'Short readable title for a private note (recommended; defaults from the content) or the project-memory candidate title for propose.'),
         scope: prop('string', 'For propose: workspace (default) or module.'),
@@ -241,12 +252,14 @@ export function registerTools(ctx, service) {
       async execute(args, exec) {
         const agent = agentOf(exec);
         const action = clean(args.action);
-        const payload = compactPayload(args, ['id', 'task_id', 'session_id', 'content', 'kind', 'title', 'scope', 'module_id']);
+        const payload = compactPayload(args, ['id', 'task_id', 'session_id', 'content', 'kind', 'title', 'scope', 'module_id', 'invite_id', 'reason', 'note_id', 'needs_confirmation']);
         if (action === 'summarize') return run(agent, 'session.summarize', payload);
         if (action === 'note' || action === 'share' || action === 'propose') return run(agent, `session.${action === 'note' ? 'add_memory' : `${action}_memory`}`, payload);
         if (action === 'task_note') return run(agent, 'task.add_note', payload);
         if (action === 'add_collaborator') return run(agent, 'task.add_collaborator', payload);
         if (action === 'remove_collaborator') return run(agent, 'task.remove_collaborator', payload);
+        if (action === 'accept_invite' || action === 'decline_invite' || action === 'leave_collaboration') return run(agent, `task.${action}`, payload);
+        if (action === 'confirm_note' || action === 'reject_note') return run(agent, `task.${action}`, payload);
         throw new HubError(`未知 hub_session 操作：${action}`, 'session/unknown-action', 400);
       },
     }),

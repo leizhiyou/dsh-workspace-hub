@@ -15,6 +15,7 @@ import {
   PROJECT_MEMORY_KINDS,
   MEMORY_STATUS_LABELS,
   WORKSPACE_MODES,
+  taskNoteVisibility,
   HubError,
   nowIso,
   isClosedStatus,
@@ -483,8 +484,17 @@ export class HubService {
       case 'task.set_acceptance': return this.setAcceptance(c);
       case 'task.toggle_acceptance_step': return this.toggleAcceptanceStep(c);
       case 'task.add_note': return this.addTaskNote(c);
+      case 'task.confirm_note': return this.confirmTaskNote(c);
+      case 'task.reject_note': return this.rejectTaskNote(c);
       case 'task.add_collaborator': return this.addTaskCollaborator(c);
       case 'task.remove_collaborator': return this.removeTaskCollaborator(c);
+      case 'task.collaboration_candidates': return this.collaborationCandidates(c);
+      case 'task.invite_collaborator': return this.inviteTaskCollaborator(c);
+      case 'task.watch_collaborator': return this.watchTaskCollaborator(c);
+      case 'task.withdraw_invite': return this.withdrawTaskInvite(c);
+      case 'task.accept_invite': return this.acceptTaskInvite(c);
+      case 'task.decline_invite': return this.declineTaskInvite(c);
+      case 'task.leave_collaboration': return this.leaveTaskCollaboration(c);
       // ---- sessions / memories / collaboration ----
       case 'session.turn': return this.sessionTurn(c);
       case 'session.ignore': return this.ignoreSession(c);
@@ -525,6 +535,29 @@ export class HubService {
         items.push({ kind: 'blocked', count: 1, taskId: task.id, title: task.title, label: '阻塞任务' });
       } else if (task.status === 'failed') {
         items.push({ kind: 'failed', count: 1, taskId: task.id, title: task.title, label: '失败任务' });
+      }
+      const pendingInvites = (task.collaborationInvites || []).filter((invite) => invite.status === 'pending');
+      if (pendingInvites.length > 0) {
+        items.push({
+          kind: 'invite',
+          count: pendingInvites.length,
+          taskId: task.id,
+          title: task.title,
+          label: '待回复协同邀请',
+          pendingInvites: pendingInvites.length,
+          sessionIds: pendingInvites.map((invite) => invite.sessionId),
+        });
+      }
+      const pendingNotes = (state.taskNotes || []).filter((note) => note.taskId === task.id && taskNoteVisibility(note) === 'pending');
+      if (pendingNotes.length > 0) {
+        items.push({
+          kind: 'note-review',
+          count: pendingNotes.length,
+          taskId: task.id,
+          title: task.title,
+          label: '待确认共享笔记',
+          noteIds: pendingNotes.map((note) => note.id),
+        });
       }
     }
     for (const mem of state.memories) {
@@ -755,6 +788,8 @@ export class HubService {
       sourceTurn: task.sourceTurn || null,
       sourceSessionTitle: task.sourceSessionTitle || null,
       collaborators: Array.isArray(task.collaborators) ? task.collaborators.map((x) => ({ ...x })) : [],
+      collaborationInvites: Array.isArray(task.collaborationInvites) ? task.collaborationInvites.map((x) => ({ ...x })) : [],
+      collaborationWatches: Array.isArray(task.collaborationWatches) ? task.collaborationWatches.map((x) => ({ ...x })) : [],
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       submittedAt: task.submittedAt || null,

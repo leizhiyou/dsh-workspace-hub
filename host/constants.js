@@ -124,6 +124,43 @@ export const SESSION_MEMORY_KINDS = {
 
 export const SESSION_LINK_RELATIONS = ['reference', 'created', 'executing', 'collaborator', 'inherited'];
 
+export const TASK_NOTE_VISIBILITIES = {
+  visible: '可见',
+  pending: '待确认',
+  confirmed: '已确认',
+  hidden: '不共享',
+};
+
+export const TASK_NOTE_SOURCES = {
+  ai: 'AI 主动',
+  collaborator: '协作者补充',
+  'shared-memory': '共享私有记忆',
+  'submit-fallback': '提交兜底',
+  user: '用户补充',
+};
+
+export function taskNoteVisibility(note) {
+  const value = note && note.visibility;
+  return Object.prototype.hasOwnProperty.call(TASK_NOTE_VISIBILITIES, value) ? value : 'visible';
+}
+
+export function taskNoteSource(note) {
+  if (note && Object.prototype.hasOwnProperty.call(TASK_NOTE_SOURCES, note.source)) return note.source;
+  if (note && note.fromSessionMemoryId) return 'shared-memory';
+  if (note && note.authorRole === 'collaborator') return 'collaborator';
+  if (note && note.authorRole === 'user') return 'user';
+  return 'ai';
+}
+
+/** Session views follow role + review state; user views (UI) can always see every note. */
+export function taskNoteVisibleToSession(note, role, sessionId) {
+  const visibility = taskNoteVisibility(note);
+  const author = Boolean(note && note.authorSessionId && note.authorSessionId === sessionId);
+  if (visibility === 'visible' || visibility === 'confirmed') return true;
+  if (visibility === 'pending') return author || role === 'executor';
+  return author;
+}
+
 export class HubError extends Error {
   constructor(message, code = 'HUB_ERROR', status = 400) {
     super(message);

@@ -46,6 +46,32 @@ function parseAcceptanceOrderInput(value) {
   return out;
 }
 
+const SUMMARY_MAX_TASK_RESULTS = 3;
+const SUMMARY_MAX_KEY_POINTS = 4;
+const SUMMARY_MAX_LEFTOVERS = 6;
+
+function clipSummary(value, max) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  if (text.length <= max) return text;
+  return text.slice(0, Math.max(1, max - 1)).trimEnd() + '…';
+}
+
+/** First meaningful line of a memory/result, without markdown heading and list markers. */
+function summaryGist(value, max) {
+  const lines = String(value || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const line = lines.find((entry) => !/^#{1,6}\s+/.test(entry)) || lines[0] || '';
+  return clipSummary(
+    line
+      .replace(/^(?:[-*•·]|\d+(?:\.\d+)*[.)、]?)\s+/, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1'),
+    max,
+  );
+}
+
 export function installRequirementActions(HubService) {
   Object.assign(HubService.prototype, {
     findModule(state, id) {
@@ -327,19 +353,8 @@ export function installRequirementActions(HubService) {
         cleanup = await this.cleanupTasksForRequirement(c, req, doneTasks, 'requirement.complete');
         for (const warning of cleanup.warnings) c.warnings.push(warning);
       }
-      // v2 收口总结模板：目标达成情况 / 关键决策 / 遗留项
-      const achieved = [];
-      achieved.push(`目标：${req.title}${req.description ? ' — ' + req.description : ''}`);
-      achieved.push(`任务：共 ${tasks.length} 个，完成 ${doneTasks.length} 个，取消 ${cancelledTasks.length} 个。`);
-      for (const t of doneTasks) {
-        achieved.push(`- ${t.id}「${t.title}」：${t.result?.summary || '（无结果摘要）'}`);
-      }
-      for (const t of cancelledTasks) {
-        achieved.push(`- ${t.id}「${t.title}」：已取消${t.result?.summary ? '（' + t.result.summary + '）' : ''}`);
-      }
-      if (tasks.length === 0) achieved.push('- 没有关联任务。');
-      if (req.acceptance) achieved.push(`验收标准：${req.acceptance}`);
-
+      // v0.7 收口总结：只留结果 / 关键点 / 遗留，限制条目数量和单条长度。
+      // 旧的 W-04/W-05 等候选保持原文，不在这里改写。
       const decisionMap = new Map();
       for (const t of doneTasks) {
         for (const id of t.memoryRefs?.cited || []) {
@@ -355,44 +370,63 @@ export function installRequirementActions(HubService) {
           decisionMap.get(m.id).roles.add('产出');
         }
       }
-      const decisions = [];
-      for (const { m, roles } of decisionMap.values()) {
-        decisions.push(`- ${m.id}「${m.title}」（${[...roles].join(' / ')}）：${String(m.content || '').replace(/\s+/g, ' ').slice(0, 360)}`);
-      }
-      if (decisions.length === 0) decisions.push('- （无记录的关键决策 / 引用记忆）');
-
-      const leftover = [];
-      if (cancelledTasks.length > 0) leftover.push(`- 已取消任务：${cancelledTasks.map((t) => `${t.id}「${t.title}」`).join('、')}`);
-      for (const t of doneTasks) {
-        if (t.result?.risks) leftover.push(`- ${t.id} 风险：${t.result.risks}`);
-        if (t.result?.nextSteps) leftover.push(`- ${t.id} 下一步：${t.result.nextSteps}`);
-      }
-      for (const t of doneTasks) {
-        if (t.worktree && !t.worktree.cleanedAt) {
-          leftover.push(`- 保留的 worktree：${t.id} ${[t.worktree.branch, t.worktree.path].filter(Boolean).join(' ')}`);
-        }
-      }
       const pendingCandidates = state.memories.filter(
         (m) =>
           m.status === 'candidate' &&
           (m.sourceRequirementId === req.id || doneTasks.some((t) => t.id === m.sourceTaskId)) &&
           !(m.sourceRequirementId === req.id && m.kind === 'summary'),
       );
-      if (pendingCandidates.length > 0) leftover.push(`- 待确认候选记忆：${pendingCandidates.map((m) => m.id).join('、')}`);
-      if (!c.settings.autoCleanup) leftover.push('- 自动清理已关闭：保留的 worktree / 任务会话请按需手动清理。');
-      for (const warning of cleanup.warnings) leftover.push(`- 清理警告：${warning}`);
-      if (leftover.length === 0) leftover.push('- 无已知遗留项。');
+
+      const resultLines = [];
+      resultLines.push(`完成 ${doneTasks.length} 个任务，取消 ${cancelledTasks.length} 个（共 ${tasks.length} 个）。`);
+      for (const t of doneTasks.slice(0, SUMMARY_MAX_TASK_RESULTS)) {
+        resultLines.push(`${t.id}「${t.title}」：${summaryGist(t.result?.summary, 110) || '未填写结果摘要'}`);
+      }
+      if (doneTasks.length > SUMMARY_MAX_TASK_RESULTS) {
+        resultLines.push(`其余 ${doneTasks.length - SUMMARY_MAX_TASK_RESULTS} 个已完成任务的结果见任务列表。`);
+      }
+      if (tasks.length === 0) resultLines.push('没有关联任务。');
+
+      const keyLines = [];
+      for (const { m } of decisionMap.values()) {
+        if (keyLines.length >= SUMMARY_MAX_KEY_POINTS) break;
+        keyLines.push(`${m.id}「${m.title}」：${summaryGist(m.content, 120) || '（无正文）'}`);
+      }
+      if (keyLines.length === 0) keyLines.push('没有记录被引用或产出的项目记忆。');
+
+      const leftover = [];
+      if (cancelledTasks.length > 0) {
+        const shown = cancelledTasks.slice(0, 3).map((t) => `${t.id}「${t.title}」`).join('、');
+        leftover.push(`已取消任务：${shown}${cancelledTasks.length > 3 ? ` 等 ${cancelledTasks.length} 个` : ''}。`);
+      }
+      for (const warning of cleanup.warnings.slice(0, 2)) leftover.push(`清理警告：${clipSummary(warning, 140)}`);
+      const riskTasks = doneTasks.filter((t) => clean(t.result?.risks)).slice(0, 2);
+      for (const t of riskTasks) leftover.push(`${t.id} 风险：${clipSummary(t.result.risks, 140)}`);
+      const nextTasks = doneTasks.filter((t) => clean(t.result?.nextSteps)).slice(0, 1);
+      for (const t of nextTasks) leftover.push(`${t.id} 下一步：${clipSummary(t.result.nextSteps, 140)}`);
+      if (pendingCandidates.length > 0) {
+        const ids = pendingCandidates.slice(0, 5).map((m) => m.id).join('、');
+        leftover.push(`待确认候选记忆：${ids}${pendingCandidates.length > 5 ? ` 等 ${pendingCandidates.length} 条` : ''}。`);
+      }
+      const keptWorktrees = doneTasks.filter((t) => t.worktree && !t.worktree.cleanedAt).map((t) => t.id);
+      if (keptWorktrees.length > 0) leftover.push(`保留的 worktree：${keptWorktrees.slice(0, 5).join('、')}${keptWorktrees.length > 5 ? ` 等 ${keptWorktrees.length} 个` : ''}。`);
+      if (!c.settings.autoCleanup) leftover.push('自动清理已关闭：保留的 worktree / 任务会话请按需手动清理。');
+      if (leftover.length === 0) leftover.push('无已知遗留项。');
+      const truncatedLeftover = leftover.length > SUMMARY_MAX_LEFTOVERS;
+      if (truncatedLeftover) leftover.length = SUMMARY_MAX_LEFTOVERS;
+
       const content = [
         `需求 ${req.id}「${req.title}」已收口。`,
         '',
-        '一、目标达成情况',
-        ...achieved,
+        '## 结果',
+        ...resultLines.map((line, i) => `${i + 1}. ${line}`),
         '',
-        '二、关键决策',
-        ...decisions,
+        '## 关键点',
+        ...keyLines.map((line, i) => `${i + 1}. ${line}`),
         '',
-        '三、遗留项',
-        ...leftover,
+        '## 遗留',
+        ...leftover.map((line, i) => `${i + 1}. ${line}`),
+        ...(truncatedLeftover ? ['（其余遗留项请在任务中心查看。）'] : []),
       ].join('\n');
       const summaryTitle = `需求 ${req.id} 总结：${req.title}`;
       let mem = state.memories.find(

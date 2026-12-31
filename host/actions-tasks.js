@@ -7,6 +7,7 @@ import {
   SIZES,
   TASK_STATUS_LABELS,
   REQUIREMENT_STATUS_LABELS,
+  taskNoteVisibility,
   HubError,
   nowIso,
   isClosedStatus,
@@ -44,6 +45,11 @@ function splitTags(value) {
 function short(id) {
   const s = String(id ?? '');
   return (s.startsWith('session-') ? s.slice(8) : s).slice(0, 8);
+}
+
+function clipText(value, max) {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  return text.length > max ? text.slice(0, max - 1).trimEnd() + '…' : text;
 }
 
 function descList(tasks) {
@@ -190,6 +196,8 @@ export function installTaskActions(HubService) {
         sourceSessionTitle: null,
         collaborators: [],
         blocked: null,
+        collaborationInvites: [],
+        collaborationWatches: [],
         failure: null,
         createdAt: now,
         updatedAt: now,
@@ -487,6 +495,9 @@ export function installTaskActions(HubService) {
         requirementId: task.requirementId || undefined,
       });
       await this.activateRequirementIfConfirmed(state, c, task);
+      if (typeof this.autoInviteWatchingCollaborators === 'function') {
+        this.autoInviteWatchingCollaborators(c, task, 'claim');
+      }
       if (!c.agent || c.agent.id !== sessionId) {
         this.queueNotify(c, sessionId, this.buildHandoff(state, task));
       }
@@ -547,6 +558,9 @@ export function installTaskActions(HubService) {
         taskId: task.id,
         requirementId: task.requirementId || undefined,
       });
+      if (typeof this.autoInviteWatchingCollaborators === 'function') {
+        this.autoInviteWatchingCollaborators(c, task, 'assign');
+      }
       this.queueNotify(c, sessionId, this.buildHandoff(state, task));
       return { task: this.compactTask(state, task) };
     },
@@ -648,6 +662,9 @@ export function installTaskActions(HubService) {
         taskId: task.id,
         requirementId: task.requirementId || undefined,
       });
+      if (typeof this.autoInviteWatchingCollaborators === 'function') {
+        this.autoInviteWatchingCollaborators(c, task, 'dispatch_session');
+      }
       this.queueNotify(c, sessionId, this.buildHandoff(state, task));
       return { task: this.compactTask(state, task), sessionId, worktree, warnings };
     },
@@ -714,6 +731,9 @@ export function installTaskActions(HubService) {
         requirementId: task.requirementId || undefined,
       });
       await this.activateRequirementIfConfirmed(state, c, task);
+      if (typeof this.autoInviteWatchingCollaborators === 'function') {
+        this.autoInviteWatchingCollaborators(c, task, 'dispatch_subagent');
+      }
       return { task: this.compactTask(state, task), childId, name: task.executor.agentName };
     },
 
@@ -757,6 +777,9 @@ export function installTaskActions(HubService) {
         taskId: task.id,
         requirementId: task.requirementId || undefined,
       });
+      if (typeof this.autoInviteWatchingCollaborators === 'function') {
+        this.autoInviteWatchingCollaborators(c, task, 'attach');
+      }
       this.queueNotify(
         c,
         host.executor.sessionId,
@@ -897,6 +920,44 @@ export function installTaskActions(HubService) {
       task.blocked = null;
       task.updatedAt = now;
       this.submitNodes(task);
+      const visibleSharedNotes = (state.taskNotes || []).filter(
+        (note) => note.taskId === task.id && ['visible', 'confirmed'].includes(taskNoteVisibility(note)),
+      );
+      if (visibleSharedNotes.length === 0) {
+        const handoff = [];
+        if (result.changes) handoff.push(`1. 改动：${clipText(result.changes, 800)}`);
+        if (result.tests) handoff.push(`${handoff.length + 1}. 验证：${clipText(result.tests, 800)}`);
+        if (result.risks) handoff.push(`${handoff.length + 1}. 风险：${clipText(result.risks, 800)}`);
+        if (result.nextSteps) handoff.push(`${handoff.length + 1}. 下一步：${clipText(result.nextSteps, 800)}`);
+        if (handoff.length === 0) handoff.push('1. 无额外交接说明；请查看任务结果。');
+        const fallbackContent = [
+          '## 结果',
+          clipText(summary, 1600),
+          '',
+          '## 交接',
+          ...handoff,
+        ].join('\n');
+        const fallbackNote = this.appendTaskNoteRecord(state, {
+          task,
+          authorSessionId: task.executor?.sessionId || null,
+          authorRole: 'executor',
+          content: fallbackContent,
+          actor: c.actor || c.agent,
+          source: 'submit-fallback',
+          visibility: 'visible',
+          auto: true,
+        });
+        this.log(state, c, {
+          type: 'task',
+          action: 'note-fallback',
+          level: 'detail',
+          label: '任务 · 兜底共享笔记',
+          title: `${task.id} 提交时自动生成结果与交接`,
+          description: `没有可见共享笔记，已生成 ${fallbackNote.id} 并汇入任务记忆。`,
+          taskId: task.id,
+          sessionId: task.executor?.sessionId || undefined,
+        });
+      }
       const taskMemory = this.finalizeTaskMemory(state, task, result);
       const candidates = this.parseCandidates(p.memory_candidates ?? p.memoryCandidates);
       const newMemories = [];

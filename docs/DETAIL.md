@@ -4,9 +4,9 @@
 
 本插件是本地 DSH bundle：Host 端提供工作区级任务中心的数据、状态机、派发与清理、Agent 工具和 UI 的 HTTP 接口；Client 端通过 DSH 已有扩展槽位加入界面，不替换宿主界面。
 
-> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准；v0.6 的会话私有记忆标题、结构化摘要、卡片折叠与可编辑提议以第 11 节为准。
+> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准；v0.6 的会话私有记忆标题、结构化摘要、卡片折叠与可编辑提议以第 11 节为准；v0.7.0 的 AI 协同、层级记忆、共享审核与界面收敛（R-05）以第 12 节为准。
 
-- 包名：`@local/dsh-workspace-hub`，版本 `0.6.0`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
+- 包名：`@local/dsh-workspace-hub`，版本 `0.7.0`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
 - Host 入口：`host/index.js`（`inject = tools, webServer, workspaceRegistry, sessionController, agents, systemPrompt`；worktree 与 sessionSearch 等能力通过 `ctx.get` 可选获取）
 - Client 入口：`client.js`（`window.__ModuleLoader__.load`，只 `require('react')`）
 - 协议：`GET /workspace-hub-6b1e/state[?workspaceId=...]`；`POST /workspace-hub-6b1e/action`、`POST /search`、`POST /backup`、`POST /export`（POST 必须带 `x-workspace-hub: 1` 且为同源请求；路由默认复用 DSH 认证）
@@ -32,7 +32,10 @@
 | `tests/archive.test.mjs` | v0.4.2 需求归档联动、恢复边界、验收前提与独立归档隔离回归；`node tests/archive.test.mjs` 可复跑 |
 | `tests/v05.test.mjs` | v0.5 批量归档、Fork 手动父会话、Hub 派发会话台账、会话摘要候选、工具和系统提示回归；`node tests/v05.test.mjs` 可复跑 |
 | `tests/v06.test.mjs` | v0.6 会话私有记忆标题、自动/手动摘要结构、当前工作范围、旧记忆不改写与工具写作规范回归；`node tests/v06.test.mjs` 可复跑 |
-| `tests/client.test.mjs` | 客户端纯函数回归：执行关系标签、编号展开、描述小节/列表解析、记忆标题/预览/折叠判断、批量可选状态；`node tests/client.test.mjs` 可复跑 |
+| `tests/v07.test.mjs` | v0.7 需求收口总结三段结构、条目/长度上限、旧总结与旧纯文本不改写回归；`node tests/v07.test.mjs` 可复跑 |
+| `tests/collab.test.mjs` | v0.7 AI 协同候选、邀请、待协同自动补发、接受/拒绝/撤回/退出/直接加入、共享内容可见性与审计事件回归；`node tests/collab.test.mjs` 可复跑 |
+| `tests/notes.test.mjs` | v0.7 共享笔记来源与审核状态、待确认可见性、提交兜底、任务记忆「协作笔记」汇总、私有记忆按需共享回归；`node tests/notes.test.mjs` 可复跑 |
+| `tests/client.test.mjs` | 客户端纯函数/组件回归：执行关系标签、编号展开、描述小节与多级层级解析、项目记忆模板与折叠渲染、记忆标题/预览/折叠判断、批量可选状态、共享顶部 toast 的 overlay 注册与位置、会话关联当前/历史分组；`node tests/client.test.mjs` 可复跑 |
 
 ### 工作区解析
 
@@ -92,10 +95,11 @@
 - 状态：`draft` → `confirmed` → `active` → `done`；旁路 `on_hold` / `cancelled`；归档独立。
 - 只有 `confirmed` / `active` 可关联或新建任务；草案不可关联任务。
 - `complete` 要求需求下所有任务为已完成或已取消；完成后写入候选总结记忆，并对已完成任务触发安全清理（开启 `autoCleanup` 时先清理再生成总结，以便把未清理项写入遗留项）。
-- **收口总结模板**：候选记忆正文固定三部分：
-  1. **一、目标达成情况**：需求目标（标题 + 描述）、任务总数/完成/取消、每个完成任务的标题与 `result.summary`、已取消任务列表、验收标准；
-  2. **二、关键决策**：从事件日志中取已完成任务引用/产出的（`cited` / `produced`）项目记忆，写明角色与内容摘要；
-  3. **三、遗留项**：已完成任务的 `result.risks` / `result.nextSteps`、取消任务、未清理 worktree、待确认候选记忆（排除旧总结候选自身）、关闭自动清理时的提示、清理 warnings；没有则写「无已知遗留项」。
+- **收口总结模板（v0.7）**：候选记忆以 `需求 R-xx「标题」已收口。` 开头，固定三部分：
+  1. **结果**：完成/取消/任务总数；最多摘录 3 个已完成任务的结果摘要开头，更多任务时提示其余见任务列表；没有任务时明确写出；
+  2. **关键点**：已完成任务引用/产出（`cited` / `produced`）的项目记忆，最多 4 条，取正文首个要点并压缩长度；
+  3. **遗留**：已取消任务、清理 warnings、风险/下一步、待确认候选记忆（排除旧总结候选自身）、仍未清理的 worktree、关闭自动清理时的提示；最多 6 条，超出时提示到任务中心查看，没有则写「无已知遗留项」。
+  完整需求描述、验收标准和全部任务结果不再复制进总结；旧总结候选保持原文。模板细节见 12.3。
 - 自动激活：已确认需求下的首个任务进入执行/进行中时自动切到 `active`；对已完成需求报告回归也会重新激活。
 - 取消需求前必须处理掉未完成任务；取消时把该需求/任务产生的候选记忆标为待复核（仅候选记忆，不修改生效中记忆）。
 - 归档/恢复（v0.4.2）：已完成需求的归档要求其未归档任务全部为 `done`，否则抛 `requirement/unaccepted-tasks`；已取消需求要求其未归档任务全部为 `done` 或 `cancelled`，否则抛 `requirement/open-tasks`。归档需求会在同一动作中归档其下未归档任务并设置 `archivedWithRequirementId`；恢复需求只恢复带该标记的任务。详见第 9 节。
@@ -156,7 +160,7 @@
 
 ## 5. HTTP 接口
 
-- `GET /state`：返回 `{ ok, version: '0.6.0', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
+- `GET /state`：返回 `{ ok, version: '0.7.0', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
 - `POST /action`：`{ workspaceId, action, payload }`；需要请求头 `x-workspace-hub: 1`；返回完整状态加 `result`；动作名以 `module.`、`requirement.`、`task.`、`memory.`、`session.`、`settings.` 开头，对应 Host 方法（v0.3 的验收动作/字段保留；v0.4 新增 `task.add_note/add_collaborator/remove_collaborator` 与 `session.turn/ignore/add_memory/propose_memory/share_memory/register_task/auto_task/set_archived/resolve_fork`）。
 - `POST /search`：`{ workspaceId, query, limit?, fields?, module_id?, time_range?, from?, to?, include_archived? }`；需要请求头 `x-workspace-hub: 1`；`time_range` 为 `24h / 7d / 30d`（或 `all`）；若给出数值 `from` / `to`（毫秒时间戳，均为闭区间边界）则优先按 `eventTime` 范围过滤；`include_archived` 默认包含归档会话（传 `false` 排除），`fields` 限 `title / prompt / response / thinking / tool-call / tool-result`。返回命中条目（标题、cwd、时间、归档标记、`match` 的片段/字段/序号/高亮、`relations`：关联任务/需求/模块/记忆、`hasMore`、`complete`、`available`）。
 - `POST /backup`：需要 `x-workspace-hub: 1`；忽略请求体；返回 `{ ok: true, backup: { file, at, size } }`。
@@ -347,9 +351,9 @@
 
 ### 10.7 验证与边界
 
-- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/v06.test.mjs`：26/26；`node tests/client.test.mjs`：24/24；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
+- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/v06.test.mjs`：26/26；`node tests/v07.test.mjs`：11/11；`node tests/collab.test.mjs`：44/44；`node tests/notes.test.mjs`：32/32；`node tests/client.test.mjs`：48/48（含 v0.7 的 4 项 toast、4 项关联分组、10 项层级解析/记忆模板/折叠检查、3 项协同候选/状态检查与 3 项共享笔记辅助/审核检查）；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
 - `tests/v05.test.mjs` 覆盖批量归档/恢复的原子校验、幂等与标记清理；Fork 人工确认与之后不同步；Hub 派发会话台账与窄 B 跳过；提交自动摘要、手动复用、空会话拒绝；工具 schema、可读性说明和系统提示。
-- `tests/client.test.mjs` 通过 `vm` 加载 `client.js` 的插件工厂，访问纯函数测试钩子；覆盖执行关系标签、对象清单解析与去重、小节/编号列表解析与边界、会话记忆标题/预览/折叠判断、批量可选状态。这个测试钩子只是内部纯函数导出，DSH 加载器会忽略它。
+- `tests/client.test.mjs` 通过 `vm` 加载 `client.js` 的插件工厂，访问纯函数/组件测试钩子；覆盖执行关系标签、对象清单解析与去重、小节/编号列表与多级层级解析及边界、项目记忆类型模板与折叠渲染、会话记忆标题/预览/折叠判断、批量可选状态，以及 v0.7 的 toast overlay、关联分组组件、协同候选/邀请状态辅助函数与共享笔记来源/状态辅助函数。这个测试钩子只是内部纯函数导出，DSH 加载器会忽略它。
 - 实机观察：运行中的 DSH 会话右侧任务面板已显示新的执行关系标签（“曾任执行者”“执行中”）和“生成摘要候选”按钮；为避免影响正在运行的会话，未在该面板点击或改变任务。批量归档界面、说明渲染与 Fork/摘要面板的完整点击仍以客户端纯函数测试、Host 测试和代码检查为主。
 - **明确边界**：摘要候选是确定性整理，不是模型改写；批量操作只作用于当前筛选下已勾选的任务，页面刷新后选择不保留；Fork 手动来源只能做一次，不能更换已确认的父会话；Hub 派发子代理不进入普通会话台账；说明解析不是完整 Markdown 渲染器，历史记录不会被批量改写。
 
@@ -385,7 +389,66 @@
 ### 11.4 验证与边界
 
 - `tests/v06.test.mjs`：26/26 通过。覆盖手动笔记标题与首句推导、会话简报展示标题、任务提交摘要的标题/三段结构/任务与结果/验证与待办/排除旧任务与旧笔记/排除更早的未归属笔记/长度上限/私有性、手动摘要的当前任务范围/排除归档历史/同内容复用、旧记忆不改写与读取时推导标题，以及 `hub_session` 工具描述、字段说明和系统提示的新规范。
-- `tests/client.test.mjs`：24/24 通过。新增覆盖摘要小节和编号列表解析、旧摘要按关联任务推导标题、手动记忆按首句推导、保存标题优先、预览跳过小标题和旧摘要的泛化开头、长内容和多小节触发折叠；并用轻量 React 替身实际调用 `SessionMemoryCard`，验证折叠态只出现标题/预览/展开按钮，点击后出现结构化正文和收起按钮。
+- `tests/client.test.mjs`：48/48 通过。覆盖摘要小节和编号列表解析、旧摘要按关联任务推导标题、手动记忆按首句推导、保存标题优先、预览跳过小标题和旧摘要的泛化开头、长内容和多小节触发折叠；并用轻量 React 替身实际调用 `SessionMemoryCard`，验证折叠态只出现标题/预览/展开按钮，点击后出现结构化正文和收起按钮；另有 v0.7 的共享 toast overlay 注册、固定顶部居中、调用区域与旧底部 toast 移除，会话关联历史判定、当前标题、历史折叠/展开和空分支文案移除，三层嵌套的显式编号/缩进层级解析与渲染、项目记忆五类模板、长记忆折叠与展开及旧纯文本可读检查，协同候选原因与 invited/watching/available 状态、待回复邀请/待协同按会话筛选及状态标签，共享笔记旧记录默认可见、来源推导、可见/待确认/已确认/不共享状态标签与审核/收件箱入口检查。
 - `tests/v05.test.mjs`：31/31 通过。v0.6 后，任务提交摘要和手动会话摘要是不同范围；该测试改为验证手动摘要会创建独立的会话摘要并在再次手动生成时复用，仍验证空会话报错和摘要私有性。其余回归：`tests/acceptance.test.mjs` 56/56、`tests/v4.test.mjs` 58/58、`tests/archive.test.mjs` 27/27。
 - **真实库核对**：重载插件后提交 T-19、T-20，真实库为当前会话新生成 SM-05（949 字，关联 T-19）和 SM-06（836 字，关联 T-20），两条都保存了“任务摘要：…”标题、按“本轮概要 / 关键点 / 下一步”编号，且不包含旧任务或旧笔记；旧 SM-03（1911 字）、SM-04（2069 字）仍没有存储标题，内容与长度保持不变。该核对只读查询 SQLite，没有改写旧记录。
 - **边界**：摘要仍是确定性整理而非模型改写；自动摘要最多选两条笔记，手动摘要最多选三条，篇幅有上限，重要细节可能仍需看任务结果或私有笔记原文。旧自动摘要的长内容不会被改写，只是默认折叠并通过推导标题显示；没有一键自动归档旧摘要。提议弹窗中的修改不会回写私有记忆，也不会自动确认候选。`SessionMemoryCard` 的组件替身测试能验证折叠/展开渲染，但完整浏览器级 E2E 尚未建立；运行中的 DSH 窗口当时停在另一个工作区的会话上，未在实机逐项点击新卡片与提议弹窗，因此本轮实机侧只完成了真实库摘要结果核对与代码检查。
+
+## 12. v0.7 AI 协同、层级记忆与界面收敛（R-05）
+
+> v0.7.0 已发布，包含 T-22～T-27：顶部居中悬浮提示、会话关联分组、层级解析与项目记忆规范、AI 协同邀请、共享笔记自动化与审核，以及全量回归、真实库备份核对、版本与文档收口。以下记录实现、验证与已知边界。
+
+### 12.1 共享顶部居中悬浮提示
+
+- **DSH 能力确认**：用 `cordis_inspect` 查询客户端 `Slots` 的 `listSubTree(root=\"shell.overlay\")`，确认 `shell.overlay` 是 `list` slot、root scope，用途是“框架级浮层，在所有栏之上、不在滚动容器内”，并且该层默认点击穿透；注册参数为 `id`（必需）、`order`、`label`。插件现注册 occupant `workspace-hub-toast`（`order: 500`），重载后在实时占用列表中可见且 `active: true`。因此不需要退回“只在当前栏顶部”的降级方案；原有原型中的 fallback 保留为未使用备选。
+- **实现**：`client.js` 新增共享 `whToastState` 与 `showWhToast(text, isError, area)`；`WhToastOverlay` 通过 `shell.overlay` 常驻订阅。`HubPage` 调用 `area='hub'`，`SessionTasksTab` 调用 `area='session'`；两侧都移除了本地 toast state/timer 和 DOM 节点。
+- **样式与位置**：`.wh-toast-layer` 为 `position: fixed; left: 50%; transform: translateX(-50%)`，宽 `min(760px, 100vw - 32px)`，`pointer-events: none`；`.wh-toast-layer.session { top: 64px; }`（聊天标题下方），`.wh-toast-layer.hub { top: 112px; }`（任务中心页签下方）。提示为白色胶囊卡片，成功提示 3 秒、错误提示 4.5 秒后自动消失；无关闭按钮，点击穿透。`--wh-*` 变量作用域已加入 `.wh-toast-layer`。
+- **移除旧实现**：`.wh-toast` 不再使用 `position: absolute; right: 20px; bottom: 18px`；右侧面板的 `.wh-tab-toast` 与本地 toast 计时器已删除，不会在底部遮住操作条。
+- **测试**：`tests/client.test.mjs` 在 T-22 时从 24 项增至 28 项，新增检查：`shell.overlay` 注册与 `WhToastOverlay` 存在；toast 层为 fixed、顶部居中、`pointer-events: none` 且 Hub 锚点为 112px/会话锚点为 64px；任务页与会话面板分别用 `hub`/`session` 区域调用；旧的 `.wh-tab-toast` 与底部 `.wh-toast` 定位已移除。T-26 后总数为 48/48（见 12.2–12.5）。
+- **验证边界**：实时 slot 占用来确认注册已生效；尚未在用户当前活跃窗口手动触发 toast 做像素级视觉核对（避免切走正在使用的另一个会话）。Top offset（112/64）基于原型布局和当前 DSH 页头高度；正式验收时仍应在真实会话右栏与任务中心各触发一次，若页头高度有偏差再调整这两个常量。
+
+### 12.2 会话关联分组、标题化与空分支收敛
+
+- **当前 / 历史判定**：`sessionLinkHistory(link, target)` 对任务使用 `done` / `cancelled` / `failed` 或已归档；对需求使用 `done` / `cancelled` 或已归档；找不到对象时也归入历史，避免未知对象挤占当前区。`sessionLinkDisplay` 仍负责角色与“曾任执行者”的派生显示，不改写存储的关联类型。
+- **共享组件**：新增 `SessionLinks`，会话右侧任务面板和「会话记录」页签共用。每条当前关联显示标题、角色、状态、类型和编号；当前关联按创建时间列出。历史关联默认折叠为“历史关联 N 项”，展开后每条同样显示标题，列表可滚动。`SessionLinks` 是普通组件状态，按会话/卡片各自维护展开状态。
+- **搜索**：会话页签搜索现在同时匹配目标标题，而不只是编号与关系；对象缺失时行仍保留，显示“（对象未找到）”且不可点击。
+- **空分支隐藏**：任务详情的产物区仅在 `task.worktree` 存在时显示“分支”和“Worktree”行；未绑定时显示“执行位置：主工作区”。任务头部元信息条同样用“执行位置 / 主工作区”替代“Worktree / 分支 / 未绑定 worktree”。客户端源码中不再出现“未绑定分支”或“未绑定 worktree”的占位文本。
+- **测试**：`tests/client.test.mjs` 由 28 项增至 32 项，新增检查：已结束/归档任务、已完成/归档需求、活动关联的历史判定；`SessionLinks` 当前关联显示标题、历史折叠计数；展开后显示全部历史标题；未绑定分支文案移除。全部 48/48 通过（含 12.3–12.5 新增检查）。
+
+### 12.3 多级层级解析、项目记忆规范与收口总结压缩
+
+- **解析规则**：`parseDescriptionBlocks` 把列表解析成树形 `nodes`，同时保留原有扁平 `items`、`start` 与标题/段落行为供预览、搜索与兼容使用。支持 `1.` 顶层、`1.1` / `1.1.1` 显式编号（按点分段判断层级，可继续扩展）、两空格/制表符缩进（4 空格等跳跃缩进会夹到下一级，不凭空创建中间层）、`- * • ·` 项目符号；所有列表统一按编号显示。显式编号与缩进混用时，多段编号优先决定层级。标题行若同时形如列表项，一律按列表处理（例如“1.1 功能点：”）；`## 决定`、`**原因**`、`决定：` 等仍按小节标题渲染。`DESC_HEADING_WORDS` 补齐了项目记忆与总结模板标题。
+- **渲染**：`StructuredDescription` 递归渲染嵌套 `<ol>`，条目由序号段（`1.`、`1.1.`、`1.1.1.`）和正文组成；子列表有缩进与左侧层级线。标题与段落沿用原有行内粗体/代码渲染。项目记忆详情、任务记忆详情、任务/需求侧栏记忆条、项目/任务记忆列表卡片共用这套渲染；长记忆统一经 `MemoryStructuredText` 默认折叠并显示“展开全文 / 收起”，展开可见全部要点，折叠不是截断数据。旧纯文本仍按段落可读。会话私有记忆原本已用 `StructuredDescription`，本次自动获得嵌套能力。
+- **项目记忆类型模板**：`client.js` 新增 `MEMORY_TYPE_HINTS` 与 `MEMORY_TYPE_PLACEHOLDERS`，记忆弹窗按所选类型提示并预置示例：约定“规则 / 适用 / 例外”、决策“决定 / 原因 / 影响与边界”、架构“结构 / 约束 / 取舍”、踩坑“现象 / 原因 / 规避”、总结“结果 / 关键点 / 遗留”。`host/tools.js` 的 `hub_memory` 描述与 `content` 字段说明、`host/index.js` 的系统提示加入同一规范；旧纯文本记忆不会自动改写。
+- **需求收口总结**：`host/actions-requirements.js` 在 `requirement.complete` 时生成新的候选总结：首行 `需求 R-xx「标题」已收口。`，随后为 `## 结果`、`## 关键点`、`## 遗留`。结果段先给“完成 N 个任务，取消 M 个（共 K 个）”，最多摘录 3 个已完成任务结果的开头（110 字内），其余只给数量；关键点来自已完成任务引用/产出的项目记忆，最多 4 条、每条取正文首个要点并限制 120 字；遗留段合并已取消任务、至多 2 条风险、至多 1 条下一步、待确认候选、保留 worktree 与清理提示，最多 6 条、正文片段各限制在 140 字内，多余时附加“其余遗留项请在任务中心查看。”。不再复制完整需求描述、验收标准、全部任务结果或整段决策正文。已有旧总结候选（如真实库 W-04/W-05）保持原文，不批量改写；新候选仍需用户确认。
+- **测试**：`tests/client.test.mjs` 从 32 项增至 42 项（新增 10 项）：`1./1.1/1.1.1` 三层树、扁平阅读顺序、嵌套渲染（4 个 `<ol>`）与完整层级编号、缩进/项目符号统一编号、起始编号保留、旧纯文本可读、五类模板提示与占位、长记忆折叠/展开及短记忆无需展开。新增 `tests/v07.test.mjs` 共 11 项，隔离 `DSH_HOME` 验证：新总结三段结构、旧标题与完整需求描述不再复制、结果条数上限与聚合、关键点最多 4 条、遗留最多 6 条与截断提示、单行长度、整体长度、旧纯文本/旧总结候选/其他候选不被改写。T-26 时客户端共 48 项。全量回归：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 11、collab 44、notes 32、client 48，全部通过。
+
+### 12.4 AI 协同邀请、待协同与权限边界
+
+- **数据位置**：邀请、待协同与协作者都保存在任务实体内，不新增 SQLite 表或 schema 版本。任务新增 `collaborationInvites`（每条 `INV-xx`，状态 `pending / accepted / declined / withdrawn / left / removed`，记录 `reason`、`invitedBy`、`invitedByLabel`、`source: invite|auto|direct`、`watchId`、`respondedAt`、`respondedBy`、`responseReason`、`acceptedMode`）和 `collaborationWatches`（每条 `CW-xx`，状态 `watching / invited / accepted / declined / cancelled / direct / left / removed`）。既有 `task.collaborators` 每条补充 `mode: invite|direct`、`inviteId`、`acceptedAt`；旧的已有协作者没有这些字段时按兼容方式显示。`compactTask` 始终返回 `collaborationInvites` / `collaborationWatches` 数组；新任务创建时初始为空。
+- **状态机**：登记待协同（watch）→ 任务有执行者后自动创建待回复邀请（pending）→ 接受后成为协作者（accepted）/ 拒绝（declined，原因必填）；执行者或用户也可直接加入（accepted，`mode=direct`）；待回复可撤回（withdrawn）；协作者可退出（left）；执行者/用户可移出（removed）；被拒绝、已撤回、已退出、已移出后可重新邀请，生成新的邀请记录，旧记录保留用于回查。被邀请会话自己成为执行者时，对应待协同/待回复邀请被取消/撤回，不会给执行者发协作者邀请。
+- **相关会话候选**：`task.collaboration_candidates`（读取动作）返回同工作区会话、任务创建会话（`创建了该任务`）、需求发起会话（`发起了需求 R-xx`）、显式任务/需求引用（`已显式关联任务` / `关联了需求`）、同需求其他任务的执行者/协作者（`参与同需求任务 T-xx`）等，按关联强度排序；排除当前执行者与已是协作者；已邀请显示 `invited`、待协同显示 `watching`、其余 `available`。客户端 `collaborationCandidateList` 使用相同规则，供任务详情下拉选择与会话展示。
+- **动作与权限**：`invite_collaborator` 和 `watch_collaborator` 由用户、任务创建/需求发起会话或当前执行者调用；任务无执行者时只登记待协同，有执行者时创建待回复邀请。真正发送邀请时由 `createTaskInvite` 写事件、给被邀请会话排队一条只包含任务摘要与原因的提示。`accept_invite` / `decline_invite` 只允许被邀请会话的 Agent 或用户操作；`decline_invite` 无 `reason` 返回 `task/invite-reason-required`。`leave_collaboration` 只允许当前协作者或用户调用，原因可选；`remove_collaborator` 仍由执行者/用户调用，现在同时把邀请标记为 `removed` 并记录原因。`add_collaborator` 仍是直接加入快路径：创建 `mode=direct` 协作者并把已有的待回复邀请直接标记为 `accepted`（`acceptedMode=direct`），不留下重复待回复项。用户可在界面直接选择接受/拒绝/撤回/直接加入。
+- **自动补发**：`claimTask`、`assignTask`、`dispatchSessionTask`、`dispatchSubagentTask`、`attachTask` 在设置执行者后调用 `autoInviteWatchingCollaborators`；它把该任务的 `watching` 记录转为待回复邀请、写 `collaboration-auto-invited` 事件并通知被邀请方，同时取消发给新执行者自己的待处理邀请。`task.claim` 的自动补发在 `tests/collab.test.mjs` 中覆盖，`task.assign` 与 `task.dispatch_session` 也有回归；派出子代理/并入宿主会话共用同一助手。
+- **可见性边界（核心）**：待回复期间不创建 `collaborator` 会话关联，也不写入协作者列表。`sessionMemoryBrief` 单独列出“待回复的协同邀请 / 已登记待协同”，只包含任务标题、目标摘要（最多 240 字）、邀请原因和状态；即使被邀请会话原本已通过 T-xx 引用拥有任务 `reference` 关联，只要没有执行者/协作者角色且存在该会话的邀请或待协同记录，简报就跳过该任务的共享笔记与任务记忆正文。拒绝、撤回、退出、移出后同样保持不可见；接受后 `ensureSessionLink` 才把关联升级为 `collaborator`，此时简报与侧栏才显示共享笔记/任务记忆。`addTaskNote`、`session.share_memory` 等仍由 `sessionRoleInTask` 判定，只认执行者/已接受协作者；协作者不能 submit、不能修改任务状态。
+- **界面**：任务详情「协同与共享笔记」显示执行者、协作者及加入来源（邀请/直接）、待回复邀请列表（邀请方、原因、时间；接受/拒绝…/直接加入/撤回）、待协同列表（原因、创建人；有执行者时可发送邀请，或取消待协同）、最近 5 条历史邀请及状态/原因，以及可邀请或直接加入的相关会话候选（带候选原因与邀请原因输入）。会话右侧任务面板顶部为当前会话展示待回复邀请卡片（任务标题、状态、邀请方、原因、目标摘要、接受协同 / 拒绝… / 查看任务）和待协同提示；只读摘要，不显示共享正文。已接受协作者在右侧出现“本会话协同的任务”，任务卡片标记“协作者”；`noteTargets` 也包含这些任务，便于后续共享私有笔记。任务中心收件箱新增“待回复协同邀请”分组/计数。
+- **审计与事件**：动作 `collaboration-watch`、`collaboration-invited`、`collaboration-auto-invited`、`collaboration-accepted`、`collaboration-declined`、`collaboration-withdrawn`、`collaboration-watch-cancelled`、`collaboration-left`、`collaborator-added`、`collaborator-removed` 均写入事件，拒绝/撤回/退出/移出的原因进入 `description`，UI 可回查。接受/拒绝/退出还会通知任务执行者/发起会话。
+- **工具与提示**：`hub_task` 新增 `collaboration_candidates / invite_collaborator / watch_collaborator / withdraw_invite / accept_invite / decline_invite / leave_collaboration` 动作与 `invite_id` / `watch_id` 字段；`hub_session` 增加 `accept_invite / decline_invite / leave_collaboration` 映射及 `invite_id` / `reason` 字段。`hub_task`、`hub_session` 描述和系统提示写入协同状态机、待回复仅见摘要、协作者权限和直接加入说明。
+- **测试**：新增 `tests/collab.test.mjs` 44 项，使用隔离 `DSH_HOME`，覆盖候选与原因、待回复不泄露正文、越权接受/拒绝、接受后共享可见、补笔记与禁止提交、拒绝原因与重新邀请、撤回、直接加入（含邀请转直接）、退出、移出、待协同登记、认领/指派/派发后自动补发、目标自己认领时取消待协同、收件箱、工具字段和系统提示。`tests/client.test.mjs` 在 T-25 后增至 45 项，新增协同候选原因/状态、会话待办筛选与状态标签 3 项；T-26 后共 48 项。全量回归：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 11、collab 44、notes 32、client 48，全部通过。
+- **边界**：邀请数据不跨工作区；被邀请会话离线时只写入简报/待处理与通知队列，不承诺立即唤醒其运行轮次。待协同/待回复状态不会自动过期；历史记录上限未单独裁剪（事件表仍有 3000 条总上限）。直接加入的快速路径是否符合“发起方可验证的关系”由调用方自行判断。未在用户当前活跃窗口逐项点击新邀请卡片，界面由 48 项客户端辅助函数/组件检查和 44 项 Host 回归覆盖。
+
+### 12.5 共享笔记自动化、提交兜底与任务记忆汇总
+
+- **笔记模型扩展**：任务共享笔记 `TN-xx` 新增 `source`（`ai` / `collaborator` / `shared-memory` / `submit-fallback` / `user`）、`visibility`（`visible` / `pending` / `confirmed` / `hidden`）、`auto`、`needsConfirmation`、`confirmedAt` / `confirmedBy`、`hiddenAt` / `hiddenBy`、`reviewReason`。旧笔记缺少这些字段时由 `taskNoteVisibility` / `taskNoteSource` 归一化：默认 `visible`，有 `fromSessionMemoryId` 为 `shared-memory`，协作者写入为 `collaborator`，用户写入为 `user`，其余为 `ai`。状态名与 `TASK_NOTE_VISIBILITIES` / `TASK_NOTE_SOURCES` 共享定义，不改数据库 schema。
+- **AI 主动写与提交兜底**：`hub_task add_note` 与 `hub_session task_note` 继续使用同一写入路径；系统提示和工具说明要求执行者/协作者在关键节点用短小节 + 编号写进展、发现、决定或待办，不要只依赖提交结果。`task.submit` 计算可见/已确认笔记：如果一条都没有，就新增一条 `source=submit-fallback`、`visibility=visible`、`auto=true` 的笔记，正文为 `## 结果`（提交摘要，最多 1600 字）+ `## 交接`（改动 / 验证 / 风险 / 下一步，各最多 800 字，缺失项跳过），并写 `note-fallback` 事件。已有可见/已确认笔记时不会重复生成兜底；仅有待确认或不共享笔记时仍会生成兜底，确保任务记忆有可交接内容。
+- **审核状态与可见性**：
+  1. 普通共享（`add_note` / `task_note` / `share_memory` 未带 `needs_confirmation`）默认 `visible`，立即对所有有任务访问权的协作者可见。
+  2. 带 `needs_confirmation=true` 时写为 `pending`：作者会话、任务执行者与用户可见，其他协作者不可见，也不能进入任务记忆；等待执行者或用户用 `hub_task confirm_note`（或界面「确认共享」）转为 `confirmed`。`reject_note` 可把待确认或已可见/已确认笔记转为 `hidden`（不共享），并保留 `reviewReason`、`hiddenAt`、`hiddenBy`。只有任务执行者或用户可审核，协作者（包括作者）不能自行确认；验证失败为 `task/note-review-forbidden`。
+  3. 会话侧可见性由 `taskNoteVisibleToSession(note, role, sessionId)` 决定：`visible` / `confirmed` 对执行者与协作者可见；`pending` 仅作者与执行者可见；`hidden` 仅作者可见。用户界面（任务详情）仍展示全部笔记及状态标签，便于审核。`sessionMemoryBrief` 按角色/作者过滤后列出笔记（最多 6 条，含来源与状态）；`buildHandoff`（面向执行者）保留待确认笔记并附加“待确认，协作者暂不可见”的提示，但排除不共享笔记。邀请待回复/待协同造成的整体隔离仍优先于笔记级可见性。
+- **任务记忆汇总**：`finalizeTaskMemory` 汇总 `visible` / `confirmed` 笔记，按 `### TN-xx · 执行者/协作者/用户/系统 · 来源 · 状态` 分节追加到任务记忆末尾的 `## 协作笔记`；任务记忆 `details.sharedNoteIds` 记录汇总的笔记 ID。`pending` / `hidden` 不进入任务记忆。提交后若新增可见笔记、确认待确认笔记或把笔记标记为不共享，`refreshTaskMemoryFromNotes`（仅当任务已有结果且任务记忆已定稿）即时重新汇总，所以任务记忆不会继续保留已隐藏内容，也不会漏掉之后确认/新增的可见笔记。
+- **私有记忆边界**：`session.share_memory` 仍是显式动作，生成 `source=shared-memory` 的任务笔记并保留 `fromSessionMemoryId`；共享后原私有记忆的正文、标题不变，仅补充 `sharedToTaskId` / `sharedAt`。默认共享为 `visible`；带 `needs_confirmation=true` 时为 `pending`。没有任何自动把会话私有笔记全部公开的路径；普通任务共享默认自动生效，项目记忆候选仍必须人工确认。
+- **审核入口**：任务详情「协同与共享笔记」每条笔记显示作者、来源、状态、`待确认 / 不共享` 说明；待确认笔记有「确认共享」「不共享…」，可见/已确认笔记有「不共享…」；不共享使用可选原因弹窗。任务中心收件箱新增 `note-review` 分组「待确认共享笔记」，`buildInbox` 以任务为项聚合待确认笔记 ID，点击进入任务详情。HubPage 收件箱与任务详情由此形成审核闭环。
+- **审计与通知**：`note-added`（描述带共享状态）、`note-fallback`、`note-confirmed`、`note-hidden` 写入事件，原因进入 `note-hidden` 描述；确认/不共享会通知笔记作者（如与操作者不同）。`session.share_memory` 原有 `session/shared` 事件保留。
+- **工具与提示**：`hub_task` / `hub_session` 描述加入共享笔记写作与审核规范；`hub_task` 新增 `confirm_note` / `reject_note`，两工具新增 `note_id`、`needs_confirmation` 字段；`hub_task` 的 `reason` 说明补充 reject_note；系统提示新增共享笔记段落，明确关键节点主动写、默认可见、敏感内容先确认、提交兜底、任务记忆「协作笔记」与私有记忆按需共享。
+- **测试**：新增 `tests/notes.test.mjs` 32 项，覆盖默认来源/状态、待确认仅作者/执行者可见、其他协作者不可见、收件箱与交接提示、协作者不可审核、执行者/用户确认与不共享、无可见笔记时兜底、已有可见笔记不兜底、任务记忆只汇总可见/已确认、提交后确认/隐藏/新增刷新任务记忆、共享私有记忆保留原文且不自动外发、工具字段/系统提示。`tests/client.test.mjs` 增至 48 项，新增旧记录默认可见与来源推导、状态/来源标签、任务详情审核按钮与收件箱入口检查。全量：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 11、collab 44、notes 32、client 48，全部通过。
+- **边界**：关键节点的共享笔记仍由 AI 按提示主动调用工具写入（Host 不根据节点名称自动编造进度笔记），但提交兜底、汇总和审核状态是自动的；共享笔记正文进入任务记忆时不改变原笔记长度限制（单条最多 8000 字），任务记忆本身未另设硬上限；`hidden` 笔记只对作者和用户界面可见，作者仍能查看原文与原因。尚未在用户当前活跃窗口逐项点击审核按钮；界面由 48 项客户端检查、32 项 Host 回归与语法检查覆盖。

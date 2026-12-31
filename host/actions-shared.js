@@ -8,6 +8,10 @@ import {
   TASK_TYPES,
   PROJECT_MEMORY_KINDS,
   MEMORY_KINDS,
+  TASK_NOTE_VISIBILITIES,
+  TASK_NOTE_SOURCES,
+  taskNoteVisibility,
+  taskNoteSource,
   HubError,
   nowIso,
   isClosedStatus,
@@ -224,20 +228,33 @@ export function installSharedActions(HubService) {
     finalizeTaskMemory(state, task, result) {
       const now = nowIso();
       const title = `${task.id} ${task.title}`;
+      const sharedNotes = (state.taskNotes || []).filter(
+        (note) => note.taskId === task.id && ['visible', 'confirmed'].includes(taskNoteVisibility(note)),
+      );
       const details = {
         summary: result.summary || '',
         changes: result.changes || '',
         tests: result.tests || '',
         risks: result.risks || '',
         nextSteps: result.nextSteps || '',
+        sharedNoteIds: sharedNotes.map((note) => note.id),
       };
-      const content = [
+      const baseContent = [
         details.summary,
         details.changes ? `改动：${details.changes}` : '',
         details.tests ? `测试：${details.tests}` : '',
         details.risks ? `风险：${details.risks}` : '',
         details.nextSteps ? `下一步：${details.nextSteps}` : '',
       ].filter(Boolean).join('\n');
+      const noteBlocks = sharedNotes.map((note) => {
+        const who = note.authorRole === 'executor' ? '执行者' : note.authorRole === 'collaborator' ? '协作者' : note.authorRole === 'user' ? '用户' : '系统';
+        const source = TASK_NOTE_SOURCES[taskNoteSource(note)] || taskNoteSource(note);
+        const visibility = TASK_NOTE_VISIBILITIES[taskNoteVisibility(note)] || taskNoteVisibility(note);
+        return `### ${note.id} · ${who} · ${source} · ${visibility}\n${String(note.content || '').trim()}`;
+      });
+      const content = noteBlocks.length > 0
+        ? `${baseContent}\n\n## 协作笔记\n\n${noteBlocks.join('\n\n')}`
+        : baseContent;
       let memory = state.taskMemories.find((m) => m.taskId === task.id);
       if (memory) {
         memory.content = content;
@@ -258,6 +275,13 @@ export function installSharedActions(HubService) {
         state.taskMemories.push(memory);
       }
       return memory;
+    },
+
+    refreshTaskMemoryFromNotes(state, task) {
+      if (!task || !task.result) return null;
+      const memory = (state.taskMemories || []).find((m) => m.taskId === task.id);
+      if (!memory || !memory.finalizedAt) return null;
+      return this.finalizeTaskMemory(state, task, task.result);
     },
 
     markMemoriesForReview(state, filter, reason) {
@@ -309,12 +333,14 @@ export function installSharedActions(HubService) {
       }
       if (task.worktree && !task.worktree.cleanedAt) lines.push(`工作目录：${task.worktree.path}（分支 ${task.worktree.branch}）`);
       if (task.attachedToTaskId) lines.push(`本任务并入 ${task.attachedToTaskId} 所在会话，请与宿主任务一起处理，但分别提交结果。`);
-      const sharedNotes = (state.taskNotes || []).filter((n) => n.taskId === task.id).slice(-5);
+      const sharedNotes = (state.taskNotes || []).filter((n) => n.taskId === task.id && taskNoteVisibility(n) !== 'hidden').slice(-8);
       if (sharedNotes.length > 0) {
         lines.push('任务共享笔记（同一任务协作可见；协作者只能补笔记，不能提交结果）：');
         for (const note of sharedNotes) {
           const who = note.authorSessionId ? `会话 ${shortSessionId(note.authorSessionId)}` : '用户';
-          lines.push(`- ${note.id} ${who}：${String(note.content || '').replace(/\s+/g, ' ').slice(0, 400)}`);
+          const visibility = taskNoteVisibility(note);
+          const suffix = visibility === 'pending' ? '（待确认，协作者暂不可见；请执行者/用户确认后再依赖）' : '';
+          lines.push(`- ${note.id} ${TASK_NOTE_SOURCES[taskNoteSource(note)] || taskNoteSource(note)} ${who}${suffix}：${String(note.content || '').replace(/\s+/g, ' ').slice(0, 400)}`);
         }
       }
       const existingTaskMemory = (state.taskMemories || []).find((m) => m.taskId === task.id);
