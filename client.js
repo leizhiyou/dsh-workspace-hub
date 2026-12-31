@@ -768,14 +768,52 @@ window.__ModuleLoader__.load({
       .wh-navicon { position: relative; display: inline-flex; align-items: center; justify-content: center; }
       .wh-navbadge { position: absolute; top: -5px; right: -8px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: #c53030; color: #fff; font: 700 9px/14px "Segoe UI", "Microsoft YaHei", sans-serif; text-align: center; box-shadow: 0 0 0 2px var(--dsw-alias-bg-base, #17181b); pointer-events: none; letter-spacing: 0; }
 
-      .wh-reqbar-wrap { display: flex; justify-content: center; width: 100%; padding: 0 16px 6px; }
-      .wh-reqbar { display: flex; align-items: center; gap: 7px; width: 100%; max-width: 840px; min-width: 0; padding: 5px 10px; border: 1px solid var(--wh-line); border-radius: 9px; background: var(--wh-panel); color: var(--wh-text); cursor: pointer; text-align: left; font-size: 11.5px; line-height: 1.35; transition: background .12s, border-color .12s; }
-      .wh-reqbar:hover { background: var(--wh-raised); border-color: var(--wh-border); }
-      .wh-reqbar:focus-visible { outline: 2px solid color-mix(in srgb, var(--wh-accent) 55%, transparent); outline-offset: 1px; }
-      .wh-reqbar-title { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
-      .wh-reqbar-meta { color: var(--wh-text2); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .wh-reqbar-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--wh-amber); flex: none; }
-      .wh-reqbar-go { margin-left: auto; color: var(--wh-accent-text); font-size: 11px; white-space: nowrap; flex: none; }
+      /* Input-dock status bar: use the same geometry and floating-card tokens as DSH's GoalBar/TodoPanel, so it
+         tracks the composer width instead of a fixed pixel width. */
+      .wh-reqbar-wrap {
+        box-sizing: border-box;
+        display: block;
+        width: calc(100% - (var(--dsh-composer-side-clearance, 16px) * 2) - (var(--dsh-composer-dock-inset, 8px) * 4));
+        max-width: calc(var(--dsh-composer-card-max-width, 912px) - (var(--dsh-composer-dock-inset, 8px) * 4));
+        margin: 0 auto;
+        padding: 0 0 6px;
+      }
+      .wh-reqbar {
+        position: relative;
+        isolation: isolate;
+        box-sizing: border-box;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        min-width: 0;
+        height: 36px;
+        margin: 0 auto;
+        padding: 4px 5px 4px 12px;
+        border: 0;
+        border-radius: var(--dsw-radius-md, 12px);
+        background: var(--dsw-specific-menu, var(--wh-panel));
+        --dsw-elevation-stroke-color: var(--dsw-alias-border-l1, var(--wh-border));
+        -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter, none);
+        backdrop-filter: var(--dsw-menu-backdrop-filter, none);
+        box-shadow: var(--dsw-elevation-panel, 0 1px 2px color-mix(in srgb, var(--wh-text) 8%, transparent), 0 1px 8px color-mix(in srgb, var(--wh-text) 6%, transparent));
+        color: var(--dsw-alias-label-primary, var(--wh-text));
+        cursor: pointer;
+        text-align: left;
+        font-family: inherit;
+        font-size: 13px;
+        line-height: 20px;
+        transition: box-shadow .12s;
+      }
+      .wh-reqbar:focus-visible { outline: 2px solid color-mix(in srgb, var(--wh-accent) 55%, transparent); outline-offset: 2px; }
+      .wh-reqbar-glyph { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: none; color: var(--dsw-alias-label-tertiary, var(--wh-muted)); }
+      .wh-reqbar-label { flex: none; color: var(--dsw-alias-label-primary, var(--wh-text)); font-size: 13px; font-weight: 500; line-height: 24px; white-space: nowrap; }
+      .wh-reqbar-objective { display: flex; align-items: baseline; gap: 6px; flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--dsw-alias-label-primary-dimmed, var(--wh-text2)); font-size: 13px; line-height: 20px; white-space: nowrap; }
+      .wh-reqbar-id { flex: none; font-family: var(--wh-mono); font-size: 11px; font-weight: 600; color: var(--dsw-alias-label-tertiary, var(--wh-text2)); }
+      .wh-reqbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .wh-reqbar-meta { flex: 0 1 auto; min-width: 0; max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-tertiary, var(--wh-muted)); font-size: 12px; line-height: 20px; }
+      .wh-reqbar-go { display: inline-flex; align-items: center; gap: 3px; flex: none; height: 28px; padding: 0 7px; border-radius: 6px; color: var(--dsw-alias-label-secondary, var(--wh-text2)); font-size: 11.5px; line-height: 1; white-space: nowrap; transition: background .12s, color .12s; }
+      .wh-reqbar:hover .wh-reqbar-go { background: var(--dsw-alias-interactive-bg-hover, var(--wh-soft2)); color: var(--dsw-alias-label-primary, var(--wh-text)); }
 
       .wh-msg-wrap { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 840px; margin: 0 auto 8px; padding: 0 16px; }
       .wh-msgcard { border: 1px solid var(--wh-line); background: var(--wh-panel); border-radius: 12px; padding: 10px 12px 11px; color: var(--wh-text); box-shadow: 0 1px 2px color-mix(in srgb, var(--wh-text) 5%, transparent); }
@@ -793,7 +831,8 @@ window.__ModuleLoader__.load({
       .wh-msgcard-confirm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; padding: 7px 9px; border-radius: 8px; background: var(--wh-amber-soft); color: var(--wh-text); font-size: 11.5px; }
       .wh-msgcard-confirm .txt { flex: 1; min-width: 140px; }
       .wh-msgcard-error { margin-top: 6px; font-size: 11.5px; color: var(--wh-red-text); }
-      @media (max-width: 640px) { .wh-msgcard-grid { grid-template-columns: 1fr; } .wh-msg-wrap { padding: 0 10px; } .wh-reqbar-wrap { padding-left: 10px; padding-right: 10px; } }
+      @media (max-width: 760px) { .wh-reqbar-meta, .wh-reqbar-go-text { display: none; } }
+      @media (max-width: 640px) { .wh-msgcard-grid { grid-template-columns: 1fr; } .wh-msg-wrap { padding: 0 10px; } }
 
       /* ===== routing advice & history extras ===== */
       .wh-route-box { margin: 0 14px 10px; padding: 9px 11px; border: 1px solid var(--wh-line); border-radius: 10px; background: color-mix(in srgb, var(--wh-accent) 4%, var(--wh-panel)); }
@@ -6797,17 +6836,36 @@ window.__ModuleLoader__.load({
         requestHubNav({ workspaceId: data.workspaceId, tab: 'tasks', sourceSessionId: sessionId });
         tryOpenPanel();
       };
+      const barTitle = req.id + ' ' + req.title + ' · ' + countText + ' — 打开右侧任务面板';
       return h('div', { className: 'wh-embed wh-reqbar-wrap' },
         h('button', {
-          type: 'button', className: 'wh-reqbar', title: '打开右侧任务面板',
-          'aria-label': '当前需求上下文：' + req.id + ' ' + req.title + '，打开任务面板',
+          type: 'button', className: 'wh-reqbar', title: barTitle,
+          'aria-label': '当前需求上下文：' + req.id + ' ' + req.title + '，' + countText + '，打开任务面板',
           onClick: openPanel,
         },
-          h('span', { className: 'wh-reqbar-dot', 'aria-hidden': true }),
-          h('span', { className: 'wh-reqbar-id', style: { fontFamily: 'var(--wh-mono)', fontSize: '10.5px', color: 'var(--wh-accent-text)', flex: 'none' } }, req.id),
-          h('span', { className: 'wh-reqbar-title' }, req.title),
-          h('span', { className: 'wh-reqbar-meta' }, '· ' + countText),
-          h('span', { className: 'wh-reqbar-go' }, '任务面板 ↗'),
+          h('span', { className: 'wh-reqbar-glyph', 'aria-hidden': true },
+            h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+              h('path', { d: 'M4 6.2l1.7 1.7L9 4.6' }),
+              h('path', { d: 'M12 6.2h8' }),
+              h('path', { d: 'M4 12l1.7 1.7L9 10.4' }),
+              h('path', { d: 'M12 12h8' }),
+              h('path', { d: 'M4 17.8l1.7 1.7L9 16.2' }),
+              h('path', { d: 'M12 17.8h8' }),
+            ),
+          ),
+          h('span', { className: 'wh-reqbar-label' }, '需求上下文'),
+          h('span', { className: 'wh-reqbar-objective' },
+            h('span', { className: 'wh-reqbar-id' }, req.id),
+            h('span', { className: 'wh-reqbar-title' }, req.title),
+          ),
+          h('span', { className: 'wh-reqbar-meta', title: countText }, countText),
+          h('span', { className: 'wh-reqbar-go', 'aria-hidden': true },
+            h('span', { className: 'wh-reqbar-go-text' }, '任务面板'),
+            h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+              h('path', { d: 'M7 17L17 7' }),
+              h('path', { d: 'M8 7h9v9' }),
+            ),
+          ),
         ),
       );
     }

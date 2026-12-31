@@ -6,7 +6,7 @@
 
 > 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准。
 
-- 包名：`@local/dsh-workspace-hub`，版本 `0.4.0`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
+- 包名：`@local/dsh-workspace-hub`，版本 `0.4.1`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
 - Host 入口：`host/index.js`（`inject = tools, webServer, workspaceRegistry, sessionController, agents, systemPrompt`；worktree 与 sessionSearch 等能力通过 `ctx.get` 可选获取）
 - Client 入口：`client.js`（`window.__ModuleLoader__.load`，只 `require('react')`）
 - 协议：`GET /workspace-hub-6b1e/state[?workspaceId=...]`；`POST /workspace-hub-6b1e/action`、`POST /search`、`POST /backup`、`POST /export`（POST 必须带 `x-workspace-hub: 1` 且为同源请求；路由默认复用 DSH 认证）
@@ -150,7 +150,7 @@
 
 ## 5. HTTP 接口
 
-- `GET /state`：返回 `{ ok, version: '0.4.0', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
+- `GET /state`：返回 `{ ok, version: '0.4.1', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
 - `POST /action`：`{ workspaceId, action, payload }`；需要请求头 `x-workspace-hub: 1`；返回完整状态加 `result`；动作名以 `module.`、`requirement.`、`task.`、`memory.`、`session.`、`settings.` 开头，对应 Host 方法（v0.3 的验收动作/字段保留；v0.4 新增 `task.add_note/add_collaborator/remove_collaborator` 与 `session.turn/ignore/add_memory/propose_memory/share_memory/register_task/auto_task/set_archived/resolve_fork`）。
 - `POST /search`：`{ workspaceId, query, limit?, fields?, module_id?, time_range?, from?, to?, include_archived? }`；需要请求头 `x-workspace-hub: 1`；`time_range` 为 `24h / 7d / 30d`（或 `all`）；若给出数值 `from` / `to`（毫秒时间戳，均为闭区间边界）则优先按 `eventTime` 范围过滤；`include_archived` 默认包含归档会话（传 `false` 排除），`fields` 限 `title / prompt / response / thinking / tool-call / tool-result`。返回命中条目（标题、cwd、时间、归档标记、`match` 的片段/字段/序号/高亮、`relations`：关联任务/需求/模块/记忆、`hasMore`、`complete`、`available`）。
 - `POST /backup`：需要 `x-workspace-hub: 1`；忽略请求体；返回 `{ ok: true, backup: { file, at, size } }`。
@@ -165,7 +165,7 @@
 - `Dialog`：Escape 关闭；Tab / Shift+Tab 焦点捕获在弹窗内可聚焦元素间循环；关闭后恢复打开前的焦点；自动聚焦第一个输入或主按钮（`data-autofocus` 优先）。
 - `sidebar.right.pane.tab` key `workspace-hub-tasks`：`SessionTasksTab` 会话右侧任务页签；引导卡由 `sidebarRightTabs.register` 注册；接收 `sessionId`，解析工作区并轮询状态。显示本会话发起/负责的任务、可认领池、当前需求、并入任务；待验收卡片可查看结果、验收并归集、退回修改；已完成卡片新增「报告回归」。流程内「＋ 新建任务」会把当前会话作为来源传给全局面板（新建的任务/需求记录 `sourceSessionId`）。
 - `conversation.chat.user.before`（chain，`select=taskResultSelector`）：当 `workspace-hub` 通知消息的 `source.hub.cards` 含 `task-result` 时，在消息气泡上方渲染「任务结果」卡片（任务编号、状态、标题、摘要、可展开的改动/测试/风险/下一步，按钮：查看结果 / 验收并归集 / 在任务中心查看）。验收调用 `POST /action` 的 `task.accept`，成功后本地状态改为已完成。
-- `conversation.input.dock`（id `workspace-hub-req`，order 15）：`SessionRequirementDock` 在输入框上方显示当前会话关联需求的上下文条（需求编号、标题、任务数与任务状态摘要），点击通过 `sidebarRight.openTabIn(sessionId, 'workspace-hub-tasks')` 打开右侧任务面板；无法打开右栏时回退到任务中心页。
+- `conversation.input.dock`（id `workspace-hub-req`，order 15）：`SessionRequirementDock` 在输入框上方显示当前会话关联需求的上下文条（需求编号、标题、任务数与任务状态摘要），点击通过 `sidebarRight.openTabIn(sessionId, 'workspace-hub-tasks')` 打开右侧任务面板；无法打开右栏时回退到任务中心页。v0.4.1 起该条不再使用固定 `840px` 宽度，而是与 DSH 的 GoalBar、TodoPanel 使用同一套 composer 几何变量（`--dsh-composer-card-max-width`、`--dsh-composer-side-clearance`、`--dsh-composer-dock-inset`，`max-width = 卡片最大宽度 - 4 × inset`），采用 36px 浮动卡片、单行省略、右侧「任务面板」入口；视口 ≤760px 时隐藏任务计数与入口文字，仅保留图标、标题与箭头。
 - **缺陷回归 UI**：`RegressionModal` 在新任务/右侧任务页签中共用；原任务详情有「回归自 T-xx」/「关联的回归缺陷」提示条与可跳转标签；`TaskDetail` 通过 `openTask` 在回归缺陷间跳转；创建成功后自动打开新缺陷。
 - **验收步骤 UI（v0.3）**：`TaskDetail` 在「验收标准」后渲染「验收步骤」区：每步含圆形确认按钮、序号、操作、`应看到` 预期与可选注意；仅 `review` 状态下可点击（`task.toggle_acceptance_step`），其他状态禁用并在 `done` 状态保留记录。`非 review/done 且未归档` 状态显示「填写/编辑验收步骤」，打开 `AcceptanceStepsModal`（`Dialog`，每行操作/应看到/注意，可添加/移除；保存调用 `task.set_acceptance`）。任务级 `acceptanceNote` 显示在步骤下方。任务头部的验收进度、列表/右侧任务卡片的小进度均由 `acceptanceSteps` 计算；任务详情侧栏新增「验收进度」卡片。`AcceptanceStepsNote` 在验收弹窗中提示未确认步骤（黄色）或全部确认（绿色）；`task.accept` 后端不强制所有步骤勾选。`退回修改`/`重新打开` 的说明文字明确勾选将清空；对应 Host 规则见第 3 节。
 - **需求验收页（v0.3）**：`RequirementDetail` 新增「概览 / 验收」子页签（`subView` 状态）。验收页包含：需求级说明文本域（本地 `guideDraft`，有未保存标记与「保存说明」按钮，`requirement.update` 提交 `acceptance_guide`）；按 `acceptanceOrder` 排序的任务列表（每项显示任务状态、步骤数与已确认数，可上移/下移，`requirement.update` 提交 `acceptance_order`）；选中任务的只读验收步骤总览、任务级注意事项与「打开任务验收 →」（调用 `openTask`）。验收页不渲染原有概览栏。`requirement.update` 后 `getFullState` 返回的归一化顺序立即生效。
