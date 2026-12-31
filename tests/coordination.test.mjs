@@ -267,6 +267,46 @@ try {
   ctx.sessionController.prompt = originalPrompt;
 }
 
+// ---------------------------------------------------------------- waiting session retry/cancel permissions
+await call('task.define_progress', {
+  task_id: taskId,
+  progress_key: 'waiter-retry-origin',
+  progress_title: '等待者本人重试的进度',
+  progress_description: '条件由协作者标记到达，唤醒投递失败后由等待者本人重试。',
+  owner_session_id: 'session-coord-b',
+}, agentA);
+const waitSelfRetry = await call('task.wait_for', {
+  task_id: taskId,
+  signals: ['waiter-retry-origin'],
+  resume_hint: '等待者本人重试后继续回归。',
+}, agentC);
+failPromptFor = 'session-coord-c';
+await call('task.signal_progress', { task_id: taskId, progress_key: 'waiter-retry-origin', progress_note: '条件已到达。' }, agentB);
+{
+  const failed = waitOf((await taskState(taskId)).task, waitSelfRetry.wait.id);
+  check('waiting session sees its failed wake as satisfied with one failed attempt',
+    failed.status === 'satisfied' && failed.wakeAttempts === 1 && failed.wakeError.includes('simulated wake failure'), failed);
+  failPromptFor = null;
+  await expectError('an unrelated collaborator cannot retry the waiting session wait',
+    () => call('task.retry_wake', { task_id: taskId, wait_id: waitSelfRetry.wait.id }, agentB), 'task/wait-forbidden');
+  const retriedByWaiter = await call('task.retry_wake', { task_id: taskId, wait_id: waitSelfRetry.wait.id }, agentC);
+  check('the waiting session itself can retry a failed wake and succeed once',
+    retriedByWaiter.woken === true && retriedByWaiter.wait.status === 'woken' && retriedByWaiter.wait.wakeAttempts === 2 && !retriedByWaiter.wait.wakeError,
+    retriedByWaiter.wait);
+}
+const waitSelfCancel = await call('task.wait_for', {
+  task_id: taskId,
+  signals: ['waiter-cancel-origin'],
+  resume_hint: '等待者本人取消测试。',
+}, agentC);
+await expectError('an unrelated collaborator cannot cancel the waiting session wait',
+  () => call('task.cancel_wait', { task_id: taskId, wait_id: waitSelfCancel.wait.id, reason: '越权取消' }, agentB), 'task/wait-forbidden');
+const cancelledByWaiter = await call('task.cancel_wait', { task_id: taskId, wait_id: waitSelfCancel.wait.id, reason: '等待者本人取消' }, agentC);
+check('the waiting session itself can cancel its own waiting wait',
+  cancelledByWaiter.wait.status === 'cancelled' && cancelledByWaiter.wait.cancelReason === '等待者本人取消', cancelledByWaiter.wait);
+await expectError('a cancelled wait cannot be retried by the waiting session',
+  () => call('task.retry_wake', { task_id: taskId, wait_id: waitSelfCancel.wait.id }, agentC), 'task/wait-not-satisfied');
+
 // ---------------------------------------------------------------- user marking, task state boundary, tool exposure
 const defineUser = await call('task.define_progress', { task_id: taskId, progress_key: 'user-note', progress_title: '用户确认文案', owner_session_id: 'session-coord-c' }, agentA);
 check('a user can mark any task progress reached without being a session', defineUser.signal.status === 'pending' && (await call('task.signal_progress', { task_id: taskId, progress_key: 'user-note', progress_note: '用户已确认' })).signal.reachedBy === 'user', defineUser.signal);

@@ -312,9 +312,24 @@ const progressTaskArchived = { id: 'T-10', archivedAt: 'x', collaborationSignals
 check('task progress helpers default old tasks to empty arrays and keep signal/wait records', test.taskProgressSignals({}).length === 0 && test.taskCollabWaits(null).length === 0
   && test.taskProgressSignals(progressTask).length === 2 && test.taskCollabWaits(progressTask)[0].id === 'WT-1');
 check('wait status helper distinguishes waiting, satisfied with error, woken and cancelled', test.collabWaitStatusInfo({ status: 'waiting' }).label === '等待中'
-  && test.collabWaitStatusInfo({ status: 'satisfied' }).label === '条件已满足'
-  && test.collabWaitStatusInfo({ status: 'satisfied', wakeError: 'x' }).label === '唤醒失败' && test.collabWaitStatusInfo({ status: 'satisfied', wakeError: 'x' }).tone === 'red'
-  && test.collabWaitStatusInfo({ status: 'woken' }).label === '已唤醒' && test.COLLAB_WAIT_STATUS.cancelled.label === '已取消');
+  && test.collabWaitStatusInfo({ status: 'satisfied' }).label === '待投递'
+  && test.collabWaitStatusInfo({ status: 'satisfied', wakeError: 'x' }).label === '投递失败' && test.collabWaitStatusInfo({ status: 'satisfied', wakeError: 'x' }).tone === 'red'
+  && test.collabWaitStatusInfo({ status: 'woken' }).label === '已投递唤醒' && test.collabWaitStatusInfo({ status: 'woken' }).tone === 'purple'
+  && test.COLLAB_WAIT_STATUS.cancelled.label === '已取消');
+const waitCountFixture = [
+  { id: 'W-1', status: 'waiting' },
+  { id: 'W-2', status: 'satisfied' },
+  { id: 'W-3', status: 'satisfied', wakeError: '目标会话不可用' },
+  { id: 'W-4', status: 'woken' },
+  { id: 'W-5', status: 'cancelled' },
+  { id: 'W-6', status: 'woken' },
+];
+const waitCountsFixture = test.collabWaitCounts(waitCountFixture);
+const progressStatsFixture = test.collabProgressStats(progressTask.collaborationSignals);
+check('wait and progress counts match the separate status categories and do not count failures as woken',
+  waitCountsFixture.waiting === 1 && waitCountsFixture.pending === 1 && waitCountsFixture.failed === 1 && waitCountsFixture.woken === 2 && waitCountsFixture.cancelled === 1 && waitCountsFixture.total === 6
+  && progressStatsFixture.total === 2 && progressStatsFixture.reached === 1 && progressStatsFixture.pending === 1,
+  { waitCountsFixture, progressStatsFixture });
 const waitsForS1 = test.collaborationWaitsForSession({ tasks: [progressTask, progressTaskArchived] }, 's1');
 check('session wait helper surfaces only active waits for this session and excludes archived tasks and woken waits', waitsForS1.length === 1 && waitsForS1[0].wait.id === 'WT-1'
   && test.collaborationWaitsForSession({ tasks: [progressTask] }, 's2').length === 1 && test.collaborationWaitsForSession({ tasks: [progressTask] }, 's2')[0].wait.id === 'WT-2'
@@ -322,8 +337,36 @@ check('session wait helper surfaces only active waits for this session and exclu
 check('task detail renders progress points and waits with user controls for marking, retrying and cancelling', /'协作进度点'/.test(source) && /'协作等待'/.test(source)
   && /task\.signal_progress/.test(source) && /'标记到达（用户）'/.test(source) && /task\.retry_wake/.test(source) && /task\.cancel_wait/.test(source)
   && /不自动超时，卡住时由人工标记到达、重试或取消/.test(source) && /progressSignals\.slice\(0, 20\)/.test(source));
-check('session panel renders a waiting card for this session with a cancel action', /const waitsForMe = collaborationWaitsForSession\(state, sessionId\)/.test(source)
-  && /'本会话正在等待（'/.test(source) && /'取消等待'/.test(source) && /wait\.wakeError \? '唤醒失败：'/.test(source) && /waitForMe/.test(source) === false);
+check('task detail shows collaboration summary only when used and links it to progress/wait blocks',
+  /const collabSummaryNode = \(progressStats\.total > 0 \|\| waitCounts\.total > 0\)/.test(source)
+  && /const progressBlock = progressSignals\.length > 0/.test(source) && /const waitsBlock = progressWaits\.length > 0/.test(source)
+  && /'协作摘要'/.test(source) && /id: 'wh-task-progress'/.test(source) && /id: 'wh-task-waits'/.test(source)
+  && /focusTaskSection\('wh-task-progress'\)/.test(source) && /focusTaskSection\('wh-task-waits'\)/.test(source)
+  && /'进度点 ' \+ progressStats\.total \+ ' · 已到达 ' \+ progressStats\.reached/.test(source)
+  && /'等待中 ' \+ waitCounts\.waiting \+ ' · 待投递 ' \+ waitCounts\.pending \+ ' · 投递失败 ' \+ waitCounts\.failed \+ ' · 已投递唤醒 ' \+ waitCounts\.woken \+ ' · 已取消 ' \+ waitCounts\.cancelled/.test(source)
+  && /collabSummaryNode,/.test(source));
+check('progress point cards show owner, full condition, evidence, arrival details, waiters and permission hints',
+  /'完整条件：' \+ \(\(signal && signal\.description\) \|\| '到达依据未记录'\)/.test(source)
+  && /'到达凭据：' \+ \(reachedNote \|\| '到达依据未记录'\)/.test(source)
+  && /'到达信息：' \+ reachedByLabel \+ ' · ' \+ reachedAtText/.test(source) && /'到达信息：尚未到达'/.test(source)
+  && /'归属：' \+ ownerName/.test(source) && /'等待者：' \+ progressWaitersText/.test(source)
+  && /'仅进度点归属会话、执行者或用户可标记到达'/.test(source)
+  && /progressActive && signal && !reached/.test(source));
+check('wait cards show conditions, mode, times, attempts, resume hint, failure/cancel/woken semantics and scoped actions',
+  /'模式：' \+ modeLabel/.test(source) && /'条件：' \+ progressConditionsText\(wait\)/.test(source)
+  && /'登记时间：'/.test(source) && /'条件满足时间：'/.test(source) && /'投递时间：' \+ deliveryText/.test(source) && /'尝试次数：' \+ attempts \+ ' 次'/.test(source)
+  && /'继续提示：' \+ \(wait\.resumeHint \|\| '未记录'\)/.test(source)
+  && /'条件已满足、尚未成功投递；待投递不计入已投递唤醒。'/.test(source)
+  && /'失败原因：' \+ wait\.wakeError/.test(source) && /'已投递不等于对方已继续执行。'/.test(source)
+  && /'取消时间：'/.test(source) && /已取消不再投递、不能重试；取消不是自动超时。/.test(source)
+  && /const canAct = !task\.archivedAt && \(waiting \|\| satisfied\)/.test(source)
+  && /satisfied \? h\('button', \{ type: 'button', className: 'wh-btn xs' \+ \(failed \? ' primary' : ''\), disabled: busy, onClick: \(\) => act\('task\.retry_wake'/.test(source)
+  && /!task\.archivedAt && \(woken \|\| cancelled\)/.test(source)
+  && /'重试唤醒'/.test(source) && /'已投递唤醒后不能重试或取消。'/.test(source) && /'已取消，不能重试。'/.test(source)
+  && /'操作权限：标记到达仅限进度点归属会话、执行者或用户；重试唤醒与取消等待限等待者本人、执行者或用户；已投递唤醒或已取消不能重试。'/.test(source));
+check('session panel renders a waiting card with retry and cancel actions for the waiting session', /const waitsForMe = collaborationWaitsForSession\(state, sessionId\)/.test(source)
+  && /'本会话正在等待（'/.test(source) && /'取消等待'/.test(source) && /'重试唤醒'/.test(source) && /'投递失败：'/.test(source)
+  && /等待者本人、执行者或用户可重试唤醒或取消等待/.test(source) && /waitForMe/.test(source) === false);
 
 check('inbox message kind labels distinguish milestones, coordinator reports and requirement completion', test.INBOX_MESSAGE_KIND_LABEL['requirement-milestone'] === '任务里程碑'
   && test.INBOX_MESSAGE_KIND_LABEL['requirement-report'] === '协调汇报' && test.INBOX_MESSAGE_KIND_LABEL['requirement-complete'] === '需求收口'
