@@ -51,7 +51,7 @@ export function emptyState(workspaceId) {
     createdAt: at,
     updatedAt: at,
     revision: 0,
-    counters: { R: 0, T: 0, W: 0, TM: 0, M: 0, E: 0, SM: 0, TN: 0 },
+    counters: { R: 0, T: 0, W: 0, TM: 0, M: 0, E: 0, SM: 0, TN: 0, IM: 0 },
     modules: [],
     requirements: [],
     tasks: [],
@@ -61,6 +61,7 @@ export function emptyState(workspaceId) {
     sessionLinks: [],
     sessionMemories: [],
     taskNotes: [],
+    inboxMessages: [],
     events: [],
   };
 }
@@ -82,6 +83,7 @@ function normalizeState(state, workspaceId) {
     sessionLinks: Array.isArray(state.sessionLinks) ? state.sessionLinks : [],
     sessionMemories: Array.isArray(state.sessionMemories) ? state.sessionMemories : [],
     taskNotes: Array.isArray(state.taskNotes) ? state.taskNotes : [],
+    inboxMessages: Array.isArray(state.inboxMessages) ? state.inboxMessages : [],
     events: Array.isArray(state.events) ? state.events : [],
   };
 }
@@ -169,6 +171,19 @@ const COLLECTIONS = {
     table: 'task_notes',
     cols: ['task_id', 'author_session_id', 'updated_at'],
     values: (x) => [nullable(x.taskId), nullable(x.authorSessionId), nullable(x.updatedAt)],
+  },
+  inboxMessages: {
+    table: 'inbox_messages',
+    cols: ['category', 'kind', 'requirement_id', 'task_id', 'read_at', 'dismissed_at', 'updated_at'],
+    values: (x) => [
+      nullable(x.category),
+      nullable(x.kind),
+      nullable(x.requirementId),
+      nullable(x.taskId),
+      nullable(x.readAt),
+      nullable(x.dismissedAt),
+      nullable(x.updatedAt),
+    ],
   },
   events: {
     table: 'events',
@@ -313,6 +328,19 @@ function schemaSql() {
       updated_at TEXT,
       PRIMARY KEY (workspace_id, id)
     );
+    CREATE TABLE IF NOT EXISTS inbox_messages (
+      workspace_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      data_json TEXT NOT NULL,
+      category TEXT,
+      kind TEXT,
+      requirement_id TEXT,
+      task_id TEXT,
+      read_at TEXT,
+      dismissed_at TEXT,
+      updated_at TEXT,
+      PRIMARY KEY (workspace_id, id)
+    );
     CREATE TABLE IF NOT EXISTS events (
       workspace_id TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -348,6 +376,8 @@ function schemaSql() {
     CREATE INDEX IF NOT EXISTS idx_session_memories_ws_session ON session_memories(workspace_id, session_id);
     CREATE INDEX IF NOT EXISTS idx_session_memories_ws_task ON session_memories(workspace_id, task_id);
     CREATE INDEX IF NOT EXISTS idx_task_notes_ws_task ON task_notes(workspace_id, task_id);
+    CREATE INDEX IF NOT EXISTS idx_inbox_messages_ws_updated ON inbox_messages(workspace_id, updated_at);
+    CREATE INDEX IF NOT EXISTS idx_inbox_messages_ws_requirement ON inbox_messages(workspace_id, requirement_id);
     CREATE INDEX IF NOT EXISTS idx_events_ws_at ON events(workspace_id, at);
     CREATE INDEX IF NOT EXISTS idx_events_ws_type ON events(workspace_id, type);
     CREATE INDEX IF NOT EXISTS idx_events_ws_task ON events(workspace_id, task_id);
@@ -485,7 +515,7 @@ function ensureLegacyMigrated(db, root) {
     for (const { state } of loaded) insertAllRows(db, state);
     for (const { file, state } of loaded) {
       const { state: actual } = readState(db, state.workspaceId);
-      const sameShape = ['modules', 'requirements', 'tasks', 'memories', 'taskMemories', 'sessionRecords', 'sessionLinks', 'sessionMemories', 'taskNotes', 'events'].every((key) => JSON.stringify(actual[key]) === JSON.stringify(state[key]));
+      const sameShape = ['modules', 'requirements', 'tasks', 'memories', 'taskMemories', 'sessionRecords', 'sessionLinks', 'sessionMemories', 'taskNotes', 'inboxMessages', 'events'].every((key) => JSON.stringify(actual[key]) === JSON.stringify(state[key]));
       const counterKeys = new Set([...Object.keys(actual.counters || {}), ...Object.keys(state.counters || {})]);
       const sameCounters = [...counterKeys].every((k) => Number(actual.counters[k] || 0) === Number(state.counters[k] || 0));
       const sameMeta = actual.revision === (Number(state.revision) || 0) && sameCounters;
@@ -589,6 +619,7 @@ export async function saveState(state) {
   state.sessionLinks = Array.isArray(state.sessionLinks) ? state.sessionLinks : [];
   state.sessionMemories = Array.isArray(state.sessionMemories) ? state.sessionMemories : [];
   state.taskNotes = Array.isArray(state.taskNotes) ? state.taskNotes : [];
+  state.inboxMessages = Array.isArray(state.inboxMessages) ? state.inboxMessages : [];
   const db = getDb();
   let snap = snapshots.get(state.workspaceId);
   if (!snap) {

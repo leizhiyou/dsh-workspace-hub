@@ -300,5 +300,19 @@ check('task detail renders progress points and waits with user controls for mark
 check('session panel renders a waiting card for this session with a cancel action', /const waitsForMe = collaborationWaitsForSession\(state, sessionId\)/.test(source)
   && /'本会话正在等待（'/.test(source) && /'取消等待'/.test(source) && /wait\.wakeError \? '唤醒失败：'/.test(source) && /waitForMe/.test(source) === false);
 
+check('inbox message kind labels distinguish milestones, coordinator reports and requirement completion', test.INBOX_MESSAGE_KIND_LABEL['requirement-milestone'] === '任务里程碑'
+  && test.INBOX_MESSAGE_KIND_LABEL['requirement-report'] === '协调汇报' && test.INBOX_MESSAGE_KIND_LABEL['requirement-complete'] === '需求收口'
+  && test.INBOX_MESSAGE_KIND_LABEL['system-notice'] === '系统通知');
+check('inbox has 待处理 / 汇报 tabs with unread counts and read/dismiss controls', /\[inboxTab, setInboxTab\] = React\.useState\('pending'\)/.test(source)
+  && /'aria-label': '收件箱消息类型'/.test(source) && /renderInboxReports/.test(source) && /inbox\.mark_read/.test(source)
+  && /inbox\.mark_all_read/.test(source) && /inbox\.dismiss/.test(source) && /'全部已读'/.test(source) && /'标为已读'/.test(source)
+  && /'关闭'/.test(source) && /wh-inbox-unread-dot/.test(source) && /inboxUnreadCount/.test(source));
+check('inbox badge and header count attention as pending items plus unread reports but display the two parts separately', /inbox\.attentionCount/.test(source)
+  && /\(res\.inbox && \(res\.inbox\.attentionCount != null \? res\.inbox\.attentionCount : res\.inbox\.count\)\)/.test(source)
+  && /inboxCount \+ ' 项待处理' \+ \(inboxUnreadCount > 0 \? ' · ' \+ inboxUnreadCount \+ ' 条未读汇报' : ''\)/.test(source));
+check('requirement detail shows and lets the user reassign the coordinating session', /coordinatorId = req\.coordinatorSessionId \|\| req\.sourceSessionId/.test(source)
+  && /coordinatorChoices/.test(source) && /'协调会话'/.test(source) && /requirement\.set_coordinator/.test(source)
+  && /'改派需求协调会话'/.test(source) && /'打开协调会话'/.test(source));
+
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);

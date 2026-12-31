@@ -828,7 +828,7 @@ export function installTaskActions(HubService) {
       task.blocked = { reason, since: now, previousStatus: task.status };
       task.status = 'blocked';
       task.updatedAt = now;
-      this.log(state, c, {
+      const blockedEvent = this.log(state, c, {
         type: 'task',
         action: 'blocked',
         level: 'key',
@@ -837,6 +837,7 @@ export function installTaskActions(HubService) {
         taskId: task.id,
         requirementId: task.requirementId || undefined,
       });
+      this.emitRequirementMilestone(c, task, blockedEvent, { reason });
       return { task: this.compactTask(state, task) };
     },
 
@@ -990,7 +991,7 @@ export function installTaskActions(HubService) {
         task.memoryRefs = task.memoryRefs || { cited: [], produced: [] };
         task.memoryRefs.produced = [...new Set([...(task.memoryRefs.produced || []), mem.id])];
       }
-      this.log(state, c, {
+      const submittedEvent = this.log(state, c, {
         type: 'task',
         action: 'submitted',
         level: 'key',
@@ -1000,6 +1001,7 @@ export function installTaskActions(HubService) {
         taskId: task.id,
         requirementId: task.requirementId || undefined,
       });
+      this.emitRequirementMilestone(c, task, submittedEvent);
       for (const mem of newMemories) {
         this.log(state, c, {
           type: 'memory',
@@ -1084,7 +1086,7 @@ export function installTaskActions(HubService) {
       task.blocked = null;
       task.updatedAt = now;
       this.completeNodes(task);
-      this.log(state, c, {
+      const acceptedEvent = this.log(state, c, {
         type: 'task',
         action: 'accepted',
         level: 'key',
@@ -1094,6 +1096,7 @@ export function installTaskActions(HubService) {
         taskId: task.id,
         requirementId: task.requirementId || undefined,
       });
+      this.emitRequirementMilestone(c, task, acceptedEvent);
       const notice = `[任务中心] ${task.id}「${task.title}」已验收通过并归集。摘要：${(task.result?.summary || '').slice(0, 800)}`;
       const skip = [task.executor?.sessionId];
       const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
@@ -1269,7 +1272,7 @@ export function installTaskActions(HubService) {
       task.failure = { reason, at: now };
       task.blocked = null;
       task.updatedAt = now;
-      this.log(state, c, {
+      const failedEvent = this.log(state, c, {
         type: 'task',
         action: 'failed',
         level: 'key',
@@ -1278,6 +1281,7 @@ export function installTaskActions(HubService) {
         taskId: task.id,
         requirementId: task.requirementId || undefined,
       });
+      this.emitRequirementMilestone(c, task, failedEvent, { reason });
       const notice = `[任务中心] ${task.id}「${task.title}」执行失败：${reason}。可重试、重新派发或取消。`;
       this.queueNotify(c, task.sourceSessionId, notice);
       return { task: this.compactTask(state, task) };

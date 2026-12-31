@@ -425,6 +425,12 @@ window.__ModuleLoader__.load({
       .wh-inbox-pop { position: absolute; top: 54px; right: 22px; width: 390px; max-width: calc(100% - 32px); max-height: min(70vh, 560px); z-index: 45; background: var(--wh-panel); border: 1px solid var(--wh-border); border-radius: 12px; box-shadow: 0 18px 48px rgba(0,0,0,.4); display: flex; flex-direction: column; overflow: hidden; }
       .wh-inbox-head { display: flex; align-items: center; gap: 8px; padding: 11px 13px; border-bottom: 1px solid var(--wh-line); flex-shrink: 0; }
       .wh-inbox-head b { font-size: 12.5px; }
+      .wh-inbox-tabs { display: flex; align-items: center; gap: 4px; padding: 0 8px; border-bottom: 1px solid var(--wh-line); flex-shrink: 0; }
+      .wh-inbox-tab { appearance: none; border: none; background: transparent; color: var(--wh-muted); font: inherit; font-size: 11px; padding: 7px 7px 6px; border-bottom: 2px solid transparent; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+      .wh-inbox-tab:hover { color: var(--wh-text); }
+      .wh-inbox-tab.on { color: var(--wh-text); border-bottom-color: var(--wh-accent); font-weight: 600; }
+      .wh-inbox-tab-count { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--wh-soft); color: var(--wh-text2); font-size: 9.5px; display: inline-flex; align-items: center; justify-content: center; }
+      .wh-inbox-tab-count.unread { background: var(--wh-accent); color: #fff; font-weight: 700; }
       .wh-inbox-body { overflow-y: auto; padding: 6px 8px 10px; }
       .wh-inbox-group { margin-top: 6px; }
       .wh-inbox-group-title { display: flex; align-items: center; gap: 6px; padding: 4px 6px; font-size: 10.5px; color: var(--wh-muted); }
@@ -435,6 +441,19 @@ window.__ModuleLoader__.load({
       .wh-inbox-go { color: var(--wh-muted); font-size: 10px; flex-shrink: 0; }
       .wh-inbox-empty { padding: 26px 16px; text-align: center; color: var(--wh-muted); font-size: 11.5px; line-height: 1.6; }
       .wh-inbox-empty b { display: block; color: var(--wh-text); font-size: 13px; margin-bottom: 4px; }
+      .wh-inbox-report-bar { display: flex; align-items: center; gap: 6px; padding: 5px 6px 3px; font-size: 10px; color: var(--wh-muted); }
+      .wh-inbox-report-group { margin-top: 7px; }
+      .wh-inbox-report-group-title { display: flex; align-items: center; gap: 6px; padding: 3px 6px; font-size: 10.5px; color: var(--wh-muted); }
+      .wh-inbox-report-group-title b { color: var(--wh-text2); font-weight: 600; }
+      .wh-inbox-report { border: 1px solid var(--wh-line); border-radius: 8px; padding: 7px 8px; margin-top: 5px; background: var(--wh-soft); cursor: pointer; text-align: left; }
+      .wh-inbox-report.unread { border-color: color-mix(in srgb, var(--wh-accent) 45%, var(--wh-line)); }
+      .wh-inbox-report:hover { background: var(--wh-soft2); }
+      .wh-inbox-report-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+      .wh-inbox-report-title { font-size: 11.5px; font-weight: 600; color: var(--wh-text); line-height: 1.45; }
+      .wh-inbox-report-summary { margin-top: 3px; font-size: 10.5px; color: var(--wh-text2); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .wh-inbox-report-meta { margin-top: 3px; font-size: 9.5px; color: var(--wh-muted); }
+      .wh-inbox-report-actions { display: flex; align-items: center; gap: 5px; margin-top: 5px; }
+      .wh-inbox-unread-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--wh-accent); flex-shrink: 0; display: inline-block; }
 
       /* ===== board ===== */
       .wh-board-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; }
@@ -1435,6 +1454,12 @@ window.__ModuleLoader__.load({
     const INBOX_KIND_LABEL = {
       invite: '待回复协同邀请', 'note-review': '待确认共享笔记', review: '待验收结果', candidate: '待确认记忆', blocked: '阻塞任务', failed: '失败任务', closeable: '可收口需求',
     };
+    const INBOX_MESSAGE_KIND_LABEL = {
+      'requirement-milestone': '任务里程碑',
+      'requirement-report': '协调汇报',
+      'requirement-complete': '需求收口',
+      'system-notice': '系统通知',
+    };
     const TONE_CLASS = { run: 'is-run', amber: 'is-amber', done: 'is-done', red: 'is-red', muted: 'is-muted', purple: 'is-purple', todo: 'is-muted' };
     const SEARCH_FIELD_LABEL = {
       title: '标题', message: '消息', messages: '消息', content: '消息', user: '用户消息', assistant: '助手消息',
@@ -2224,7 +2249,7 @@ window.__ModuleLoader__.load({
         for (const w of list) {
           try {
             const res = await fetchJson(ROUTE + '/state?workspaceId=' + encodeURIComponent(w.id));
-            total += Number((res.inbox && res.inbox.count) || 0) || 0;
+            total += Number((res.inbox && (res.inbox.attentionCount != null ? res.inbox.attentionCount : res.inbox.count)) || 0) || 0;
           } catch (e) { /* keep the other workspaces */ }
         }
         setHubBadge(total);
@@ -4835,6 +4860,12 @@ window.__ModuleLoader__.load({
         );
       }
       const idx = indexState(state);
+      const coordinatorId = req.coordinatorSessionId || req.sourceSessionId || null;
+      const coordinatorLabel = req.coordinatorLabel || (coordinatorId === req.sourceSessionId ? req.sourceLabel : null) || (coordinatorId ? '会话 ' + shortId(coordinatorId) : '');
+      const coordinatorChoices = asArray(sessions).filter((session) => session && session.id && !session.archivedAt).slice();
+      if (coordinatorId && !coordinatorChoices.some((session) => session.id === coordinatorId)) {
+        coordinatorChoices.unshift({ id: coordinatorId, title: coordinatorLabel });
+      }
       const archived = !!req.archivedAt;
       const allTasks = idx.tasks.filter((t) => t.requirementId === req.id);
       const reqTasks = archived ? allTasks : allTasks.filter((t) => !t.archivedAt);
@@ -5216,6 +5247,26 @@ window.__ModuleLoader__.load({
             metaCell('发起会话', req.sourceSessionId
               ? h('button', { type: 'button', className: 'wh-btn linklike', onClick: () => openSession(req.sourceSessionId), title: '打开发起会话' }, (req.sourceLabel || ('会话 ' + shortId(req.sourceSessionId))) + ' ↗')
               : (req.sourceLabel || h('span', { className: 'wh-muted' }, '—'))),
+            metaCell('协调会话', h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+              coordinatorId
+                ? h('button', { type: 'button', className: 'wh-btn linklike', onClick: () => openSession(coordinatorId), title: '打开协调会话' }, coordinatorLabel + ' ↗')
+                : h('span', { className: 'wh-muted' }, '未指定'),
+              !archived && coordinatorChoices.length > 0
+                ? h('select', {
+                    className: 'wh-fselect',
+                    value: coordinatorId || '',
+                    title: '改派需求协调会话',
+                    'aria-label': '改派需求协调会话',
+                    disabled: busy,
+                    onChange: (e) => {
+                      if (e.target.value) act('requirement.set_coordinator', { id: req.id, coordinator_session_id: e.target.value }, '已改派协调会话');
+                    },
+                  },
+                  h('option', { value: '' }, '选择协调会话…'),
+                  coordinatorChoices.map((session) => h('option', { key: session.id, value: session.id }, session.title || ('会话 ' + shortId(session.id)))),
+                )
+                : null,
+            )),
             metaCell('最近更新', h('span', { title: fullTimeAttr(req.updatedAt) }, fmtDateTime(req.updatedAt) + (req.createdAt ? '（创建于 ' + fmtDateTime(req.createdAt) + '）' : ''))),
           ),
           h('div', { className: 'wh-req-subtabs', role: 'tablist', 'aria-label': '需求视图' },
@@ -7287,6 +7338,7 @@ window.__ModuleLoader__.load({
       const [histMode, setHistMode] = React.useState('timeline');
       const [query, setQuery] = React.useState('');
       const [inboxOpen, setInboxOpen] = React.useState(false);
+      const [inboxTab, setInboxTab] = React.useState('pending');
       const [selectedTaskId, setSelectedTaskId] = React.useState(null);
       const [selectedReqId, setSelectedReqId] = React.useState(null);
       const [selectedMemKey, setSelectedMemKey] = React.useState(null);
@@ -7504,7 +7556,10 @@ window.__ModuleLoader__.load({
       const agentStatus = (data && data.agentStatus) || {};
       const inbox = (data && data.inbox) || { items: [], count: 0 };
       const inboxItems = asArray(inbox.items);
-      const inboxCount = inbox.count != null ? inbox.count : inboxItems.length;
+      const inboxMessages = asArray(inbox.messages);
+      const inboxCount = inbox.pendingCount != null ? inbox.pendingCount : inboxItems.length;
+      const inboxUnreadCount = inbox.unreadMessageCount != null ? inbox.unreadMessageCount : inboxMessages.filter((message) => !message.readAt).length;
+      const inboxBadgeCount = inbox.attentionCount != null ? inbox.attentionCount : (inboxCount + inboxUnreadCount);
       const candidateCount = asArray(state.memories).filter((m) => m.status === 'candidate').length;
       const taskCount = asArray(state.tasks).filter((t) => !t.archivedAt).length;
       const reqCount = asArray(state.requirements).filter((r) => !r.archivedAt).length;
@@ -7518,7 +7573,7 @@ window.__ModuleLoader__.load({
         else if (tab === 'memory') setModal({ type: 'memory-create' });
       };
 
-      const renderInbox = () => {
+      const renderInboxPending = () => {
         if (inboxItems.length === 0) {
           return h('div', { className: 'wh-inbox-empty' }, h('b', {}, '收件箱是空的'), '待回复的协同邀请、待确认的共享笔记、待验收结果、待确认记忆、阻塞或失败的任务与可收口需求会出现在这里。');
         }
@@ -7547,6 +7602,82 @@ window.__ModuleLoader__.load({
             );
           }),
         ));
+      };
+
+      const openInboxMessage = async (message) => {
+        if (!message.readAt) await runAction('inbox.mark_read', { id: message.id }, '');
+        setInboxOpen(false);
+        if (message.taskId) openTask(message.taskId);
+        else if (message.requirementId) openReq(message.requirementId);
+      };
+      const renderInboxReports = () => {
+        if (inboxMessages.length === 0) {
+          return h('div', { className: 'wh-inbox-empty' }, h('b', {}, '没有汇报消息'), '需求协调者的进度和收口汇报会出现在这里；待处理事项仍在“待处理”页签。');
+        }
+        const groups = new Map();
+        for (const message of inboxMessages) {
+          const key = message.requirementId || '__other__';
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(message);
+        }
+        const reqById = new Map(asArray(state.requirements).map((req) => [req.id, req]));
+        return h(React.Fragment, null,
+          h('div', { className: 'wh-inbox-report-bar' },
+            h('span', {}, inboxMessages.length + ' 条汇报' + (inboxUnreadCount > 0 ? ' · ' + inboxUnreadCount + ' 条未读' : '')),
+            h('span', { className: 'wh-spacer' }),
+            inboxUnreadCount > 0
+              ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => runAction('inbox.mark_all_read', {}, '已全部标为已读') }, '全部已读')
+              : null,
+          ),
+          [...groups.entries()].map(([reqId, messages]) => {
+            const req = reqId !== '__other__' ? reqById.get(reqId) : null;
+            return h('div', { key: reqId, className: 'wh-inbox-report-group' },
+              h('div', { className: 'wh-inbox-report-group-title' },
+                h('b', {}, req ? req.id + ' · ' + req.title : '其他汇报'),
+                req
+                  ? h('button', { type: 'button', className: 'wh-btn xs', style: { marginLeft: 'auto' }, disabled: busy, onClick: () => { setInboxOpen(false); openReq(req.id); } }, '查看需求 →')
+                  : null,
+              ),
+              messages.map((message) => {
+                const kindLabel = INBOX_MESSAGE_KIND_LABEL[message.kind] || message.kind || '汇报';
+                const targetLabel = message.taskId || message.requirementId || '';
+                return h('div', {
+                  key: message.id,
+                  className: 'wh-inbox-report' + (message.readAt ? '' : ' unread'),
+                  role: 'button',
+                  tabIndex: 0,
+                  title: '查看汇报并打开关联对象',
+                  onClick: () => openInboxMessage(message),
+                  onKeyDown: onEnterKey(() => openInboxMessage(message)),
+                },
+                  h('div', { className: 'wh-inbox-report-top' },
+                    !message.readAt ? h('span', { className: 'wh-inbox-unread-dot', title: '未读' }) : null,
+                    h(Chip, { tone: message.kind === 'requirement-report' ? 'accent' : message.kind === 'requirement-complete' ? 'good' : 'amber' }, kindLabel),
+                    h('span', { className: 'wh-muted', style: { fontSize: '9.5px' } }, message.readAt ? '已读' : '未读'),
+                    targetLabel ? h('span', { style: { fontFamily: 'var(--wh-mono)', fontSize: '9.5px' } }, targetLabel) : null,
+                    h('span', { style: { marginLeft: 'auto' } }, fmtDateTime(message.createdAt)),
+                  ),
+                  h('div', { className: 'wh-inbox-report-title' }, message.title || '未命名汇报'),
+                  message.summary ? h('div', { className: 'wh-inbox-report-summary' }, message.summary) : null,
+                  !message.readAt || message.taskId
+                    ? h('div', { className: 'wh-inbox-report-actions' },
+                        !message.readAt
+                          ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: (e) => { e.stopPropagation(); runAction('inbox.mark_read', { id: message.id }, '已标为已读'); } }, '标为已读')
+                          : null,
+                        h('button', { type: 'button', className: 'wh-btn xs ghost', disabled: busy, onClick: (e) => { e.stopPropagation(); runAction('inbox.dismiss', { id: message.id }, '已关闭汇报'); } }, '关闭'),
+                      )
+                    : null,
+                );
+              }),
+            );
+          }),
+        );
+      };
+      const renderInbox = () => (inboxTab === 'reports' ? renderInboxReports() : renderInboxPending());
+      const toggleInbox = () => {
+        if (inboxOpen) { setInboxOpen(false); return; }
+        setInboxTab(inboxCount === 0 && inboxUnreadCount > 0 ? 'reports' : 'pending');
+        setInboxOpen(true);
       };
 
       // ---------------- body ----------------
@@ -7695,10 +7826,10 @@ window.__ModuleLoader__.load({
             : null,
           h('button', {
             type: 'button', className: 'wh-btn', 'aria-haspopup': 'dialog', 'aria-expanded': inboxOpen,
-            title: '待我处理：待验收结果、待确认记忆、阻塞/失败任务与可收口需求', onClick: () => setInboxOpen((v) => !v),
+            title: '待处理事项与未读汇报：待验收结果、待确认记忆、阻塞/失败任务、可收口需求与需求协调汇报', onClick: toggleInbox,
           },
             '收件箱',
-            inboxCount > 0 ? h('span', { className: 'wh-inbox-count' }, String(inboxCount)) : null,
+            inboxBadgeCount > 0 ? h('span', { className: 'wh-inbox-count' }, String(inboxBadgeCount)) : null,
           ),
           createLabel ? h('button', { type: 'button', className: 'wh-btn primary', onClick: openCreate }, createLabel) : null,
           h('button', { type: 'button', className: 'wh-btn ghost', onClick: () => setModal({ type: 'settings' }), title: '任务中心设置' }, '设置'),
@@ -7745,9 +7876,15 @@ window.__ModuleLoader__.load({
               h('div', { className: 'wh-inbox-pop', role: 'dialog', 'aria-label': '收件箱' },
                 h('div', { className: 'wh-inbox-head' },
                   h('b', {}, '收件箱'),
-                  h('span', { className: 'wh-muted' }, inboxCount + ' 项待处理'),
+                  h('span', { className: 'wh-muted' }, inboxCount + ' 项待处理' + (inboxUnreadCount > 0 ? ' · ' + inboxUnreadCount + ' 条未读汇报' : '')),
                   h('span', { className: 'wh-spacer' }),
                   h('button', { type: 'button', className: 'wh-x', 'aria-label': '关闭收件箱', onClick: () => setInboxOpen(false) }, '×'),
+                ),
+                h('div', { className: 'wh-inbox-tabs', role: 'tablist', 'aria-label': '收件箱消息类型' },
+                  h('button', { type: 'button', role: 'tab', 'aria-selected': inboxTab === 'pending', className: 'wh-inbox-tab' + (inboxTab === 'pending' ? ' on' : ''), onClick: () => setInboxTab('pending') },
+                    '待处理', inboxCount > 0 ? h('span', { className: 'wh-inbox-tab-count' }, String(inboxCount)) : null),
+                  h('button', { type: 'button', role: 'tab', 'aria-selected': inboxTab === 'reports', className: 'wh-inbox-tab' + (inboxTab === 'reports' ? ' on' : ''), onClick: () => setInboxTab('reports') },
+                    '汇报', inboxUnreadCount > 0 ? h('span', { className: 'wh-inbox-tab-count unread' }, String(inboxUnreadCount)) : (inboxMessages.length > 0 ? h('span', { className: 'wh-inbox-tab-count' }, String(inboxMessages.length)) : null)),
                 ),
                 h('div', { className: 'wh-inbox-body' }, renderInbox()),
               ),
@@ -8830,6 +8967,7 @@ window.__ModuleLoader__.load({
         collaborationPendingForSession,
         collaborationWatchingForSession,
         COLLAB_WAIT_STATUS,
+        INBOX_MESSAGE_KIND_LABEL,
         taskProgressSignals,
         taskCollabWaits,
         collabWaitStatusInfo,

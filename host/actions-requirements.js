@@ -300,6 +300,13 @@ export function installRequirementActions(HubService) {
       const now = nowIso();
       const fromAgent = Boolean(c.agent?.id || c.sessionId);
       const sourceSessionId = fromAgent ? (c.agent?.id || c.sessionId) : (clean(payload.source_session_id) || null);
+      const requestedCoordinator = clean(payload.coordinator_session_id || payload.coordinatorSessionId);
+      const coordinatorSessionId = fromAgent
+        ? (c.agent?.id || c.sessionId)
+        : (requestedCoordinator || sourceSessionId || null);
+      if (!fromAgent && coordinatorSessionId && coordinatorSessionId !== sourceSessionId) {
+        await this.sessionInWorkspace(c, coordinatorSessionId);
+      }
       const req = {
         id: store.nextId(state, 'R'),
         title,
@@ -313,6 +320,10 @@ export function installRequirementActions(HubService) {
         targetDate: clean(payload.target_date) || null,
         sourceSessionId,
         sourceLabel: fromAgent ? (c.actor?.label || null) : null,
+        coordinatorSessionId,
+        coordinatorLabel: fromAgent ? (c.actor?.label || null) : null,
+        coordinatorAssignedAt: coordinatorSessionId ? now : null,
+        coordinatorAssignedBy: coordinatorSessionId ? (c.agent?.id || 'user') : null,
         createdAt: now,
         updatedAt: now,
         confirmedAt: null,
@@ -338,6 +349,241 @@ export function installRequirementActions(HubService) {
         this.recordRequirementLink(c, req, 'created', { sessionId: req.sourceSessionId, source: 'requirement' });
       }
       return { requirement: this.compactRequirement(state, req) };
+    },
+
+    // ---------------------------------------------------------------- coordinator / reports / inbox
+    createInboxMessage(c, data = {}) {
+      const state = c.state;
+      if (!Array.isArray(state.inboxMessages)) state.inboxMessages = [];
+      const now = nowIso();
+      const message = {
+        id: store.nextId(state, 'IM'),
+        category: data.category || 'report',
+        kind: data.kind || 'requirement-milestone',
+        event: data.event || '',
+        title: clean(data.title).slice(0, 240),
+        summary: clean(data.summary).slice(0, 1200),
+        body: clean(data.body).slice(0, 8000),
+        requirementId: data.requirementId || null,
+        taskId: data.taskId || null,
+        coordinatorSessionId: data.coordinatorSessionId || null,
+        authorSessionId: data.authorSessionId || null,
+        authorLabel: data.authorLabel || null,
+        source: data.source || 'system',
+        sourceEventId: data.sourceEventId || null,
+        createdAt: now,
+        updatedAt: now,
+        readAt: null,
+        dismissedAt: null,
+      };
+      state.inboxMessages.push(message);
+      if (state.inboxMessages.length > 1000) state.inboxMessages = state.inboxMessages.slice(-1000);
+      return message;
+    },
+
+    findInboxMessageBySource(state, sourceEventId) {
+      if (!sourceEventId) return null;
+      return (state.inboxMessages || []).find((message) => message && message.sourceEventId === sourceEventId) || null;
+    },
+
+    emitRequirementMilestone(c, task, event, info = {}) {
+      const state = c.state;
+      const req = task?.requirementId ? state.requirements.find((item) => item.id === task.requirementId) : null;
+      if (!req || req.archivedAt) return null;
+      const coordinatorSessionId = this.requirementCoordinatorId(req);
+      if (!coordinatorSessionId) return null;
+      const sourceEventId = event?.id || null;
+      const existing = this.findInboxMessageBySource(state, sourceEventId);
+      if (existing) return existing;
+      const action = event?.action || info.action || 'update';
+      const labels = {
+        submitted: { title: `${task.id} 已提交待验收：${task.title}`, phrase: '已提交待验收', summary: task.result?.summary || '' },
+        accepted: { title: `${task.id} 已验收完成：${task.title}`, phrase: '已验收完成', summary: task.result?.summary || '' },
+        blocked: { title: `${task.id} 阻塞：${task.title}`, phrase: '标记为阻塞', summary: task.blocked?.reason || info.reason || '' },
+        failed: { title: `${task.id} 执行失败：${task.title}`, phrase: '执行失败', summary: task.failure?.reason || info.reason || '' },
+        cancelled: { title: `${task.id} 已取消：${task.title}`, phrase: '已取消', summary: info.reason || '' },
+      };
+      const meta = labels[action] || {
+        title: `${task.id} 有新进展：${task.title}`,
+        phrase: '有新进展',
+        summary: info.summary || '',
+      };
+      const summary = clipSummary(meta.summary, 600);
+      const message = this.createInboxMessage(c, {
+        category: 'report',
+        kind: 'requirement-milestone',
+        event: action,
+        title: meta.title,
+        summary,
+        requirementId: req.id,
+        taskId: task.id,
+        coordinatorSessionId,
+        source: 'system',
+        sourceEventId,
+      });
+      const notice = `[任务中心] 需求 ${req.id}「${req.title}」里程碑：${task.id}「${task.title}」${meta.phrase}。${summary ? `摘要：${summary} ` : ''}你是需求协调者，请查看任务实际结果并向用户汇报；可用 hub_requirement action=report 写入汇报消息，任务事实以任务中心为准。`;
+      this.queueNotify(c, coordinatorSessionId, notice, { skip: [c.agent?.id] });
+      return message;
+    },
+
+    emitRequirementCompletion(c, req, event, info = {}) {
+      const state = c.state;
+      if (!req || req.archivedAt) return null;
+      const coordinatorSessionId = this.requirementCoordinatorId(req);
+      if (!coordinatorSessionId) return null;
+      const sourceEventId = event?.id || null;
+      const existing = this.findInboxMessageBySource(state, sourceEventId);
+      if (existing) return existing;
+      const summary = clipSummary(info.summary || '', 800);
+      const message = this.createInboxMessage(c, {
+        category: 'report',
+        kind: 'requirement-complete',
+        event: 'requirement-complete',
+        title: `需求 ${req.id} 已收口：${req.title}`,
+        summary,
+        body: info.body || '',
+        requirementId: req.id,
+        coordinatorSessionId,
+        source: 'system',
+        sourceEventId,
+      });
+      const notice = `[任务中心] 需求 ${req.id}「${req.title}」已收口。${summary ? `概况：${summary} ` : ''}你是需求协调者，请查看任务与总结候选项，向用户做最终汇总汇报；可用 hub_requirement action=report 写入汇报消息。候选总结仍需用户确认后才生效。`;
+      this.queueNotify(c, coordinatorSessionId, notice, { skip: [c.agent?.id] });
+      return message;
+    },
+
+    async setRequirementCoordinator(c) {
+      const state = c.state;
+      const p = c.payload;
+      const req = this.requireRequirement(state, p.id || p.requirement_id);
+      if (req.archivedAt) throw new HubError('需求已归档，请先恢复再改派协调会话', 'requirement/archived', 400);
+      const sid = clean(p.coordinator_session_id || p.coordinator_session || p.session_id);
+      if (!sid) throw new HubError('需要指定协调会话（coordinator_session_id）', 'requirement/coordinator-required', 400);
+      if (c.agent) {
+        const current = this.requirementCoordinatorId(req);
+        if (!current || c.agent.id !== current) throw new HubError('只有当前协调者或用户可以改派协调会话', 'requirement/coordinator-forbidden', 403);
+      } else if (c.actor?.kind !== 'user') {
+        throw new HubError('只有当前协调者或用户可以改派协调会话', 'requirement/coordinator-forbidden', 403);
+      }
+      if (sid !== c.agent?.id) await this.sessionInWorkspace(c, sid);
+      if (req.coordinatorSessionId === sid) {
+        return { requirement: this.compactRequirement(state, req), already: true };
+      }
+      const now = nowIso();
+      const record = (state.sessionRecords || []).find((item) => item.id === sid);
+      req.coordinatorSessionId = sid;
+      req.coordinatorLabel = sid === req.sourceSessionId ? (req.sourceLabel || record?.title || null) : (record?.title || null);
+      req.coordinatorAssignedAt = now;
+      req.coordinatorAssignedBy = c.agent?.id || 'user';
+      req.updatedAt = now;
+      this.log(state, c, {
+        type: 'requirement',
+        action: 'coordinator-set',
+        level: 'key',
+        label: '需求 · 协调会话',
+        title: `${req.id} 协调会话改为会话 ${sid.startsWith('session-') ? sid.slice(8, 16) : sid.slice(0, 8)}`,
+        description: `发起会话保持为来源记录；协调者负责接收里程碑并汇总汇报。`,
+        requirementId: req.id,
+        sessionId: sid,
+      });
+      return { requirement: this.compactRequirement(state, req) };
+    },
+
+    async reportRequirement(c) {
+      const state = c.state;
+      const p = c.payload;
+      const req = this.requireRequirement(state, p.id || p.requirement_id);
+      if (req.archivedAt) throw new HubError('需求已归档，请先恢复再汇报', 'requirement/archived', 400);
+      if (c.agent) {
+        const current = this.requirementCoordinatorId(req);
+        if (!current || c.agent.id !== current) throw new HubError('只有需求协调者或用户可以向该需求提交汇报', 'requirement/report-forbidden', 403);
+      } else if (c.actor?.kind !== 'user') {
+        throw new HubError('只有需求协调者或用户可以向该需求提交汇报', 'requirement/report-forbidden', 403);
+      }
+      const content = clean(p.report_content || p.content || p.body);
+      if (!content) throw new HubError('需求汇报需要填写内容（report_content）', 'requirement/report-required', 400);
+      const title = clean(p.report_title || p.title) || `需求 ${req.id}「${req.title}」汇报`;
+      const message = this.createInboxMessage(c, {
+        category: 'report',
+        kind: 'requirement-report',
+        event: 'report',
+        title,
+        summary: clipSummary(content, 600),
+        body: content,
+        requirementId: req.id,
+        taskId: clean(p.task_id) || null,
+        coordinatorSessionId: this.requirementCoordinatorId(req),
+        authorSessionId: c.agent?.id || null,
+        authorLabel: c.actor?.label || (c.agent?.id ? `会话 ${c.agent.id.startsWith('session-') ? c.agent.id.slice(8, 16) : c.agent.id.slice(0, 8)}` : '用户'),
+        source: c.agent ? 'coordinator' : 'user',
+      });
+      this.log(state, c, {
+        type: 'requirement',
+        action: 'report',
+        level: 'key',
+        label: '需求 · 汇报',
+        title,
+        description: clipSummary(content, 500),
+        requirementId: req.id,
+        sessionId: c.agent?.id || undefined,
+      });
+      return { message: this.compactInboxMessage(message), requirement: this.compactRequirement(state, req) };
+    },
+
+    async markInboxMessageRead(c) {
+      const state = c.state;
+      const p = c.payload;
+      const id = clean(p.id || p.message_id || p.messageId);
+      if (!id) throw new HubError('需要指定收件箱消息（id）', 'inbox/message-required', 400);
+      const message = (state.inboxMessages || []).find((item) => item.id === id);
+      if (!message || message.dismissedAt) throw new HubError('未找到该收件箱消息', 'inbox/message-not-found', 404);
+      if (!message.readAt) {
+        const now = nowIso();
+        message.readAt = now;
+        message.readBy = c.agent?.id || 'user';
+        message.updatedAt = now;
+      }
+      return { message: this.compactInboxMessage(message), inbox: this.buildInbox(state) };
+    },
+
+    async markAllInboxMessagesRead(c) {
+      const state = c.state;
+      const now = nowIso();
+      let marked = 0;
+      for (const message of state.inboxMessages || []) {
+        if (!message || message.dismissedAt || message.readAt) continue;
+        message.readAt = now;
+        message.readBy = c.agent?.id || 'user';
+        message.updatedAt = now;
+        marked += 1;
+      }
+      return { marked, inbox: this.buildInbox(state) };
+    },
+
+    async dismissInboxMessage(c) {
+      const state = c.state;
+      if (c.agent) throw new HubError('收件箱汇报消息只有用户可以在界面关闭', 'inbox/user-only', 403);
+      const p = c.payload;
+      const id = clean(p.id || p.message_id || p.messageId);
+      if (!id) throw new HubError('需要指定收件箱消息（id）', 'inbox/message-required', 400);
+      const message = (state.inboxMessages || []).find((item) => item.id === id);
+      if (!message) throw new HubError('未找到该收件箱消息', 'inbox/message-not-found', 404);
+      if (message.dismissedAt) return { message: this.compactInboxMessage(message), inbox: this.buildInbox(state), already: true };
+      const now = nowIso();
+      message.dismissedAt = now;
+      if (!message.readAt) message.readAt = now;
+      message.updatedAt = now;
+      this.log(state, c, {
+        type: 'inbox',
+        action: 'dismissed',
+        level: 'detail',
+        label: '收件箱 · 关闭汇报',
+        title: `关闭汇报 ${message.id}`,
+        description: message.title,
+        requirementId: message.requirementId || undefined,
+        taskId: message.taskId || undefined,
+      });
+      return { message: this.compactInboxMessage(message), inbox: this.buildInbox(state) };
     },
 
     async updateRequirement(c) {
@@ -452,7 +698,7 @@ export function installRequirementActions(HubService) {
       req.status = 'done';
       req.completedAt = now;
       req.updatedAt = now;
-      this.log(state, c, {
+      const completedEvent = this.log(state, c, {
         type: 'requirement',
         action: 'completed',
         level: 'key',
@@ -562,6 +808,10 @@ export function installRequirementActions(HubService) {
         requirementId: req.id,
       });
       this.queueNotify(c, req.sourceSessionId, `[任务中心] 需求 ${req.id}「${req.title}」已收口，并生成候选总结 ${mem.id}（待你在记忆页确认）。`);
+      this.emitRequirementCompletion(c, req, completedEvent, {
+        summary: `完成 ${doneTasks.length} 个任务，取消 ${cancelledTasks.length} 个；候选总结 ${mem.id} 待用户确认。`,
+        body: content,
+      });
       return {
         requirement: this.compactRequirement(state, req),
         memory: this.compactProjectMemory(mem),

@@ -453,6 +453,8 @@ export class HubService {
       case 'requirement.reopen': return this.reopenRequirement(c);
       case 'requirement.archive': return this.archiveRequirement(c);
       case 'requirement.restore': return this.restoreRequirement(c);
+      case 'requirement.set_coordinator': return this.setRequirementCoordinator(c);
+      case 'requirement.report': return this.reportRequirement(c);
       // ---- tasks ----
       case 'task.create': return this.createTask(c);
       case 'task.report_regression': return this.reportRegression(c);
@@ -519,6 +521,10 @@ export class HubService {
       case 'memory.supersede': return this.supersedeMemory(c);
       case 'memory.archive': return this.archiveMemory(c);
       case 'memory.restore': return this.restoreMemory(c);
+      // ---- inbox messages ----
+      case 'inbox.mark_read': return this.markInboxMessageRead(c);
+      case 'inbox.mark_all_read': return this.markAllInboxMessagesRead(c);
+      case 'inbox.dismiss': return this.dismissInboxMessage(c);
       // ---- settings ----
       case 'settings.update': return this.updateSettings(c);
       default:
@@ -578,7 +584,28 @@ export class HubService {
         items.push({ kind: 'closeable', count: 1, requirementId: req.id, title: req.title, label: '可收口需求' });
       }
     }
-    return { items, count: items.length };
+    const messages = (state.inboxMessages || [])
+      .filter((message) => message && !message.dismissedAt)
+      .slice()
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    const unreadMessageCount = messages.filter((message) => !message.readAt).length;
+    return {
+      items,
+      count: items.length,
+      pendingCount: items.length,
+      messages: messages.slice(0, 200).map((message) => ({ ...message })),
+      messageCount: messages.length,
+      unreadMessageCount,
+      attentionCount: items.length + unreadMessageCount,
+    };
+  }
+
+  requirementCoordinatorId(req) {
+    return req?.coordinatorSessionId || req?.sourceSessionId || null;
+  }
+
+  compactInboxMessage(message) {
+    return message ? { ...message } : null;
   }
 
   async listSessions(ws) {
@@ -823,6 +850,10 @@ export class HubService {
 
   compactRequirement(state, req) {
     const tasks = state.tasks.filter((t) => t.requirementId === req.id);
+    const coordinatorSessionId = this.requirementCoordinatorId(req);
+    const coordinatorRecord = coordinatorSessionId
+      ? (state.sessionRecords || []).find((record) => record.id === coordinatorSessionId)
+      : null;
     return {
       id: req.id,
       title: req.title,
@@ -839,6 +870,12 @@ export class HubService {
       sourceSessionId: req.sourceSessionId || null,
       sourceLabel: req.sourceLabel || null,
       sourceTurn: req.sourceTurn || null,
+      coordinatorSessionId,
+      coordinatorLabel: req.coordinatorLabel
+        || (coordinatorSessionId === req.sourceSessionId ? req.sourceLabel : coordinatorRecord?.title)
+        || (coordinatorSessionId ? `会话 ${shortId(coordinatorSessionId)}` : null),
+      coordinatorAssignedAt: req.coordinatorAssignedAt || req.createdAt || null,
+      coordinatorAssignedBy: req.coordinatorAssignedBy || null,
       taskCount: tasks.length,
       counts: {
         unclaimed: tasks.filter((t) => t.status === 'unclaimed' && !t.archivedAt).length,

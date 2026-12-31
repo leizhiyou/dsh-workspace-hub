@@ -84,9 +84,9 @@ export function registerTools(ctx, service) {
     makeTool({
       name: 'hub_requirement',
       description:
-        'Create or change a requirement. Actions: create (title required; optional description, acceptance, acceptance_guide, priority P0-P3, module_id, target_date), update (id + fields, including acceptance_order), confirm (draft -> confirmed), start (confirmed -> active), complete (manual close; all tasks must be done/cancelled), hold, resume, cancel (id; confirm required for UI, agents only when user explicitly asks), reopen (id, reason), archive (requires the requirement to be done or cancelled; for a done requirement every unarchived task must be done/accepted, while a cancelled requirement requires its unarchived tasks to be done or cancelled; archives those unarchived tasks together and returns archivedTaskIds), restore (restores the requirement and only the tasks auto-archived with it; returns restoredTaskIds; tasks archived individually stay archived). Requirements can exist before tasks; draft requirements cannot take tasks. acceptance_guide is the requirement-level acceptance manual (overall order, prerequisites, cleanup); acceptance_order lists task ids in review order (all ids must belong to this requirement; missing tasks are appended). ' + READABLE_GUIDE,
+        'Create or change a requirement. Actions: create (title required; optional description, acceptance, acceptance_guide, priority P0-P3, module_id, target_date, coordinator_session_id), update (id + fields, including acceptance_order), confirm (draft -> confirmed), start (confirmed -> active), complete (manual close; all tasks must be done/cancelled), hold, resume, cancel (id; confirm required for UI, agents only when user explicitly asks), reopen (id, reason), archive (requires the requirement to be done or cancelled; for a done requirement every unarchived task must be done/accepted, while a cancelled requirement requires its unarchived tasks to be done or cancelled; archives those unarchived tasks together and returns archivedTaskIds), restore (restores the requirement and only the tasks auto-archived with it; returns restoredTaskIds; tasks archived individually stay archived), set_coordinator (current coordinator or user reassigns the responsible coordinating session), report (the coordinator posts a concise progress or final report into the Inbox; report_content required). The session that creates the requirement becomes its coordinator by default; being the coordinator is separate from being a task executor, and the coordinator may execute part of the work while reporting on the whole. Requirement milestone reports are messages, not project-memory candidates. Requirements can exist before tasks; draft requirements cannot take tasks. acceptance_guide is the requirement-level acceptance manual (overall order, prerequisites, cleanup); acceptance_order lists task ids in review order (all ids must belong to this requirement; missing tasks are appended). Reports must state facts from task results, statuses and events, never claim acceptance that did not happen. ' + READABLE_GUIDE,
       properties: {
-        action: prop('string', 'create | update | confirm | start | complete | hold | resume | cancel | reopen | archive | restore'),
+        action: prop('string', 'create | update | confirm | start | complete | hold | resume | cancel | reopen | archive | restore | set_coordinator | report'),
         id: prop('string', 'Requirement id (R-01 …).'),
         title: prop('string', 'Requirement title.'),
         description: prop('string', 'Goal / background. ' + READABLE_GUIDE),
@@ -96,6 +96,9 @@ export function registerTools(ctx, service) {
         priority: prop('string', 'P0 | P1 | P2 | P3.'),
         module_id: prop('string', 'Default module id (M-01) or empty to clear.'),
         target_date: prop('string', 'Optional target date (YYYY-MM-DD or free text); empty to clear.'),
+        coordinator_session_id: prop('string', 'For create/set_coordinator: session responsible for coordinating the requirement and reporting. New requirements default to the creating session.'),
+        report_title: prop('string', 'For report: short readable title of the progress or final report.'),
+        report_content: prop('string', 'For report: required concise report content grounded in task results, task status and events. This becomes an Inbox report message, not a project memory.'),
         reason: prop('string', 'Reason for cancel/reopen.'),
         confirm: prop('boolean', 'Must be true to cancel.'),
       },
@@ -103,7 +106,7 @@ export function registerTools(ctx, service) {
       async execute(args, exec) {
         const agent = agentOf(exec);
         const action = clean(args.action);
-        const payload = compactPayload(args, ['id', 'title', 'description', 'acceptance', 'acceptance_guide', 'acceptance_order', 'priority', 'module_id', 'target_date', 'reason']);
+        const payload = compactPayload(args, ['id', 'title', 'description', 'acceptance', 'acceptance_guide', 'acceptance_order', 'priority', 'module_id', 'target_date', 'coordinator_session_id', 'report_title', 'report_content', 'reason']);
         if (action === 'cancel') payload.confirm = true;
         const result = await run(agent, `requirement.${action}`, payload);
         return result;
