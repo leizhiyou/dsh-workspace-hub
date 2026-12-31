@@ -238,7 +238,7 @@ node tests/dispatch.test.mjs
 - **真实库核对（v0.7.2）**：修改 W-05 前用 `VACUUM INTO` 生成 `%DSH_HOME%\workspace-hub\backups\v072-pre-w05-format-20261231-191555.sqlite`（`integrity_check=ok`）。随后只通过 `hub_memory edit` 重排 W-05 的正文并保持 `candidate`；其“本轮范围”六条保留为可选三级标题，未确认候选，其他旧记忆未改写。
 - **真实库核对（v0.7.3）**：T-30 的进度点与等待只作为任务记录的新数组字段保存，不新增 SQLite 表或迁移；旧任务缺少 `collaborationSignals` / `collaborationWaits` 时读取为空数组。测试只在隔离 `DSH_HOME` 中运行，没有修改真实任务数据，也没有把测试进度点/等待写入真实库。插件重载后系统提示已更新；真实空闲/离线会话的唤醒链路仍需在运行中的会话上按“等待后空闲 → 另一会话标记到达 → 被唤醒继续”流程验证。
 - **真实库核对（v0.7.4）**：插件重载前用 `VACUUM INTO` 备份真实库到 `%DSH_HOME%\workspace-hub\backups\v074-pre-inbox-20261231-224536.sqlite`（`integrity_check=ok`，schema 3，42 个任务）。重载后真实库出现 `inbox_messages` 表（0 条消息），既有需求/任务/记忆内容未改，`schema_version` 仍为 3；随后只通过 `hub_requirement action=set_coordinator` 为当前 R-06 补记协调会话（此前 R-06 由旧版插件创建，没有该字段），其他旧需求保持缺失字段并按来源会话兼容读取。真实窗口的收件箱 Tab 点击与协调会话改派尚未逐项实机走查，由 57 项客户端检查、31 项 Host 回归和状态持久化测试覆盖。
-- **真实库核对（v0.8.0）**：本阶段不新增表、不改 schema；重载后只读核对：schema 3、`integrity_check=ok`、42 个任务仍没有 `queueState` / `autoDispatch` 字段（按未队列化/可自动派发兼容读取）；`settings.json` 未写入 `dispatchModes`，读取默认“仅建议”；`inbox_messages` 现有 1 条，为 T-31 提交产生的真实里程碑消息。未对真实任务执行任何自动派发或队列写操作；默认模式也确保不会自动改派。
+- **真实库核对（v0.8.0）**：本阶段不新增表、不改 schema；重载后只读核对：schema 3、`integrity_check=ok`、42 个任务仍没有 `queueState` / `autoDispatch` 字段（按未队列化/可自动派发兼容读取）；`settings.json` 未写入 `dispatchModes`，读取默认“仅建议”；`inbox_messages` 为 T-31/T-32 提交产生的 2 条真实里程碑消息。未对真实任务执行任何自动派发或队列写操作；默认模式也确保不会自动改派。发布前已用 `VACUUM INTO` 生成 `%DSH_HOME%\workspace-hub\backups\v080-pre-release-20261231-230632.sqlite`（`integrity_check=ok`，schema 3，6 需求、42 任务、5 项目记忆、41 任务记忆、26 会话私有记忆、18 任务共享笔记、2 收件箱消息、491 事件）。
 - 深色/浅色切换由 DSH 外观设置控制；插件样式基于 token 与 `color-mix`，日期输入等原生控件使用宿主主题。
 
 ## 已知限制
