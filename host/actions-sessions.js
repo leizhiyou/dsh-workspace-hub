@@ -930,6 +930,7 @@ export function installSessionActions(HubService) {
         title: `${task.id} 新增共享笔记 ${note.id}`,
         description: `共享状态：${TASK_NOTE_VISIBILITIES[note.visibility]}；${truncate(content, 400)}`,
         taskId: task.id,
+        noteId: note.id,
         sessionId: sid || undefined,
       });
       if (sid) return { note: { ...note }, brief: this.sessionMemoryBrief(state, sid) };
@@ -983,6 +984,7 @@ export function installSessionActions(HubService) {
         title: `${task.id} 确认共享笔记 ${note.id}`,
         description: `确认后协作者可见；来源：${TASK_NOTE_SOURCES[taskNoteSource(note)] || taskNoteSource(note)}；${truncate(note.content, 300)}`,
         taskId: task.id,
+        noteId: note.id,
         sessionId: note.authorSessionId || undefined,
       });
       this.queueNotify(c, note.authorSessionId, `[任务中心] 共享笔记 ${note.id} 已由执行者/用户确认，现在协作者可见，并会汇入任务记忆。`);
@@ -1017,6 +1019,7 @@ export function installSessionActions(HubService) {
         title: `${task.id} 将共享笔记 ${note.id} 标记为不共享`,
         description: `原因：${reason}；不再对协作者或任务记忆可见；${truncate(note.content, 300)}`,
         taskId: task.id,
+        noteId: note.id,
         sessionId: note.authorSessionId || undefined,
       });
       this.queueNotify(c, note.authorSessionId, `[任务中心] 共享笔记 ${note.id} 已被执行者/用户标记为不共享（${reason}），协作者不可见，也不会汇入任务记忆。`);

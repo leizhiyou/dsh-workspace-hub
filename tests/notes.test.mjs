@@ -220,5 +220,46 @@ check('shared-note tools expose confirm_note/reject_note and needs_confirmation'
 const promptSource = fs.readFileSync(path.join(process.cwd(), 'host', 'index.js'), 'utf8');
 check('system prompt asks AI to write structured shared notes at key nodes and explains review', promptSource.includes('共享笔记：执行者与已接受协作者应在关键节点主动写结构化共享笔记') && promptSource.includes('needs_confirmation=true') && promptSource.includes('协作笔记') && promptSource.includes('项目记忆候选仍需用户确认'));
 
+// ---------------------------------------------------------------- T-47 note-level event filtering
+const t5 = await makeTask('共享笔记事件的按笔记权限过滤');
+await addCollaborators(t5);
+const visible5 = await call('task.add_note', { task_id: t5, content: '## 可见\n1. T47-VISIBLE-OK 这条对协作者可见。' }, agent2);
+const pending5 = await call('task.add_note', { task_id: t5, content: '## 待确认\n1. T47-PENDING-SECRET 这条不应出现在其他协作者的事件正文里。', needs_confirmation: true }, agent2);
+const hiddenDraft5 = await call('task.add_note', { task_id: t5, content: '## 不共享\n1. T47-HIDDEN-SECRET 这条撤回后不应出现在其他协作者的事件正文里。' }, agent2);
+const hidden5 = await call('task.reject_note', { task_id: t5, note_id: hiddenDraft5.note.id, reason: '撤回共享' }, agent1);
+await submit(t5);
+const collaboratorEvents = await service.board(agent3, { view: 'task', id: t5 });
+const collaboratorEventsJson = JSON.stringify(collaboratorEvents.events || []);
+check('T-47 accepted collaborator sees visible note content but not pending/hidden note content in task events',
+  collaboratorEventsJson.includes('T47-VISIBLE-OK') && !collaboratorEventsJson.includes('T47-PENDING-SECRET') && !collaboratorEventsJson.includes('T47-HIDDEN-SECRET'), collaboratorEvents.events);
+check('T-47 redacted note events still show type/status/time fields instead of silently disappearing',
+  (collaboratorEvents.events || []).some((e) => e.action === 'note-added' && e.noteId === pending5.note.id && /正文对当前会话不可见/.test(e.description || '')), collaboratorEvents.events);
+const authorEvents = await service.board(agent2, { view: 'task', id: t5 });
+const authorEventsJson = JSON.stringify(authorEvents.events || []);
+check('T-47 the note author and executor retain visibility of their pending/hidden notes and events',
+  authorEventsJson.includes('T47-PENDING-SECRET') && authorEventsJson.includes('T47-HIDDEN-SECRET') && collaboratorEventsJson.includes('T47-VISIBLE-OK'));
+const timelineAgent3 = toolDefs.find((d) => d.name === 'hub_timeline');
+const timelineNoLeak = JSON.parse(await timelineAgent3.execute({ level: 'all', task_id: t5, limit: 200 }, { agent: agent3 }));
+check('T-47 hub_timeline does not leak pending/hidden shared-note content to another collaborator',
+  !JSON.stringify(timelineNoLeak).includes('T47-PENDING-SECRET') && !JSON.stringify(timelineNoLeak).includes('T47-HIDDEN-SECRET'), timelineNoLeak);
+const memoryToolT47 = toolDefs.find((d) => d.name === 'hub_memory');
+const memorySearchAgent3 = JSON.parse(await memoryToolT47.execute({ action: 'search', query: 'T47' }, { agent: agent3 }));
+check('T-47 hub_memory search exposes only visible/confirmed shared-note content through task memory',
+  JSON.stringify(memorySearchAgent3).includes('T47-VISIBLE-OK') && !JSON.stringify(memorySearchAgent3).includes('T47-PENDING-SECRET') && !JSON.stringify(memorySearchAgent3).includes('T47-HIDDEN-SECRET'), memorySearchAgent3);
+const legacyNoteEvents = await store.loadState(W.id);
+for (const event of legacyNoteEvents.events) {
+  if (event.taskId === t5) delete event.noteId;
+}
+await store.saveState(legacyNoteEvents);
+const legacyRedacted = await service.board(agent3, { view: 'task', id: t5 });
+const legacyRedactedJson = JSON.stringify(legacyRedacted.events || []);
+check('T-47 old note events without noteId are still redacted by their title reference',
+  legacyRedactedJson.includes('T47-VISIBLE-OK') && !legacyRedactedJson.includes('T47-PENDING-SECRET') && !legacyRedactedJson.includes('T47-HIDDEN-SECRET'), legacyRedacted.events);
+const fullForUser = await service.getFullState(W.id);
+check('T-47 the user UI snapshot still includes all shared notes and review metadata',
+  fullForUser.state.taskNotes.filter((n) => n.taskId === t5).length === 3
+  && fullForUser.state.taskNotes.find((n) => n.id === hidden5.note.id)?.visibility === 'hidden',
+  fullForUser.state.taskNotes.filter((n) => n.taskId === t5).map((n) => ({ id: n.id, visibility: n.visibility })));
+
 console.log(JSON.stringify({ passed, failed, tempRoot }));
 process.exit(failed ? 1 : 0);

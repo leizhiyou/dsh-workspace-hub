@@ -446,5 +446,23 @@ check('multi-entry acceptance reminders share helper and conversation card no lo
   && /本卡片不显示实时勾选进度/.test(source) && /'前往验收'/.test(source)
   && !/action: 'task\.accept', payload: \{ id: taskId \}/.test(source));
 
+// T-47: memory list previews and structured shared notes
+const previewFull = test.memoryCardPreviewText('## 标题\n1. **重点**内容\n2. `代码`说明', 100);
+check('memory list preview strips headings/markdown and keeps a concise preview', previewFull === '重点内容；代码说明', previewFull);
+const previewTruncated = test.memoryCardPreviewText('## 标题\n1. 很长很长的第一条要点内容\n2. 第二条要点', 8);
+check('memory list preview truncates with an ellipsis instead of expanding in the list', previewTruncated.endsWith('…') && previewTruncated.length <= 8 && !previewTruncated.includes('##'), previewTruncated);
+const noteTitle = test.sharedNoteTitleOf({ content: '## 第二评审方补充意见\n1. 建议把审核动作分开。' });
+check('shared note title derives from the first heading or first sentence', noteTitle === '第二评审方补充意见' && test.sharedNoteTitleOf({ content: '' }) === '共享笔记', noteTitle);
+check('memory list cards render previews instead of collapsible full content', /memoryCardPreviewText\(tm\.content, 150\)/.test(source)
+  && /memoryCardPreviewText\(m\.content, 150\)/.test(source) && /wh-mem-body/.test(source)
+  && /wh-mem-mobile-back/.test(source) && /mobile-detail/.test(source));
+check('shared notes use session titles, derived note names, structured collapsible content and permission hints',
+  /const authorName = n\.authorSessionId \? sessionNameOf\(n\.authorSessionId, n\.authorLabel \|\| '未命名会话'\)/.test(source)
+  && /sharedNoteTitleOf\(n\)/.test(source) && /MemoryStructuredText, \{ text: n\.content, collapsible: true \}/.test(source)
+  && /由执行者或用户审核；原因可选/.test(source) && /仅执行者或用户可撤回共享；原因可选/.test(source)
+  && !/n\.authorSessionId \? '会话 ' \+ shortId/.test(source));
+check('memory detail exposes a narrow-screen back control wired from MemoryView', /onMobileBack: view === 'list' \? \(\) => setMobileDetail\(false\) : null/.test(source)
+  && /const mobileBack = typeof onMobileBack === 'function'/.test(source) && /← 返回记忆列表/.test(source));
+
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);

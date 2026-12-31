@@ -542,8 +542,9 @@ window.__ModuleLoader__.load({
       .wh-mem-card-top { display: flex; align-items: center; gap: 5px; margin-bottom: 4px; }
       .wh-mem-card-top .wh-mem-id { margin-left: auto; }
       .wh-mem-card-title { font-size: 11.5px; font-weight: 500; color: var(--wh-text); line-height: 1.5; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-      .wh-mem-card-text { font-size: 11px; line-height: 1.5; color: var(--wh-text2); margin-top: 2px; word-break: break-word; }
+      .wh-mem-card-text { font-size: 11px; line-height: 1.5; color: var(--wh-text2); margin-top: 2px; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
       .wh-mem-card-src { margin-top: 5px; font-size: 9.5px; color: var(--wh-muted); display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+      .wh-mem-mobile-back { display: none; align-self: flex-start; margin: 10px 14px 0; flex-shrink: 0; }
 
       /* ===== memory graph ===== */
       .wh-graph-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
@@ -812,6 +813,11 @@ window.__ModuleLoader__.load({
         .wh-detail-aside { width: 100%; flex-basis: 100%; flex-direction: row; flex-wrap: wrap; }
         .wh-detail-aside > * { flex: 1 1 200px; }
         .wh-detail.wh-graph-detail { display: none; }
+        .wh-mem-body > .wh-list-pane { width: 100%; flex: 1 1 auto; border-right: none; }
+        .wh-mem-body > .wh-detail { display: none; }
+        .wh-mem-body.mobile-detail > .wh-list-pane { display: none; }
+        .wh-mem-body.mobile-detail > .wh-detail { display: flex; flex: 1 1 auto; width: 100%; }
+        .wh-mem-mobile-back { display: inline-flex; }
       }
 
       /* ===== conversation / composer embeds ===== */
@@ -1894,6 +1900,34 @@ window.__ModuleLoader__.load({
         else lines += 1;
       }
       return String(text || '').length > 220 || lines > 5;
+    }
+    function memoryCardPreviewText(text, limit) {
+      const max = limit || 150;
+      const parts = [];
+      for (const block of parseDescriptionBlocks(text)) {
+        if (block.type === 'heading') continue;
+        const raw = block.type === 'paragraph' ? block.text : (block.items || []).join('；');
+        const clean = String(raw || '')
+          .replace(/\*\*([^*]+)\*\*/g, '$1')
+          .replace(/`([^`]+)`/g, '$1')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (clean) parts.push(clean);
+      }
+      let preview = parts.join('；').trim();
+      if (!preview) preview = String(text || '').replace(/\s+/g, ' ').trim();
+      return preview.length > max ? preview.slice(0, max - 1).trimEnd() + '…' : preview;
+    }
+    function sharedNoteTitleOf(note) {
+      const content = String((note && note.content) || '');
+      const first = content.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || '';
+      const text = first
+        .replace(/^#{1,6}\s*/, '')
+        .replace(/^\s*(?:[-*•]|\d+[.、)])\s+/, '')
+        .replace(/\*\*/g, '')
+        .split(/[。！？；;]/)[0]
+        .trim();
+      return clipDisplayTitle(text || '共享笔记', 64);
     }
     /**
      * Memory content rendered with the shared section/nested-list view. Long text collapses
@@ -4178,29 +4212,33 @@ window.__ModuleLoader__.load({
                 const visibility = taskNoteVisibility(n);
                 const visInfo = TASK_NOTE_VIS[visibility] || TASK_NOTE_VIS.visible;
                 const source = taskNoteSource(n);
+                const authorName = n.authorSessionId ? sessionNameOf(n.authorSessionId, n.authorLabel || '未命名会话') : (n.authorLabel || '用户');
+                const noteTitle = sharedNoteTitleOf(n);
                 return h('div', { key: n.id, className: 'wh-collab-note' + (visibility === 'pending' ? ' pending' : '') },
                   h('div', { className: 'wh-collab-note-top' },
                     h(Chip, { tone: n.authorRole === 'executor' ? 'accent' : n.authorRole === 'user' ? undefined : 'purple' }, roleLabelOf(n.authorRole)),
-                    h('b', {}, n.authorSessionId ? '会话 ' + shortId(n.authorSessionId) : (n.authorLabel || '用户')),
+                    h('b', {}, authorName),
                     h('span', { className: 'wh-mem-id', title: '共享笔记编号' }, n.id),
-                    n.fromSessionMemoryId ? h('span', { style: { fontFamily: 'var(--wh-mono)' } }, '← ' + n.fromSessionMemoryId) : null,
+                    h('span', { style: { color: 'var(--wh-text2)' } }, '《' + noteTitle + '》'),
+                    n.fromSessionMemoryId ? h('span', { style: { fontFamily: 'var(--wh-mono)' }, title: '来自会话私有记忆' }, '← ' + n.fromSessionMemoryId) : null,
                     h(Chip, { tone: visInfo.tone }, visInfo.label),
                     h('span', { className: 'wh-muted' }, TASK_NOTE_SRC[source] || source),
                     h('span', { style: { marginLeft: 'auto' } }, fmtDateTime(n.createdAt)),
                   ),
                   visibility === 'pending'
-                    ? h('div', { className: 'wh-collab-row-meta' }, '待确认：其他协作者暂不可见，确认前不会汇入任务记忆。')
+                    ? h('div', { className: 'wh-collab-row-meta' }, '待确认：仅作者、执行者与用户可见；确认共享后有权协作者可见并汇入任务记忆。')
                     : null,
                   visibility === 'hidden'
-                    ? h('div', { className: 'wh-collab-row-meta' }, '不共享：协作者与任务记忆均不可见' + (n.reviewReason ? ' · 原因：' + n.reviewReason : ''))
+                    ? h('div', { className: 'wh-collab-row-meta' }, '不共享：其他协作者与任务记忆均不可见；作者保留原有查看权' + (n.reviewReason ? ' · 原因：' + n.reviewReason : ''))
                     : null,
-                  h('div', { className: 'wh-collab-note-text' }, n.content),
+                  h('div', { className: 'wh-collab-note-text' }, h(MemoryStructuredText, { text: n.content, collapsible: true })),
                   !task.archivedAt && visibility !== 'hidden'
                     ? h('div', { className: 'wh-collab-row-actions' },
                         visibility === 'pending'
                           ? h('button', { type: 'button', className: 'wh-btn xs primary', disabled: busy, onClick: () => act('task.confirm_note', { task_id: task.id, note_id: n.id }, '已确认共享笔记') }, '确认共享')
                           : null,
                         h('button', { type: 'button', className: 'wh-btn xs ghost', disabled: busy, onClick: () => setDlg({ type: 'hide-note', note: n }) }, '不共享…'),
+                        h('span', { className: 'wh-muted', style: { fontSize: '10px' } }, visibility === 'pending' ? '由执行者或用户审核；原因可选' : '仅执行者或用户可撤回共享；原因可选'),
                       )
                     : null,
                 );
@@ -5824,7 +5862,7 @@ window.__ModuleLoader__.load({
     function tKeyOf(id) { return 'tm:' + id; }
 
     function MemoryDetailPanel(props) {
-      const { memKey, state, modules, act, busy, openTask, openReq, openSession, onEdit, onSupersede, graphLabel, onOpenInList } = props;
+      const { memKey, state, modules, act, busy, openTask, openReq, openSession, onEdit, onSupersede, graphLabel, onOpenInList, onMobileBack } = props;
       const [dlg, setDlg] = React.useState(null);
       React.useEffect(() => { setDlg(null); }, [memKey]);
       const idx = indexState(state);
@@ -5839,6 +5877,9 @@ window.__ModuleLoader__.load({
         mem = idx.memMap.get(String(memKey).slice(2)) || null;
       }
       const rootCls = 'wh-detail' + (graphLabel ? ' wh-graph-detail' : '');
+      const mobileBack = typeof onMobileBack === 'function'
+        ? h('button', { type: 'button', className: 'wh-btn sm wh-mem-mobile-back', onClick: onMobileBack }, '← 返回记忆列表')
+        : null;
       if (!parsedKind || (parsedKind === 'project' && !mem) || (parsedKind === 'task' && !tm)) {
         return h('div', { className: rootCls },
           h(Empty, {
@@ -5865,6 +5906,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wh-kv-val' }, children),
         );
         return h('div', { className: rootCls },
+          mobileBack,
           h('div', { className: 'wh-detail-head' },
             h('div', { className: 'wh-detail-titlewrap' },
               crumbs(graphLabel || '任务记忆'),
@@ -6012,6 +6054,7 @@ window.__ModuleLoader__.load({
 
       return h(React.Fragment, null,
         h('div', { className: rootCls },
+          mobileBack,
           h('div', { className: 'wh-detail-head' },
             h('div', { className: 'wh-detail-titlewrap' },
               crumbs(graphLabel || '清单'),
@@ -6095,7 +6138,10 @@ window.__ModuleLoader__.load({
                 h('h3', { className: 'wh-sec-title' }, '来源'),
                 h(ArtRow, { label: '来源任务' }, rel.sourceTask ? h('button', { type: 'button', className: 'wh-btn linklike', onClick: () => openTask(rel.sourceTask.id) }, rel.sourceTask.id + ' ↗') : (mem.sourceTaskId || '—')),
                 h(ArtRow, { label: '来源需求' }, rel.sourceReq ? h('button', { type: 'button', className: 'wh-btn linklike', onClick: () => openReq(rel.sourceReq.id) }, rel.sourceReq.id + ' ↗') : (mem.sourceRequirementId || '—')),
-                h(ArtRow, { label: '来源会话' }, mem.sourceSessionId ? h('button', { type: 'button', className: 'wh-btn linklike', onClick: () => openSession(mem.sourceSessionId) }, '会话 ' + shortId(mem.sourceSessionId) + ' ↗') : '—'),
+                h(ArtRow, { label: '来源会话' }, mem.sourceSessionId ? h('button', { type: 'button', className: 'wh-btn linklike', onClick: () => openSession(mem.sourceSessionId) }, (() => {
+                  const sourceRecord = asArray(state && state.sessionRecords).find((r) => r.id === mem.sourceSessionId);
+                  return (sourceRecord && sourceRecord.title) || '未命名会话';
+                })() + ' ↗') : '—'),
                 h(ArtRow, { label: '产生方式' }, mem.confirmedAt ? '确认生效' : mem.status === 'candidate' ? '候选（待确认）' : '记录'),
               ),
               h('div', { className: 'wh-aside-card' },
@@ -6566,6 +6612,7 @@ window.__ModuleLoader__.load({
       const [fit, setFit] = React.useState(0.85);
       const [userZoomed, setUserZoomed] = React.useState(false);
       const [formModal, setFormModal] = React.useState(null);
+      const [mobileDetail, setMobileDetail] = React.useState(false);
 
       const memories = asArray(state && state.memories);
       const taskMemories = asArray(state && state.taskMemories);
@@ -6726,6 +6773,15 @@ window.__ModuleLoader__.load({
 
       const openEdit = (mem) => setFormModal({ type: 'edit', memory: mem });
       const openSupersede = (mem) => setFormModal({ type: 'supersede', memory: mem });
+      const openListMemory = (key) => {
+        onSelectMem(key);
+        try {
+          if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 860px)').matches) {
+            setMobileDetail(true);
+          }
+        } catch (e) { /* ignore */ }
+      };
+      React.useEffect(() => { setMobileDetail(false); }, [view]);
 
       let formModalNode = null;
       if (formModal) {
@@ -6745,6 +6801,7 @@ window.__ModuleLoader__.load({
         onSelectMemory: onSelectMem,
         graphLabel: view === 'graph' ? (graphLayout === 'tree' ? '树形' : '星图') : null,
         onOpenInList: view === 'graph' ? () => onViewChange('list') : null,
+        onMobileBack: view === 'list' ? () => setMobileDetail(false) : null,
       });
 
       // ---------------- list view ----------------
@@ -6756,11 +6813,11 @@ window.__ModuleLoader__.load({
             return h('div', {
               key: item.key, role: 'button', tabIndex: 0, 'aria-pressed': selected,
               className: 'wh-mem-card' + (selected ? ' selected' : ''),
-              onClick: () => onSelectMem(item.key), onKeyDown: onEnterKey(() => onSelectMem(item.key)),
+              onClick: () => openListMemory(item.key), onKeyDown: onEnterKey(() => openListMemory(item.key)),
             },
               h('div', { className: 'wh-mem-card-top' }, h(Chip, {}, '任务记忆'), h('span', { className: 'wh-mem-id' }, tm.id)),
               h('div', { className: 'wh-mem-card-title' }, tm.title),
-              tm.content ? h('div', { className: 'wh-mem-card-text' }, h(MemoryStructuredText, { text: tm.content, collapsible: true })) : null,
+              tm.content ? h('div', { className: 'wh-mem-card-text' }, memoryCardPreviewText(tm.content, 150)) : null,
               h('div', { className: 'wh-mem-card-src' }, '任务 ' + (tm.taskId || '—'), ' · ', tm.finalizedAt ? '自动定稿' : '自动维护', ' · ', fmtDateTime(tm.updatedAt || tm.createdAt)),
             );
           }
@@ -6775,7 +6832,7 @@ window.__ModuleLoader__.load({
           return h('div', {
             key: item.key, role: 'button', tabIndex: 0, 'aria-pressed': selected,
             className: 'wh-mem-card ' + (m.status || '') + (selected ? ' selected' : ''),
-            onClick: () => onSelectMem(item.key), onKeyDown: onEnterKey(() => onSelectMem(item.key)),
+            onClick: () => openListMemory(item.key), onKeyDown: onEnterKey(() => openListMemory(item.key)),
           },
             h('div', { className: 'wh-mem-card-top' },
               h(Chip, { tone: m.status === 'candidate' ? 'amber' : m.kind === 'decision' ? 'accent' : m.kind === 'architecture' ? 'purple' : m.kind === 'pitfall' ? 'red' : undefined }, (m.status === 'candidate' ? '候选 · ' : '') + kindLabel),
@@ -6783,12 +6840,12 @@ window.__ModuleLoader__.load({
               h('span', { className: 'wh-mem-id' }, m.id),
             ),
             h('div', { className: 'wh-mem-card-title' }, m.title),
-            m.content ? h('div', { className: 'wh-mem-card-text' }, h(MemoryStructuredText, { text: m.content, collapsible: true })) : null,
+            m.content ? h('div', { className: 'wh-mem-card-text' }, memoryCardPreviewText(m.content, 150)) : null,
             h('div', { className: 'wh-mem-card-src' }, srcBits.map((s, i) => h('span', { key: i }, (i > 0 ? '· ' : '') + s))),
           );
         };
         return h(React.Fragment, null,
-          h('div', { className: 'wh-body' },
+          h('div', { className: 'wh-body wh-mem-body' + (mobileDetail ? ' mobile-detail' : '') },
             h('section', { className: 'wh-list-pane wh-mem-pane' },
               h('div', { className: 'wh-pane-head' },
                 h('span', { className: 'wh-pane-title' }, '记忆'),
@@ -9318,6 +9375,8 @@ window.__ModuleLoader__.load({
         ResultFields,
         AutomationEvidenceSection,
         AcceptanceStepsNote,
+        memoryCardPreviewText,
+        sharedNoteTitleOf,
       },
     };
   },

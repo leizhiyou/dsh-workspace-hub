@@ -339,7 +339,7 @@ export class HubService {
       description: event.description || '',
       actor,
     };
-    for (const key of ['requirementId', 'taskId', 'memoryId', 'moduleId', 'sessionId']) {
+    for (const key of ['requirementId', 'taskId', 'noteId', 'memoryId', 'moduleId', 'sessionId']) {
       if (event[key]) payload[key] = event[key];
     }
     return store.addEvent(state, payload);
@@ -1043,6 +1043,7 @@ export class HubService {
     if (filters.sessionId) {
       const restricted = this.restrictedTaskIds(state, filters.sessionId);
       if (restricted.size > 0) items = items.filter((event) => !event.taskId || !restricted.has(event.taskId));
+      items = items.map((event) => this.redactTaskNoteEvent(state, event, filters.sessionId));
     }
     if (filters.level && filters.level !== 'all') items = items.filter((e) => e.level === filters.level);
     if (filters.type) items = items.filter((e) => e.type === filters.type);
@@ -1053,6 +1054,31 @@ export class HubService {
     items.sort((a, b) => String(b.at).localeCompare(String(a.at)) || String(b.id).localeCompare(String(a.id)));
     const limit = Math.min(Math.max(parseIntArg(filters.limit, 100), 1), 500);
     return items.slice(0, limit).map((e) => this.eventView(e));
+  }
+
+  canViewTaskNoteContent(task, note, sessionId) {
+    if (!note || !sessionId) return false;
+    if (task && task.executor?.sessionId === sessionId) return true;
+    if (note.authorSessionId === sessionId) return true;
+    const isCollaborator = !!(task && (task.collaborators || []).some((item) => item.sessionId === sessionId));
+    if (!isCollaborator) return false;
+    return ['visible', 'confirmed'].includes(taskNoteVisibility(note));
+  }
+
+  redactTaskNoteEvent(state, event, sessionId) {
+    if (!event || !event.taskId || !['note-added', 'note-confirmed', 'note-hidden'].includes(event.action)) return event;
+    let noteId = event.noteId || '';
+    if (!noteId) {
+      const match = /(TN-\d+)/.exec(String(event.title || '')) || /(TN-\d+)/.exec(String(event.description || ''));
+      if (match) noteId = match[1];
+    }
+    if (!noteId) return event;
+    const note = (state.taskNotes || []).find((item) => item.id === noteId) || null;
+    const task = (state.tasks || []).find((item) => item.id === event.taskId) || null;
+    if (this.canViewTaskNoteContent(task, note, sessionId)) return event;
+    const visibility = note ? taskNoteVisibility(note) : 'unknown';
+    const label = { visible: '可见', confirmed: '已确认', pending: '待确认', hidden: '不共享', unknown: '未知' }[visibility] || visibility;
+    return { ...event, noteId, description: `共享笔记状态：${label}；正文对当前会话不可见。` };
   }
 
   taskContentRestricted(task, sessionId) {
@@ -1135,7 +1161,7 @@ export class HubService {
           const m = state.memories.find((x) => x.id === mid);
           return m ? { id: m.id, kind: m.kind, title: m.title, content: truncate(m.content, 900), status: m.status } : { id: mid };
         }),
-        events: this.filterEvents({ ...state, events: state.events.filter((e) => e.taskId === task.id) }, { limit: 30 }),
+        events: this.filterEvents({ ...state, events: state.events.filter((e) => e.taskId === task.id) }, { limit: 30, sessionId }),
       };
     }
     if (view === 'requirement') {
