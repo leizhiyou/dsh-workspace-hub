@@ -3383,7 +3383,12 @@ window.__ModuleLoader__.load({
           ),
         ),
         h('div', { className: 'wh-banners' },
-          task.archivedAt ? h('div', { className: 'wh-banner' }, '此任务已归档：恢复后才能继续操作；节点、结果与关联记忆仍然保留。') : null,
+          task.archivedAt
+            ? h('div', { className: 'wh-banner' },
+                task.archivedWithRequirementId
+                  ? '此任务随需求 ' + task.archivedWithRequirementId + ' 一并归档：恢复需求时会一并恢复；单独恢复本任务后不再随需求恢复。'
+                  : '此任务已归档：恢复后才能继续操作；节点、结果与关联记忆仍然保留。')
+            : null,
           task.attachedToTaskId ? h('div', { className: 'wh-banner info' }, '已并入 ' + task.attachedToTaskId + ' 的会话，复用其执行会话与 worktree，不新建会话或分支。') : null,
           task.relatedTo ? h('div', { className: 'wh-banner info' },
             '回归自 ',
@@ -3774,13 +3779,20 @@ window.__ModuleLoader__.load({
         );
       }
       const idx = indexState(state);
+      const archived = !!req.archivedAt;
       const allTasks = idx.tasks.filter((t) => t.requirementId === req.id);
-      const reqTasks = allTasks.filter((t) => !t.archivedAt);
+      const reqTasks = archived ? allTasks : allTasks.filter((t) => !t.archivedAt);
       const doneTasks = reqTasks.filter((t) => t.status === 'done');
       const cancelledTasks = reqTasks.filter((t) => t.status === 'cancelled');
       const unfinished = reqTasks.filter((t) => t.status !== 'done' && t.status !== 'cancelled');
       const allClosed = unfinished.length === 0;
-      const archived = !!req.archivedAt;
+      const archiveBlocking = archived ? [] : (req.status === 'done'
+        ? reqTasks.filter((t) => t.status !== 'done')
+        : (req.status === 'cancelled' ? reqTasks.filter((t) => t.status !== 'done' && t.status !== 'cancelled') : []));
+      const archiveBlocked = archiveBlocking.length > 0;
+      const archiveBlockedText = archiveBlocking
+        .map((t) => t.id + ' ' + ((TASK_STATUS[t.status] || {}).label || t.status))
+        .join('、');
       const canPlan = !archived && (req.status === 'confirmed' || req.status === 'active');
       const closeDlg = () => setDlg(null);
       const modIds = [];
@@ -3865,9 +3877,19 @@ window.__ModuleLoader__.load({
       } else if (req.status === 'on_hold') {
         banner = h('div', { className: 'wh-banner warn' }, '需求已搁置：恢复后才能继续拆任务或派发；已有任务可继续处理或取消。');
       } else if (req.status === 'done') {
-        banner = h('div', { className: 'wh-banner good' }, '需求已完成：结果已归集；可重新打开（需填写原因）或归档。');
+        banner = archiveBlocked
+          ? h('div', { className: 'wh-banner warn' },
+              h('span', {}, '需求已完成，但归档前需要其下未归档任务全部验收通过：' + archiveBlockedText + '。已取消/失败任务可先单独归档。'),
+              h('button', {
+                type: 'button', className: 'wh-btn linklike', style: { marginLeft: '6px' },
+                onClick: () => { const el = document.getElementById('wh-req-tasks'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'smooth' }); },
+              }, '查看任务 →'),
+            )
+          : h('div', { className: 'wh-banner good' }, '需求已完成：结果已归集；归档时会一并归档其下未归档任务；可重新打开（需填写原因）或归档。');
       } else if (req.status === 'cancelled') {
-        banner = h('div', { className: 'wh-banner' }, '需求已取消：可重新打开或归档；该需求产生的候选记忆已标记「待复核」。');
+        banner = archiveBlocked
+          ? h('div', { className: 'wh-banner warn' }, '需求已取消，但归档前还需要处理其余下未归档任务：' + archiveBlockedText + '。')
+          : h('div', { className: 'wh-banner' }, '需求已取消：可重新打开或归档；归档时会一并归档其下未归档任务；该需求产生的候选记忆已标记「待复核」。');
       } else if (req.status === 'confirmed' || req.status === 'active') {
         if (reqTasks.length === 0) {
           banner = h('div', { className: 'wh-banner info' }, '尚无任务：可直接完成需求，或先「拆成任务」/「关联已有任务」。');
@@ -3901,7 +3923,7 @@ window.__ModuleLoader__.load({
         }, label));
       };
       if (archived) {
-        addAction('恢复需求', () => act('requirement.restore', { id: req.id }, '需求已恢复'), { primary: true });
+        addAction('恢复需求', () => act('requirement.restore', { id: req.id }, '需求已恢复，随需求归档的任务已一并恢复'), { primary: true, title: '恢复需求，并恢复随需求自动归档的任务；单独归档的任务保持归档' });
       } else if (req.status === 'draft') {
         addAction('取消需求', () => setDlg({ type: 'cancel' }), { danger: true });
         addAction('确认需求', () => act('requirement.confirm', { id: req.id }, '需求已确认'), { primary: true });
@@ -3919,7 +3941,10 @@ window.__ModuleLoader__.load({
         addAction('恢复', () => act('requirement.resume', { id: req.id }, '需求已恢复'), { primary: true });
         addAction('完成需求', () => setDlg({ type: 'complete' }), { disabled: !allClosed, title: '搁置中不可完成需求，请先恢复' });
       } else if (req.status === 'done' || req.status === 'cancelled') {
-        addAction('归档需求', () => setDlg({ type: 'archive' }), { danger: true });
+        const archiveTitle = archiveBlocked
+          ? (req.status === 'done' ? '归档前需其下未归档任务全部验收通过；还有：' : '归档前需其下未归档任务全部处理完；还有：') + archiveBlockedText
+          : (reqTasks.length > 0 ? '归档需求，并同时归档其下 ' + reqTasks.length + ' 个未归档任务' : '归档需求');
+        addAction('归档需求', () => setDlg({ type: 'archive' }), { danger: true, disabled: archiveBlocked, title: archiveTitle });
         addAction('重新打开…', () => setDlg({ type: 'reopen' }), { primary: true });
       }
 
@@ -3929,8 +3954,8 @@ window.__ModuleLoader__.load({
       else if (req.status === 'confirmed') hint = '已确认：可拆成任务、关联已有任务或手动开始；全部任务处理完后才能完成需求。';
       else if (req.status === 'active') hint = '进行中：进度由任务自动汇总；全部任务处理完后才能手动完成需求。';
       else if (req.status === 'on_hold') hint = '已搁置：恢复后才能继续拆任务或推进。';
-      else if (req.status === 'done') hint = '已完成：完成后已生成需求总结候选记忆并触发清理检查；可重新打开或归档。';
-      else if (req.status === 'cancelled') hint = '已取消：可重新打开或归档；取消不触发自动清理。';
+      else if (req.status === 'done') hint = '已完成：已生成需求总结候选记忆并触发清理检查；归档前需其下未归档任务全部验收通过，归档时任务一并归档。';
+      else if (req.status === 'cancelled') hint = '已取消：可重新打开或归档；归档时其下未归档任务一并归档；取消不触发自动清理。';
 
       let dialog = null;
       if (dlg) {
@@ -3962,10 +3987,21 @@ window.__ModuleLoader__.load({
             h('div', { className: 'wh-dialog-text' }, '取消后该需求产生的候选记忆会标记「待复核」；需求可重新打开或归档。'),
           );
         } else if (dlg.type === 'archive') {
+          const archivePendingCount = reqTasks.length;
+          const archiveMsg = archivePendingCount > 0
+            ? '需求已归档，并同时归档 ' + archivePendingCount + ' 个任务'
+            : '需求已归档';
           dialog = h(ConfirmDialog, {
             title: '归档需求 · ' + req.id, confirmLabel: '确认归档', danger: true, onClose: closeDlg,
-            onConfirm: async () => !!(await act('requirement.archive', { id: req.id }, '需求已归档')),
-          }, h('div', { className: 'wh-dialog-text' }, '归档后需求从默认列表、筛选与计数中隐藏；目标、任务和关联记忆都保留，可随时恢复。'));
+            onConfirm: async () => !!(await act('requirement.archive', { id: req.id }, archiveMsg)),
+          },
+            h('div', { className: 'wh-dialog-text' },
+              archivePendingCount > 0
+                ? '归档后需求和其下 ' + archivePendingCount + ' 个未归档任务会一起从默认列表、筛选与计数中隐藏；内容都会保留。'
+                : '归档后需求会从默认列表、筛选与计数中隐藏；其下没有未归档任务。',
+            ),
+            h('div', { className: 'wh-dialog-text' }, '恢复需求时，随需求归档的任务会一并恢复；之前单独归档的任务保持归档。'),
+          );
         } else if (dlg.type === 'reopen') {
           dialog = h(ReasonDialog, {
             title: '重新打开需求 · ' + req.id, label: '重开原因', placeholder: '为什么需要重新打开？', confirmLabel: '重新打开需求',

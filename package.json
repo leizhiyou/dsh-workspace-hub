@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-workspace-hub",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "type": "module",
   "description": "工作区任务中心：需求、任务、验收、会话台账与记忆协同（SQLite 持久化）",
@@ -32,7 +32,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "test": "node tests/acceptance.test.mjs && node tests/v4.test.mjs"
+    "test": "node tests/acceptance.test.mjs && node tests/v4.test.mjs && node tests/archive.test.mjs"
   },
   "files": [
     "host",

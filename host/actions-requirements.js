@@ -547,38 +547,109 @@ export function installRequirementActions(HubService) {
     },
 
     async archiveRequirement(c) {
-      const req = this.requireRequirement(c.state, c.payload.id);
-      if (req.archivedAt) return { requirement: this.compactRequirement(c.state, req) };
+      const state = c.state;
+      const req = this.requireRequirement(state, c.payload.id);
+      if (req.archivedAt) {
+        return { requirement: this.compactRequirement(state, req), archivedTaskIds: [] };
+      }
       if (req.status !== 'done' && req.status !== 'cancelled') {
         throw new HubError('只有已完成或已取消的需求可以归档', 'requirement/invalid-state', 400);
       }
-      req.archivedAt = nowIso();
-      req.updatedAt = req.archivedAt;
+      const linked = state.tasks.filter((t) => t.requirementId === req.id);
+      const pending = linked.filter((t) => !t.archivedAt);
+      const blocking = pending.filter((t) => (
+        req.status === 'done' ? t.status !== 'done' : !isClosedStatus(t.status)
+      ));
+      if (blocking.length > 0) {
+        const detail = blocking.map((t) => `${t.id} ${TASK_STATUS_LABELS[t.status] || t.status}`).join('、');
+        if (req.status === 'done') {
+          throw new HubError(
+            `归档已完成需求前，需求下的未归档任务必须全部验收通过；还有 ${blocking.length} 个未通过：${detail}。已取消或失败的任务可先单独归档；其余任务请完成验收后再归档。`,
+            'requirement/unaccepted-tasks',
+            400,
+          );
+        }
+        throw new HubError(
+          `归档已取消需求前，需求下的未归档任务必须全部处理完；还有 ${blocking.length} 个未处理：${detail}。`,
+          'requirement/open-tasks',
+          400,
+        );
+      }
+      const now = nowIso();
+      req.archivedAt = now;
+      req.updatedAt = now;
+      for (const task of pending) {
+        task.archivedAt = now;
+        task.archivedWithRequirementId = req.id;
+        task.updatedAt = now;
+      }
       this.log(c.state, c, {
         type: 'requirement',
         action: 'archived',
         level: 'key',
         label: '需求 · 归档',
         title: `${req.id} 已归档：${req.title}`,
+        description: pending.length > 0
+          ? `同时归档 ${pending.length} 个任务：${pending.map((t) => t.id).join('、')}`
+          : '其下没有需要同时归档的任务',
         requirementId: req.id,
       });
-      return { requirement: this.compactRequirement(c.state, req) };
+      for (const task of pending) {
+        this.log(state, c, {
+          type: 'task',
+          action: 'archived',
+          level: 'detail',
+          label: '任务 · 归档',
+          title: `${task.id} 已归档：${task.title}`,
+          description: `随需求 ${req.id} 一并归档`,
+          taskId: task.id,
+          requirementId: req.id,
+        });
+      }
+      return { requirement: this.compactRequirement(state, req), archivedTaskIds: pending.map((t) => t.id) };
     },
 
     async restoreRequirement(c) {
-      const req = this.requireRequirement(c.state, c.payload.id);
-      if (!req.archivedAt) return { requirement: this.compactRequirement(c.state, req) };
+      const state = c.state;
+      const req = this.requireRequirement(state, c.payload.id);
+      if (!req.archivedAt) {
+        return { requirement: this.compactRequirement(state, req), restoredTaskIds: [] };
+      }
+      const now = nowIso();
+      const autoArchived = state.tasks.filter(
+        (t) => t.requirementId === req.id && t.archivedAt && t.archivedWithRequirementId === req.id,
+      );
       req.archivedAt = null;
-      req.updatedAt = nowIso();
-      this.log(c.state, c, {
+      req.updatedAt = now;
+      for (const task of autoArchived) {
+        task.archivedAt = null;
+        task.archivedWithRequirementId = null;
+        task.updatedAt = now;
+      }
+      this.log(state, c, {
         type: 'requirement',
         action: 'restored',
         level: 'detail',
         label: '需求 · 恢复',
         title: `${req.id} 已恢复：${req.title}`,
+        description: autoArchived.length > 0
+          ? `同时恢复 ${autoArchived.length} 个随需求归档的任务：${autoArchived.map((t) => t.id).join('、')}`
+          : '没有随需求自动归档的任务需要恢复',
         requirementId: req.id,
       });
-      return { requirement: this.compactRequirement(c.state, req) };
+      for (const task of autoArchived) {
+        this.log(state, c, {
+          type: 'task',
+          action: 'restored',
+          level: 'detail',
+          label: '任务 · 恢复',
+          title: `${task.id} 已恢复：${task.title}`,
+          description: `随需求 ${req.id} 一并恢复`,
+          taskId: task.id,
+          requirementId: req.id,
+        });
+      }
+      return { requirement: this.compactRequirement(state, req), restoredTaskIds: autoArchived.map((t) => t.id) };
     },
   });
 }

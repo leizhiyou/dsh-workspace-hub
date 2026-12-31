@@ -758,6 +758,7 @@ export class HubService {
       completedAt: task.completedAt || null,
       cancelledAt: task.cancelledAt || null,
       archivedAt: task.archivedAt || null,
+      archivedWithRequirementId: task.archivedWithRequirementId || null,
     };
   }
 

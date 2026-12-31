@@ -4,9 +4,9 @@
 
 本插件是本地 DSH bundle：Host 端提供工作区级任务中心的数据、状态机、派发与清理、Agent 工具和 UI 的 HTTP 接口；Client 端通过 DSH 已有扩展槽位加入界面，不替换宿主界面。
 
-> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准。
+> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准。
 
-- 包名：`@local/dsh-workspace-hub`，版本 `0.4.1`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
+- 包名：`@local/dsh-workspace-hub`，版本 `0.4.2`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
 - Host 入口：`host/index.js`（`inject = tools, webServer, workspaceRegistry, sessionController, agents, systemPrompt`；worktree 与 sessionSearch 等能力通过 `ctx.get` 可选获取）
 - Client 入口：`client.js`（`window.__ModuleLoader__.load`，只 `require('react')`）
 - 协议：`GET /workspace-hub-6b1e/state[?workspaceId=...]`；`POST /workspace-hub-6b1e/action`、`POST /search`、`POST /backup`、`POST /export`（POST 必须带 `x-workspace-hub: 1` 且为同源请求；路由默认复用 DSH 认证）
@@ -19,7 +19,7 @@
 | `host/store.js` | `%DSH_HOME%\workspace-hub` 下的存储：SQLite `hub.sqlite`（`node:sqlite`，schema v3，v2→v3 自动迁移）、`settings.json`、旧 JSON 迁移、在线备份、JSON 导出、工作区模式 |
 | `host/service.js` | `HubService` 读侧与调度：工作区解析、串行写锁、`getFullState`（含存储信息、`state.routing` 与归一化的需求验收顺序）、需求任务排序 `requirementTaskOrder`、看板筛选、事件过滤、历史检索、路由建议、通知队列 |
 | `host/actions-shared.js` | 节点推进、记忆生成/引用、交接包、Agent 会话工具、worktree 绑定/清理/恢复、`createTaskWorktree`（分支名避让）与 `enterTaskWorktree`（复用既有 worktree）、任务清理 |
-| `host/actions-requirements.js` | 模块与需求 CRUD 及需求状态机、收口检查、三栏总结候选记忆、需求级 `acceptanceGuide` / `acceptanceOrder` 校验与保存 |
+| `host/actions-requirements.js` | 模块与需求 CRUD 及需求状态机、收口检查、三栏总结候选记忆、需求级 `acceptanceGuide` / `acceptanceOrder` 校验与保存、v0.4.2 需求归档联动与恢复 |
 | `host/actions-tasks.js` | 任务 CRUD、认领/指派/独立会话/子代理/并入、缺陷回归 `reportRegression`、节点、提交/验收/退回、重开/取消/失败/重试、归档、清理、检查项、验收步骤（`setAcceptance` / `toggleAcceptanceStep`）与锁定/清空规则 |
 | `host/actions-memory.js` | 记忆的记住/提议/确认/编辑/替代/归档/恢复与设置更新 |
 | `host/actions-sessions.js` | v4：会话台账与关联、会话私有记忆、任务共享笔记、协作者、C 登记工作段与窄 B 内部动作、Fork 前缀识别与继承 |
@@ -29,6 +29,7 @@
 | `host/index.js` | 插件组合：安装各动作、路由、工具和系统提示补充（提示中引导先 `hub_board`，派发建议用 `hub_route`） |
 | `tests/acceptance.test.mjs` | 验收指引 Host 回归（临时隔离 `DSH_HOME`，不读写真实数据）；`node tests/acceptance.test.mjs` 可复跑 |
 | `tests/v4.test.mjs` | v4 Host、会话桥、记忆权限、协作者、Fork 与事件接线回归；`node tests/v4.test.mjs` 可复跑 |
+| `tests/archive.test.mjs` | v0.4.2 需求归档联动、恢复边界、验收前提与独立归档隔离回归；`node tests/archive.test.mjs` 可复跑 |
 
 ### 工作区解析
 
@@ -94,6 +95,7 @@
   3. **三、遗留项**：已完成任务的 `result.risks` / `result.nextSteps`、取消任务、未清理 worktree、待确认候选记忆（排除旧总结候选自身）、关闭自动清理时的提示、清理 warnings；没有则写「无已知遗留项」。
 - 自动激活：已确认需求下的首个任务进入执行/进行中时自动切到 `active`；对已完成需求报告回归也会重新激活。
 - 取消需求前必须处理掉未完成任务；取消时把该需求/任务产生的候选记忆标为待复核（仅候选记忆，不修改生效中记忆）。
+- 归档/恢复（v0.4.2）：已完成需求的归档要求其未归档任务全部为 `done`，否则抛 `requirement/unaccepted-tasks`；已取消需求要求其未归档任务全部为 `done` 或 `cancelled`，否则抛 `requirement/open-tasks`。归档需求会在同一动作中归档其下未归档任务并设置 `archivedWithRequirementId`；恢复需求只恢复带该标记的任务。详见第 9 节。
 - **验收指引（v0.3）**：`requirement.acceptanceGuide` 与 `acceptanceOrder` 由创建/更新需求保存；`acceptance_order` 必须是任务 id 数组，每一项都属于该需求且未归档、不能重复，否则抛 `requirement/acceptance-order-invalid`；更新时若未列全，按当前顺序把剩余任务追加到末尾。需求详情的「验收」页签读取归一化后的顺序，把整体说明与各任务验收步骤聚合展示；步骤与勾选仍只存在任务上，在总览中只读，验收/勾选通过「打开任务验收」回到任务完成。需求归档后只读，不参与顺序与手册的任务会被忽略。
 
 ### 记忆
@@ -138,7 +140,7 @@
 | 工具 | 用途 |
 |---|---|
 | `hub_board` | 看板视图：`summary` / `tasks` / `requirements` / `memories` / `modules` / `events` / `task` / `requirement` / `memory`，支持状态、类型、模块、需求、级别、limit 过滤 |
-| `hub_requirement` | 需求动作：create / update / confirm / start / complete / hold / resume / cancel / reopen / archive / restore；字段新增 `acceptance_guide`（整体验收说明，空字符串清空）与 `acceptance_order`（任务 id 数组） |
+| `hub_requirement` | 需求动作：create / update / confirm / start / complete / hold / resume / cancel / reopen / archive / restore；字段新增 `acceptance_guide`（整体验收说明，空字符串清空）与 `acceptance_order`（任务 id 数组）；v0.4.2 起 `archive` 校验归档前提并联动归档其下任务，`restore` 只恢复随需求自动归档的任务 |
 | `hub_task` | 任务动作：create / update / claim / assign / dispatch_session / dispatch_subagent / attach / release / block / unblock / update_node / submit / accept / return / reopen / cancel / fail / retry / archive / restore / cleanup / checklist_add / checklist_toggle / checklist_remove / report_regression / set_acceptance / toggle_acceptance_step；字段新增 `acceptance_steps`（`{action, expect, note?}` 数组）、`acceptance_note`、`step_id` |
 | `hub_memory` | remember / propose / confirm / edit / supersede / archive / restore / search |
 | `hub_module` | list / create / update / archive / restore |
@@ -150,7 +152,7 @@
 
 ## 5. HTTP 接口
 
-- `GET /state`：返回 `{ ok, version: '0.4.1', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
+- `GET /state`：返回 `{ ok, version: '0.4.2', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
 - `POST /action`：`{ workspaceId, action, payload }`；需要请求头 `x-workspace-hub: 1`；返回完整状态加 `result`；动作名以 `module.`、`requirement.`、`task.`、`memory.`、`session.`、`settings.` 开头，对应 Host 方法（v0.3 的验收动作/字段保留；v0.4 新增 `task.add_note/add_collaborator/remove_collaborator` 与 `session.turn/ignore/add_memory/propose_memory/share_memory/register_task/auto_task/set_archived/resolve_fork`）。
 - `POST /search`：`{ workspaceId, query, limit?, fields?, module_id?, time_range?, from?, to?, include_archived? }`；需要请求头 `x-workspace-hub: 1`；`time_range` 为 `24h / 7d / 30d`（或 `all`）；若给出数值 `from` / `to`（毫秒时间戳，均为闭区间边界）则优先按 `eventTime` 范围过滤；`include_archived` 默认包含归档会话（传 `false` 排除），`fields` 限 `title / prompt / response / thinking / tool-call / tool-result`。返回命中条目（标题、cwd、时间、归档标记、`match` 的片段/字段/序号/高亮、`relations`：关联任务/需求/模块/记忆、`hasMore`、`complete`、`available`）。
 - `POST /backup`：需要 `x-workspace-hub: 1`；忽略请求体；返回 `{ ok: true, backup: { file, at, size } }`。
@@ -264,3 +266,36 @@
 - **Fork 限制**：自动继承依赖父会话仍在线且继承前缀能唯一匹配；冷父会话/不唯一时不继承并显示“来源待识别”，需要服务层动作手动补来源。不是所有 DSH 原生 Fork 都能自动继承。
 - **窄 B 限制**：只覆盖文件写入/编辑类工具，不因 bash/终端命令建任务；不处理已有执行/创建类关联后的归属；不替代 A 或 C。
 - **UI 限制**：工作区管理的实机只打开/核对并取消，没有在真实库保存模式变更；私有笔记/共享/候选确认的核心逻辑及 API 由自动化覆盖，实机只读核对页面与弹窗。完整浏览器级 UI 自动化尚未建立（客户端无独立测试框架）。
+
+## 9. v0.4.2 需求归档联动
+
+### 9.1 归档前提
+
+- 仍只有 `done` 或 `cancelled` 的需求可以归档；未完成/进行中需求仍抛 `requirement/invalid-state`。
+- **已完成需求**：其下未归档任务必须全部为 `done`（已验收通过）。仍有未归档的 `cancelled` / `failed` 等任务时抛 `requirement/unaccepted-tasks`，并在错误信息中列出任务编号与状态。已取消或失败的任务可先单独归档（`task.archive` 允许终态任务）；之后需求归档只处理其余未归档任务。
+- **已取消需求**：其下未归档任务必须全部为 `done` 或 `cancelled`，否则抛 `requirement/open-tasks`。取消需求本身已要求全部任务关闭，因此正常取消的需求可以直接归档其下任务。
+- 已经单独归档的任务不参与上述阻塞判断，也不会被需求归档再次改写。
+
+### 9.2 联动归档与恢复
+
+- 需求归档在同一动作、同一写事务中给所有未归档的关联任务写入 `archivedAt` 和 `archivedWithRequirementId = 需求 id`；不改变任务状态、结果、验收、记忆或执行者。
+- 需求归档返回 `archivedTaskIds`，并在需求归档事件的描述中列出本次一起归档的任务；每项任务另记一条 `detail` 级 `task/archived` 事件（描述含「随需求 R-xx 一并归档」）。此前已经单独归档的任务不重复产生事件。
+- 需求恢复只恢复 `archivedWithRequirementId === 当前需求 id` 且仍处于归档状态的任务；同时清除这些任务的 `archivedAt` / `archivedWithRequirementId`，返回 `restoredTaskIds`，并记录需求与任务的恢复事件。
+- 单独归档的任务没有该标记，保持归档；单独恢复某个随需求归档的任务（`task.restore`）会清除该任务的标记，之后恢复需求不会再动它。
+- `task.archive` / `task.restore` 单独操作时都会清空 `archivedWithRequirementId`。`compactTask` 暴露该字段，任务详情在归档提示中显示「随需求 R-xx 一并归档」及恢复规则。
+- v0.4.2 之前已经归档的需求没有这些任务标记；恢复它们时只恢复需求本身，不会猜测或批量恢复此前已经单独归档的任务。
+
+### 9.3 UI 与工具
+
+- 需求详情：归档按钮在前提不满足时禁用；已完成需求下存在未归档的未验收任务时，顶部显示黄色提示与任务列表跳转；提示明确「已取消/失败任务可先单独归档」。
+- 归档确认弹窗显示将一起归档的未归档任务数量，并说明恢复需求时会带回随需求归档的任务、之前单独归档的任务保持归档；操作成功提示带任务数量。
+- 恢复需求按钮/提示说明会同时恢复随需求自动归档的任务；归档任务的详情提示显示来源需求。
+- 需求归档后，需求详情中仍展示其全部关联任务（含随需求归档的任务），便于归档回看；未归档需求的详情仍只展示未归档任务。
+- `hub_requirement` 工具描述与系统提示同步说明归档前提、任务联动与恢复边界；`archive` / `restore` 结果分别返回 `archivedTaskIds` / `restoredTaskIds`。
+
+### 9.4 验证与边界
+
+- 新增 `node tests/archive.test.mjs`：27/27 通过（隔离 `DSH_HOME`）。覆盖已完成需求联动归档、跳过已单独归档任务、标记与 `compactTask`、需求/任务事件、恢复只带回随需求归档的任务、单独恢复解除联动、未归档取消任务阻塞、单独归档后解锁、已取消需求联动、未完成需求拒绝、无任务需求归档，以及工具描述。
+- 原有回归：`node tests/acceptance.test.mjs` 56/56、`node tests/v4.test.mjs` 57/57。
+- 本次为隔离 Host 验证，未在真实库中执行需求归档或改动既有 R-01/R-02 数据；在运行中的 DSH Desktop 打开 R-02 需求详情的归档确认弹窗核对文案后取消，真实库核对 R-02 与 T-07..T-11 均未归档。
+- **批量范围**：联动归档只覆盖需求下的任务；未关联需求的任务目前仍需单独归档。已完成需求下未归档的已取消/失败任务需先单独归档；此规则用于保证归档后需求下不再留有未验收的未归档任务。

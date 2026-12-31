@@ -1217,6 +1217,7 @@ export function installTaskActions(HubService) {
         throw new HubError('只有已完成、已取消或失败的任务可以归档', 'task/invalid-state', 400);
       }
       task.archivedAt = nowIso();
+      task.archivedWithRequirementId = null;
       task.updatedAt = task.archivedAt;
       this.log(state, c, {
         type: 'task',
@@ -1235,6 +1236,7 @@ export function installTaskActions(HubService) {
       const task = this.requireTask(state, c.payload.id);
       if (!task.archivedAt) return { task: this.compactTask(state, task) };
       task.archivedAt = null;
+      task.archivedWithRequirementId = null;
       task.updatedAt = nowIso();
       this.log(state, c, {
         type: 'task',
