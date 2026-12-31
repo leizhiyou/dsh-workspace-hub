@@ -206,10 +206,15 @@ const summaryMemory = summaries[0];
 check('task submission creates one session-private summary candidate for the executor', summaries.length === 1 && summaryMemory.autoSummary === true && summaryMemory.targetTaskId === summaryTask.id, summaries);
 check('the summary candidate contains readable notes, task title, status and result', summaryMemory.content.includes('事件时间和会话编号') && summaryMemory.content.includes('整理导出日志的字段说明') && summaryMemory.content.includes('待验收') && summaryMemory.content.includes('已补充字段含义说明和示例'), summaryMemory.content);
 check('the summary candidate is not shared or proposed automatically', summaryMemory.sharedToTaskId === null && summaryMemory.candidateMemoryId === null, summaryMemory);
+const manualFirst = await call('session.summarize', {}, worker);
 const manualAgain = await call('session.summarize', {}, worker);
-check('manual summarize reuses an identical existing candidate', manualAgain.already === true && manualAgain.memory.id === summaryMemory.id, manualAgain);
+check('manual summarize creates a session-focused summary and reuses it', manualFirst.created === true && manualFirst.memory.id !== summaryMemory.id && manualAgain.already === true && manualAgain.memory.id === manualFirst.memory.id, {
+  auto: summaryMemory.id,
+  manual: manualFirst.memory && manualFirst.memory.id,
+  again: manualAgain.memory && manualAgain.memory.id,
+});
 state = await store.loadState(ws.id);
-check('manual summarize with identical content does not add another memory', state.sessionMemories.filter((m) => m.sessionId === worker.id && m.kind === 'summary').length === 1);
+check('manual summarize with identical content does not add another memory', state.sessionMemories.filter((m) => m.sessionId === worker.id && m.kind === 'summary').length === 2);
 
 const emptySession = fakeAgent('session-v05-empty');
 state = await store.loadState(ws.id);

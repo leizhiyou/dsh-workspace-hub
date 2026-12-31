@@ -11,7 +11,14 @@ const sandbox = {
   console,
 };
 vm.runInNewContext(source, sandbox, { filename: 'client.js' });
-const fakeReact = { createElement: (type, props, ...children) => ({ type, props, children }) };
+let hookValue = null;
+const fakeReact = {
+  createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+  useState: (initial) => {
+    const value = hookValue === null ? initial : hookValue;
+    return [value, (next) => { hookValue = typeof next === 'function' ? next(value) : next; }];
+  },
+};
 const plugin = loaded.factory((name) => {
   if (name === 'react') return fakeReact;
   throw new Error('unexpected client require: ' + name);
@@ -28,6 +35,24 @@ function check(name, condition, extra) {
     failed += 1;
     console.log('FAIL', name, extra === undefined ? '' : JSON.stringify(extra));
   }
+}
+function textOf(node) {
+  if (node === null || node === undefined || node === false) return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join('');
+  return textOf(node.children);
+}
+function findElement(node, predicate) {
+  if (!node || typeof node !== 'object') return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findElement(item, predicate);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (predicate(node)) return node;
+  return findElement(node.children, predicate);
 }
 
 check('client exports its slot plugin shape and pure test hooks', Array.isArray(plugin.inject) && typeof plugin.apply === 'function' && typeof test.sessionLinkDisplay === 'function');
@@ -77,6 +102,35 @@ const plain = test.parseDescriptionBlocks('这是一段普通的任务说明，�
 check('a plain paragraph stays a paragraph', plain.length === 1 && plain[0].type === 'paragraph', plain);
 const numberedColon = test.parseDescriptionBlocks('1. 功能点一：\n2. 功能点二：');
 check('a numbered line ending in a colon is still a list item, not a heading', numberedColon.length === 1 && numberedColon[0].type === 'list' && numberedColon[0].items.length === 2, numberedColon);
+
+const structuredSummary = '本轮概要\n1. 任务「整理导出日志字段说明」已提交，当前状态：待验收。\n\n关键点\n1. 日志保留事件时间与会话编号。\n\n下一步\n1. 等待验收。';
+const summaryBlocks = test.parseDescriptionBlocks(structuredSummary);
+check('memory section headings and numbered points parse into blocks', summaryBlocks.length === 6
+  && summaryBlocks[0].type === 'heading' && summaryBlocks[0].text === '本轮概要'
+  && summaryBlocks[1].type === 'list' && summaryBlocks[2].text === '关键点'
+  && summaryBlocks[3].type === 'list' && summaryBlocks[4].text === '下一步'
+  && summaryBlocks[5].type === 'list', summaryBlocks);
+check('a legacy summary title falls back to its linked task', test.sessionMemoryTitle({ kind: 'summary', content: '会话摘要候选（由系统整理）' }, { title: '整理导出日志的字段说明' }) === '任务摘要：整理导出日志的字段说明');
+check('a memory without a stored title derives one from its first sentence', test.sessionMemoryTitle({ kind: 'finding', content: '结论：导出前需要检查必填字段。\n依据：缺字段会导致下游失败。' }) === '结论：导出前需要检查必填字段');
+check('a stored title takes precedence over derived titles', test.sessionMemoryTitle({ kind: 'summary', title: '日志字段说明落点', content: '其它内容' }, { title: '整理导出日志的字段说明' }) === '日志字段说明落点');
+const summaryPreview = test.sessionMemoryPreview(structuredSummary, 200);
+check('the card preview starts with the key point, not the section heading', summaryPreview.startsWith('任务「整理导出日志字段说明」已提交') && !summaryPreview.startsWith('本轮概要'), summaryPreview);
+const legacyPreview = test.sessionMemoryPreview('会话摘要候选（由系统整理，供本会话决定是否共享或提议）\n会话：旧会话\n本会话私有笔记：\n- 决策：保留事件时间。\n关联任务：\n- 「旧任务」：待验收', 200);
+check('the preview of a legacy auto summary skips its generic preamble', legacyPreview.startsWith('决策：保留事件时间') && !legacyPreview.includes('会话摘要候选'), legacyPreview);
+check('multi-section or long memories collapse, simple notes do not', test.sessionMemoryIsLong(structuredSummary) && !test.sessionMemoryIsLong('一段简短的私有发现。') && test.sessionMemoryIsLong('字'.repeat(261)));
+
+hookValue = null;
+const cardMemory = { id: 'SM-TEST', kind: 'summary', title: '任务摘要：整理导出日志字段说明', content: structuredSummary, autoSummary: true };
+const cardProps = { memory: cardMemory, task: null, meta: [], actions: [] };
+const collapsedCard = test.SessionMemoryCard(cardProps);
+const previewNode = findElement(collapsedCard, (node) => node.props && node.props.className === 'wh-mem-preview');
+const expandNode = findElement(collapsedCard, (node) => node.type === 'button' && textOf(node) === '展开全文');
+check('a long memory card renders a title, a short preview and an expand control', textOf(collapsedCard).includes('任务摘要：整理导出日志字段说明') && Boolean(previewNode) && textOf(previewNode).startsWith('任务「整理导出日志字段说明」已提交') && Boolean(expandNode) && !findElement(collapsedCard, (node) => node.props && node.props.text === structuredSummary), textOf(collapsedCard));
+expandNode.props.onClick();
+const expandedCard = test.SessionMemoryCard(cardProps);
+const bodyNode = findElement(expandedCard, (node) => node.props && node.props.text === structuredSummary);
+const collapseNode = findElement(expandedCard, (node) => node.type === 'button' && textOf(node) === '收起全文');
+check('expanding the card renders the structured body and a collapse control', Boolean(bodyNode) && Boolean(collapseNode) && !findElement(expandedCard, (node) => node.props && node.props.className === 'wh-mem-preview'), textOf(expandedCard));
 
 check('batch helpers accept only terminal unarchived tasks for archive', test.canBulkArchiveTask({ status: 'done' }) && test.canBulkArchiveTask({ status: 'cancelled' }) && test.canBulkArchiveTask({ status: 'failed' }) && !test.canBulkArchiveTask({ status: 'in_progress' }) && !test.canBulkArchiveTask({ status: 'done', archivedAt: 'x' }));
 check('batch helper accepts archived tasks for restore', test.canBulkRestoreTask({ archivedAt: 'x' }) && !test.canBulkRestoreTask({ archivedAt: null }));

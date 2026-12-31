@@ -4,9 +4,9 @@
 
 本插件是本地 DSH bundle：Host 端提供工作区级任务中心的数据、状态机、派发与清理、Agent 工具和 UI 的 HTTP 接口；Client 端通过 DSH 已有扩展槽位加入界面，不替换宿主界面。
 
-> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准。
+> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准；v0.6 的会话私有记忆标题、结构化摘要、卡片折叠与可编辑提议以第 11 节为准。
 
-- 包名：`@local/dsh-workspace-hub`，版本 `0.5.0`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
+- 包名：`@local/dsh-workspace-hub`，版本 `0.6.0`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
 - Host 入口：`host/index.js`（`inject = tools, webServer, workspaceRegistry, sessionController, agents, systemPrompt`；worktree 与 sessionSearch 等能力通过 `ctx.get` 可选获取）
 - Client 入口：`client.js`（`window.__ModuleLoader__.load`，只 `require('react')`）
 - 协议：`GET /workspace-hub-6b1e/state[?workspaceId=...]`；`POST /workspace-hub-6b1e/action`、`POST /search`、`POST /backup`、`POST /export`（POST 必须带 `x-workspace-hub: 1` 且为同源请求；路由默认复用 DSH 认证）
@@ -22,16 +22,17 @@
 | `host/actions-requirements.js` | 模块与需求 CRUD 及需求状态机、收口检查、三栏总结候选记忆、需求级 `acceptanceGuide` / `acceptanceOrder` 校验与保存、v0.4.2 需求归档联动与恢复 |
 | `host/actions-tasks.js` | 任务 CRUD、认领/指派/独立会话/子代理/并入、缺陷回归 `reportRegression`、节点、提交/验收/退回、重开/取消/失败/重试、单个与批量归档/恢复、清理、检查项、验收步骤（`setAcceptance` / `toggleAcceptanceStep`）与锁定/清空规则 |
 | `host/actions-memory.js` | 记忆的记住/提议/确认/编辑/替代/归档/恢复与设置更新 |
-| `host/actions-sessions.js` | v4：会话台账与关联、会话私有记忆、任务共享笔记、协作者、C 登记工作段与窄 B 内部动作、Fork 前缀识别与继承；v0.5：Hub 派发会话记录、Fork 人工确认来源、会话摘要候选 |
+| `host/actions-sessions.js` | v4：会话台账与关联、会话私有记忆、任务共享笔记、协作者、C 登记工作段与窄 B 内部动作、Fork 前缀识别与继承；v0.5：Hub 派发会话记录、Fork 人工确认来源、会话摘要候选；v0.6：记忆标题、按任务聚焦的摘要与手动会话摘要 |
 | `host/session-bridge.js` | v4 Host 事件接线：`agent/created` 注册 per-agent 记忆简报；`agent/pre-step` 记录用户轮次并刷新简报；`tools/result` 窄 B 兜底；镜像归档/恢复状态 |
 | `host/http.js` | 上述 HTTP 路由，接收 UI 请求并负责统一错误响应 |
-| `host/tools.js` | Agent 工具：`hub_board`、`hub_requirement`、`hub_task`、`hub_session`、`hub_memory`、`hub_module`、`hub_timeline`、`hub_history`、`hub_route`；`hub_task` / `hub_requirement` 暴露验收指引字段与面向人的写作约束，`hub_task` 支持任务笔记、协作者和批量 `archive_many` / `restore_many`，`hub_session` 处理私有记忆/共享/提议/摘要 |
+| `host/tools.js` | Agent 工具：`hub_board`、`hub_requirement`、`hub_task`、`hub_session`、`hub_memory`、`hub_module`、`hub_timeline`、`hub_history`、`hub_route`；`hub_task` / `hub_requirement` 暴露验收指引字段与面向人的写作约束，`hub_task` 支持任务笔记、协作者和批量 `archive_many` / `restore_many`，`hub_session` 处理私有记忆/共享/提议/摘要并暴露标题与写作规范 |
 | `host/index.js` | 插件组合：安装各动作、路由、工具和系统提示补充（提示中引导先 `hub_board`，派发建议用 `hub_route`） |
 | `tests/acceptance.test.mjs` | 验收指引 Host 回归（临时隔离 `DSH_HOME`，不读写真实数据）；`node tests/acceptance.test.mjs` 可复跑 |
 | `tests/v4.test.mjs` | v4 Host、会话桥、记忆权限、协作者、Fork 与事件接线回归；`node tests/v4.test.mjs` 可复跑 |
 | `tests/archive.test.mjs` | v0.4.2 需求归档联动、恢复边界、验收前提与独立归档隔离回归；`node tests/archive.test.mjs` 可复跑 |
 | `tests/v05.test.mjs` | v0.5 批量归档、Fork 手动父会话、Hub 派发会话台账、会话摘要候选、工具和系统提示回归；`node tests/v05.test.mjs` 可复跑 |
-| `tests/client.test.mjs` | 客户端纯函数回归：执行关系标签、编号展开、描述小节/列表解析、批量可选状态；`node tests/client.test.mjs` 可复跑 |
+| `tests/v06.test.mjs` | v0.6 会话私有记忆标题、自动/手动摘要结构、当前工作范围、旧记忆不改写与工具写作规范回归；`node tests/v06.test.mjs` 可复跑 |
+| `tests/client.test.mjs` | 客户端纯函数回归：执行关系标签、编号展开、描述小节/列表解析、记忆标题/预览/折叠判断、批量可选状态；`node tests/client.test.mjs` 可复跑 |
 
 ### 工作区解析
 
@@ -144,18 +145,18 @@
 | `hub_board` | 看板视图：`summary` / `tasks` / `requirements` / `memories` / `modules` / `events` / `task` / `requirement` / `memory`，支持状态、类型、模块、需求、级别、limit 过滤 |
 | `hub_requirement` | 需求动作：create / update / confirm / start / complete / hold / resume / cancel / reopen / archive / restore；字段新增 `acceptance_guide`（整体验收说明，空字符串清空）与 `acceptance_order`（任务 id 数组）；v0.4.2 起 `archive` 校验归档前提并联动归档其下任务，`restore` 只恢复随需求自动归档的任务 |
 | `hub_task` | 任务动作：create / update / claim / assign / dispatch_session / dispatch_subagent / attach / release / block / unblock / update_node / submit / accept / return / reopen / cancel / fail / retry / archive / restore / archive_many / restore_many / cleanup / checklist_add / checklist_toggle / checklist_remove / report_regression / set_acceptance / toggle_acceptance_step；字段新增 `acceptance_steps`（`{action, expect, note?}` 数组）、`acceptance_note`、`step_id`、`ids`（批量归档/恢复的任务 id 数组） |
-| `hub_session` | 会话私有记忆与协同：note / share / propose / summarize / task_note / add_collaborator / remove_collaborator；`summarize` 生成或复用会话私有的摘要候选，不自动共享或提议 |
+| `hub_session` | 会话私有记忆与协同：note / share / propose / summarize / task_note / add_collaborator / remove_collaborator；`note` 支持 `title`，工具描述要求私有笔记有短标题、按类型使用短小节和编号要点；`summarize` 生成或复用会话私有的摘要候选，不自动共享或提议 |
 | `hub_memory` | remember / propose / confirm / edit / supersede / archive / restore / search |
 | `hub_module` | list / create / update / archive / restore |
 | `hub_timeline` | 读取事件时间线（级别、类型、模块、任务/需求/记忆过滤） |
 | `hub_history` | 会话检索（关键词、limit、模块、时间范围、是否含归档会话、搜索字段） |
 | `hub_route` | 只读路由建议；可传 `task_id`，或草稿 `title/type/priority/size/module_id/requirement_id/tags`；返回 `workspace`、`target`、`suggestions`；不自动派发 |
 
-工具层 `compactPayload` 保留显式传入的空字符串，使文档中的“空字符串清空/解除关联”生效。`report_regression` 的 `task_id` 表示原任务；`set_acceptance` 使用 `task_id` + `acceptance_steps` / `acceptance_note`，`toggle_acceptance_step` 使用 `task_id` + `step_id`；`archive_many` / `restore_many` 使用 `ids`。`hub_task`/`hub_requirement` 描述与系统提示同步说明了验收指引字段、动作与锁定规则，v0.5 起还要求标题与说明面向没看过前文的读者、引用编号带对象标题或解释、多要点使用小节标题和编号列表。
+工具层 `compactPayload` 保留显式传入的空字符串，使文档中的“空字符串清空/解除关联”生效。`report_regression` 的 `task_id` 表示原任务；`set_acceptance` 使用 `task_id` + `acceptance_steps` / `acceptance_note`，`toggle_acceptance_step` 使用 `task_id` + `step_id`；`archive_many` / `restore_many` 使用 `ids`。`hub_task`/`hub_requirement` 描述与系统提示同步说明了验收指引字段、动作与锁定规则，v0.5 起还要求标题与说明面向没看过前文的读者、引用编号带对象标题或解释、多要点使用小节标题和编号列表。v0.6 起 `hub_session` 的 `title` 字段既用于私有笔记标题也用于项目候选标题，`content` 说明要求短小节与编号要点，`SESSION_MEMORY_GUIDE` 给出各类型的结构。
 
 ## 5. HTTP 接口
 
-- `GET /state`：返回 `{ ok, version: '0.5.0', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
+- `GET /state`：返回 `{ ok, version: '0.6.0', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
 - `POST /action`：`{ workspaceId, action, payload }`；需要请求头 `x-workspace-hub: 1`；返回完整状态加 `result`；动作名以 `module.`、`requirement.`、`task.`、`memory.`、`session.`、`settings.` 开头，对应 Host 方法（v0.3 的验收动作/字段保留；v0.4 新增 `task.add_note/add_collaborator/remove_collaborator` 与 `session.turn/ignore/add_memory/propose_memory/share_memory/register_task/auto_task/set_archived/resolve_fork`）。
 - `POST /search`：`{ workspaceId, query, limit?, fields?, module_id?, time_range?, from?, to?, include_archived? }`；需要请求头 `x-workspace-hub: 1`；`time_range` 为 `24h / 7d / 30d`（或 `all`）；若给出数值 `from` / `to`（毫秒时间戳，均为闭区间边界）则优先按 `eventTime` 范围过滤；`include_archived` 默认包含归档会话（传 `false` 排除），`fields` 限 `title / prompt / response / thinking / tool-call / tool-result`。返回命中条目（标题、cwd、时间、归档标记、`match` 的片段/字段/序号/高亮、`relations`：关联任务/需求/模块/记忆、`hasMore`、`complete`、`available`）。
 - `POST /backup`：需要 `x-workspace-hub: 1`；忽略请求体；返回 `{ ok: true, backup: { file, at, size } }`。
@@ -333,10 +334,9 @@
 
 ### 10.5 会话私有摘要候选
 
-- `SESSION_MEMORY_KINDS` 新增 `summary: 摘要`。`sessionSummaryContent` 读取本会话未归档的私有笔记（排除摘要自身，最多 8 条）和关联任务（最多 8 个），生成包含笔记、任务标题与状态、任务结果摘要的纯文本；每条笔记截断 280 字、结果截断 220 字，总长不超过 7800 字。内容只依赖记录本身，相同快照产生相同文本，便于去重。
-- `createSessionSummaryCandidate` 只在已有会话记录时工作；没有私有笔记也没有关联任务时，手动调用抛 `session/summary-empty`，自动调用则安静跳过。相同会话、相同内容的未归档 `summary` 会复用并返回 `already: true`；否则生成一条以本会话为所有者、`kind = summary`、可关联首个或任务触发时的关联任务、`autoSummary` 标记自动来源的新 SM。摘要不会自动共享到任务或创建项目候选。
-- `task.submit` 成功后，对执行者会话调用自动摘要；失败只追加 warning，不阻塞提交。返回 `sessionSummary`（包含 memory、created、already）。`session.summarize` / `hub_session action=summarize` 供手动生成或刷新；仍使用本会话私有记忆的共享、提议项目候选和确认流程。
-- 客户端右侧会话面板增加“生成摘要候选”按钮，自动摘要显示“自动摘要”标签；摘要内容仍作为普通会话私有记忆卡片显示、可共享或提议。
+- v0.5 首次加入 `summary` 类型、任务提交时自动生成摘要、手动 `summarize` 与相同内容复用。初版会把本会话全部未归档私有笔记（最多 8 条、每条截断 280 字）和关联任务（最多 8 个、各带结果摘要）拼成一段纯文本，总长最多 7800 字；卡片直接输出原始文本，换行没有保留。这套内容与展示方式已由 v0.6 第 11 节替代。
+- 仍然保留的规则：`SESSION_MEMORY_KINDS` 包含 `summary: 摘要`；`createSessionSummaryCandidate` 只在已有会话记录时工作；没有私有笔记也没有关联任务时，手动调用抛 `session/summary-empty`，自动调用安静跳过；相同会话、相同内容的未归档 `summary` 复用并返回 `already: true`；摘要不自动共享到任务或创建项目候选，仍走原有共享、提议与用户确认流程。
+- `task.submit` 成功后对执行者会话调用自动摘要，失败只追加 warning，不阻塞提交，返回 `sessionSummary`。`session.summarize` / `hub_session action=summarize` 供手动生成或刷新。
 
 ### 10.6 任务与需求说明：面向人、编号解释与编号列表
 
@@ -347,8 +347,45 @@
 
 ### 10.7 验证与边界
 
-- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/client.test.mjs`：15/15；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
+- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/v06.test.mjs`：26/26；`node tests/client.test.mjs`：24/24；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
 - `tests/v05.test.mjs` 覆盖批量归档/恢复的原子校验、幂等与标记清理；Fork 人工确认与之后不同步；Hub 派发会话台账与窄 B 跳过；提交自动摘要、手动复用、空会话拒绝；工具 schema、可读性说明和系统提示。
-- `tests/client.test.mjs` 通过 `vm` 加载 `client.js` 的插件工厂，访问纯函数测试钩子；覆盖执行关系标签、对象清单解析与去重、小节/编号列表解析与边界、批量可选状态。这个测试钩子只是内部纯函数导出，DSH 加载器会忽略它。
+- `tests/client.test.mjs` 通过 `vm` 加载 `client.js` 的插件工厂，访问纯函数测试钩子；覆盖执行关系标签、对象清单解析与去重、小节/编号列表解析与边界、会话记忆标题/预览/折叠判断、批量可选状态。这个测试钩子只是内部纯函数导出，DSH 加载器会忽略它。
 - 实机观察：运行中的 DSH 会话右侧任务面板已显示新的执行关系标签（“曾任执行者”“执行中”）和“生成摘要候选”按钮；为避免影响正在运行的会话，未在该面板点击或改变任务。批量归档界面、说明渲染与 Fork/摘要面板的完整点击仍以客户端纯函数测试、Host 测试和代码检查为主。
 - **明确边界**：摘要候选是确定性整理，不是模型改写；批量操作只作用于当前筛选下已勾选的任务，页面刷新后选择不保留；Fork 手动来源只能做一次，不能更换已确认的父会话；Hub 派发子代理不进入普通会话台账；说明解析不是完整 Markdown 渲染器，历史记录不会被批量改写。
+
+## 11. v0.6 会话私有记忆规范化
+
+### 11.1 标题与写作格式
+
+- 会话私有记忆新增可选 `title`，只保存在 `sessionMemories` 的记录中，不改变 SQLite schema。`session.add_memory` 接受 `title`（最多 120 字）；没有标题时由 Host 推导后写入：已关联任务的 `summary` 用“任务摘要：<任务标题>”，其他记忆取内容第一个有意义短句（最多 48 字）。旧记录不回填、不重写。
+- `HubService.sessionMemoryTitle(state, memory)` 为旧记录在读取时推导标题；记忆简报会显示“编号 + 类型 + 标题 + 内容摘要”。Fork 复制时沿用原有浅拷贝，标题随记忆一起成为子会话的可写副本。项目记忆提议的兜底标题改用该推导结果，而不是原内容的 32 字截断。
+- 类型与推荐结构：`finding` 写结论 / 依据 / 影响；`decision` 写决定 / 原因 / 影响；`todo` 写要做 / 条件 / 下一步；`question` 写问题 / 已知 / 待确认；`note` 写短标题和 2–3 个要点；`summary` 固定用“本轮概要 / 关键点 / 下一步”。工具描述 `SESSION_MEMORY_GUIDE`、`hub_session` 的 `title/content` 字段说明和系统提示都要求使用短标题、短小节、编号要点，避免用一大段文字堆事实。
+
+### 11.2 自动摘要聚焦本次任务，手动摘要聚焦当前工作
+
+- `sessionSummaryContent(state, sessionId, opts)` 返回 `{ title, content, targetTaskId }`，正文统一为：
+  - `本轮概要`：任务或会话当前状态、最近结果与改动。
+  - `关键点`：验证信息、非待办类私有笔记（标题 + 类型 + 内容摘要）等。
+  - `下一步`：任务结果里的下一步、风险/待确认、待办类笔记或当前任务的状态动作。
+  - 三个小节各自使用 `1. 2. 3.` 编号行，总长度不超过 2000 字。
+- **任务提交摘要**（`targetTaskId` 由 `task.submit` 传入）：标题为“任务摘要：<任务标题>”。只纳入目标任务；关键点最多包含验证信息和两条笔记，来源优先是与本次任务关联的笔记，不足时补“任务开始之后写下”的未归属任务笔记（避免带入更早的旧笔记）；不纳入其他任务的结果或笔记。下一步来自任务结果的 `nextSteps`、`risks` 和本次选中的待办笔记。
+- **手动会话摘要**：优先取未归档且未结束（非 `done` / `cancelled` / `failed`）的关联任务，按更新时间最多三个；没有未结束任务时取最近未归档任务（最多两个），再没有则取最近任务。摘要注意点只取属于这些任务或未归属任务的近期笔记（最多三条）。标题为“会话摘要：<主任务标题>”，没有主任务时使用有意义的会话标题，最后退回“当前工作”。
+- `createSessionSummaryCandidate` 仍只在已有会话记录时工作；内容相同且未归档的 `summary` 复用，返回 `already: true`。没有可总结内容时，手动调用抛 `session/summary-empty`，自动调用安静跳过。自动摘要和手动摘要因为覆盖范围不同，通常会是两条不同候选；同一手动模式重复生成仍复用。摘要仍不自动共享或提议，`targetTaskId` 指向主任务或本次提交任务。
+- 自动摘要在 `task.submit` 成功后生成，失败只追加 warning，不阻塞提交；`session.summarize` / `hub_session action=summarize` 生成手动会话摘要。`v0.5` 的任务提交时自动生成规则保留，只替换了内容和范围。
+
+### 11.3 卡片、折叠与项目记忆提议弹窗
+
+- 客户端新增共享的 `SessionMemoryCard`，会话记录页签和右侧会话任务面板都用它。卡片顺序是：标题 → 类型/编号/自动摘要/关联/共享/候选标签 → 重点预览或展开后的正文 → 共享、提议、只读提示和展开按钮。
+- 标题优先使用保存的 `title`；没有时 `sessionMemoryTitle(memory, task)` 按“关联任务标题 → 内容首句 → 会话摘要/会话记忆”推导。预览 `sessionMemoryPreview` 跳过小节标题，拼接第一段和编号条目，并限制长度。
+- 内容超过 260 字或解析出多于两个内容块时默认折叠，只显示最多三行预览和“展开全文”；展开后使用 `StructuredDescription`，因此换行、编号列表和加粗能正确显示。短笔记直接显示全文，不出现折叠按钮。“自动摘要”是标签，不改变记忆的私有性。
+- 右侧“提议为项目记忆”不再直接提交：点击先打开可编辑弹窗，预填标题（推导或保存的标题）、类型、范围、模块和内容。用户可修改标题、类型、内容、选择工作区/模块范围后再提交；`session.propose_memory` 仍只创建 `candidate`，必须在记忆页确认才生效。弹窗中的修改只用于项目候选，不反写原始私有记忆。
+- 新增私有笔记弹窗增加标题输入、类型选择和各类型写作提示；保存时把 `title` 与 `kind` 传给 `session.add_memory`。共享到任务、项目候选确认和私有性规则不变。
+- `parseDescriptionBlocks` 的已知小节词扩展了“本轮概要、关键点、下一步、结论、依据、影响、决定、原因、待办、条件、问题、已知、待确认”；这些词只作为小节标题识别，不引入新的富文本格式。
+
+### 11.4 验证与边界
+
+- `tests/v06.test.mjs`：26/26 通过。覆盖手动笔记标题与首句推导、会话简报展示标题、任务提交摘要的标题/三段结构/任务与结果/验证与待办/排除旧任务与旧笔记/排除更早的未归属笔记/长度上限/私有性、手动摘要的当前任务范围/排除归档历史/同内容复用、旧记忆不改写与读取时推导标题，以及 `hub_session` 工具描述、字段说明和系统提示的新规范。
+- `tests/client.test.mjs`：24/24 通过。新增覆盖摘要小节和编号列表解析、旧摘要按关联任务推导标题、手动记忆按首句推导、保存标题优先、预览跳过小标题和旧摘要的泛化开头、长内容和多小节触发折叠；并用轻量 React 替身实际调用 `SessionMemoryCard`，验证折叠态只出现标题/预览/展开按钮，点击后出现结构化正文和收起按钮。
+- `tests/v05.test.mjs`：31/31 通过。v0.6 后，任务提交摘要和手动会话摘要是不同范围；该测试改为验证手动摘要会创建独立的会话摘要并在再次手动生成时复用，仍验证空会话报错和摘要私有性。其余回归：`tests/acceptance.test.mjs` 56/56、`tests/v4.test.mjs` 58/58、`tests/archive.test.mjs` 27/27。
+- **真实库核对**：重载插件后提交 T-19、T-20，真实库为当前会话新生成 SM-05（949 字，关联 T-19）和 SM-06（836 字，关联 T-20），两条都保存了“任务摘要：…”标题、按“本轮概要 / 关键点 / 下一步”编号，且不包含旧任务或旧笔记；旧 SM-03（1911 字）、SM-04（2069 字）仍没有存储标题，内容与长度保持不变。该核对只读查询 SQLite，没有改写旧记录。
+- **边界**：摘要仍是确定性整理而非模型改写；自动摘要最多选两条笔记，手动摘要最多选三条，篇幅有上限，重要细节可能仍需看任务结果或私有笔记原文。旧自动摘要的长内容不会被改写，只是默认折叠并通过推导标题显示；没有一键自动归档旧摘要。提议弹窗中的修改不会回写私有记忆，也不会自动确认候选。`SessionMemoryCard` 的组件替身测试能验证折叠/展开渲染，但完整浏览器级 E2E 尚未建立；运行中的 DSH 窗口当时停在另一个工作区的会话上，未在实机逐项点击新卡片与提议弹窗，因此本轮实机侧只完成了真实库摘要结果核对与代码检查。

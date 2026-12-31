@@ -38,6 +38,7 @@ function compactPayload(args, keys) {
 }
 
 const READABLE_GUIDE = 'Write titles, descriptions and acceptance for a person who has not seen the prior context: say why it matters, what outcome is wanted and what done looks like. For a description with several points, use short section headings (for example 任务目标, 背景描述, 功能描述) and put each point on its own numbered line (1., 2., 3.). Do not use bare ids (such as R-01 or T-07), version labels or internal nicknames instead of an explanation; when citing an id, include the object title or a short plain-language note.';
+const SESSION_MEMORY_GUIDE = 'Private-note format: give every note a short readable title and structure the content instead of one long paragraph. Use short section headings and numbered lines. Patterns: finding = conclusion / evidence / impact; decision = decision / reason / impact; todo = action / condition / next step; question = question / known facts / what needs confirming; note = 2-3 key points; summary = 本轮概要 / 关键点 / 下一步. Focus on the current work; a task-submit summary covers the submitted task and its relevant notes/results, and a manual summarize covers current or recent tasks and recent notes, never a dump of all old tasks. A proposed project memory is only a candidate until the user confirms it.';
 
 export function registerTools(ctx, service) {
   const tools = [];
@@ -224,15 +225,15 @@ export function registerTools(ctx, service) {
     makeTool({
       name: 'hub_session',
       description:
-        'Work with the current session\'s private memory and task collaboration. Actions: note (save a private session memory; content required, optional kind finding|decision|todo|question|note|summary and task_id), share (share private memory id to a task; only an executor or collaborator can share; task_id defaults to the note target), propose (turn private memory id into a project-memory candidate; kind/title/content/scope/module_id optional; candidate needs user confirmation), summarize (create a session-private summary candidate from this session\'s private notes and linked tasks; it is not shared or proposed automatically and reuses an existing identical candidate), task_note (append a shared task note; task_id and content required; executor/collaborator only), add_collaborator / remove_collaborator (task_id and session_id; user or current executor only). A collaborator can add shared notes but cannot change task status or submit results. Fork children inherit private memory as a writable copy and task relations read-only; they must not be treated as executor.',
+        'Work with the current session\'s private memory and task collaboration. Actions: note (save a private session memory; content required, optional title, kind finding|decision|todo|question|note|summary, and task_id), share (share private memory id to a task; only an executor or collaborator can share; task_id defaults to the note target), propose (turn private memory id into a project-memory candidate; kind/title/content/scope/module_id optional; edits to title/content are allowed; candidate needs user confirmation), summarize (create a session-private summary candidate; a submission-time summary focuses on that task, while a manual summarize focuses on current or recent tasks and recent notes; it is not shared or proposed automatically and reuses an existing identical candidate), task_note (append a shared task note; task_id and content required; executor/collaborator only), add_collaborator / remove_collaborator (task_id and session_id; user or current executor only). A collaborator can add shared notes but cannot change task status or submit results. Fork children inherit private memory as a writable copy and task relations read-only; they must not be treated as executor. ' + SESSION_MEMORY_GUIDE,
       properties: {
         action: prop('string', 'note | share | propose | summarize | task_note | add_collaborator | remove_collaborator'),
         id: prop('string', 'Session memory id (SM-01 …) for share/propose.'),
         task_id: prop('string', 'Task id (T-01 …) for share/propose/task_note/collaborator actions.'),
         session_id: prop('string', 'Target session for add_collaborator/remove_collaborator.'),
-        content: prop('string', 'Memory or shared note content.'),
+        content: prop('string', 'Memory or shared note content. For a private note, use short section headings and numbered points instead of one long paragraph.'),
         kind: prop('string', 'Session memory kind for note (finding|decision|todo|question|note|summary) or project memory kind for propose (convention|decision|architecture|pitfall|summary).'),
-        title: prop('string', 'Project-memory candidate title for propose.'),
+        title: prop('string', 'Short readable title for a private note (recommended; defaults from the content) or the project-memory candidate title for propose.'),
         scope: prop('string', 'For propose: workspace (default) or module.'),
         module_id: prop('string', 'Module id when propose scope=module.'),
       },
