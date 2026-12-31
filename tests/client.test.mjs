@@ -193,6 +193,9 @@ check('shared-note helpers preserve legacy visibility and derive sources for old
   && test.taskNoteSource({ authorRole: 'user' }) === 'user'
   && test.taskNoteVisibility({ visibility: 'pending' }) === 'pending' && test.taskNoteVisibility({ visibility: 'unknown' }) === 'visible');
 check('shared-note status/source labels cover visible, pending, confirmed, hidden and fallback', test.TASK_NOTE_VIS.pending.label === '待确认' && test.TASK_NOTE_VIS.confirmed.label === '已确认' && test.TASK_NOTE_VIS.hidden.label === '不共享' && test.TASK_NOTE_SRC['submit-fallback'] === '提交兜底' && test.TASK_NOTE_SRC.ai === 'AI 主动');
+check('shared note cards show TN ids and memory ids use a clearly visible badge', source.includes("title: '共享笔记编号' }, n.id)")
+  && source.includes("title: '会话私有记忆编号'")
+  && source.includes('.wh-mem-id { font-family: var(--wh-mono); font-size: 10px; color: var(--wh-text2); background: var(--wh-soft); border: 1px solid var(--wh-line);'));
 check('task detail and inbox source expose shared-note review controls', /task\.confirm_note/.test(source) && /task\.reject_note/.test(source) && /'note-review'/.test(source) && /待确认共享笔记/.test(source) && /已确认共享笔记/.test(source));
 
 const collabState = {
@@ -236,6 +239,17 @@ check('pending invite and watch helpers only surface active records for the targ
   && test.collaborationWatchingForSession(collabState, 's2').length === 0
   && test.taskPendingInvites(collabState.tasks[0]).length === 1 && test.taskWatchingWatches(collabState.tasks[0]).length === 1);
 check('collaboration status labels distinguish pending, accepted and ended states', test.COLLAB_INVITE_STATUS.pending.label === '待回复' && test.COLLAB_INVITE_STATUS.declined.label === '已拒绝' && test.COLLAB_INVITE_STATUS.left.label === '已退出' && test.COLLAB_WATCH_STATUS.watching.label === '待协同' && test.COLLAB_WATCH_STATUS.cancelled.label === '已取消');
+const inviteHistory = test.collaborationInviteHistory({ collaborationInvites: [
+  { id: 'INV-2', sessionId: 's2', status: 'pending', invitedAt: '2026-01-04T00:00:00Z' },
+  { id: 'INV-1', sessionId: 's2', status: 'accepted', acceptedMode: 'invite', invitedAt: '2026-01-01T00:00:00Z', respondedAt: '2026-01-03T00:00:00Z' },
+  { id: 'INV-3', sessionId: 's3', status: 'declined', invitedAt: '2026-01-02T00:00:00Z', respondedAt: '2026-01-02T01:00:00Z' },
+] });
+check('invite history keeps accepted invites, excludes pending ones and sorts by latest response', inviteHistory.length === 2 && inviteHistory[0].id === 'INV-1' && inviteHistory[0].status === 'accepted' && inviteHistory[1].id === 'INV-3', inviteHistory.map((i) => i.id));
+check('task detail renders invite history with inviter, invitee, reason and accepted outcome', /collaborationInviteHistory\(task\)/.test(source)
+  && /'邀请记录'/.test(source) && /'邀请人：'/.test(source) && /被邀请人：/.test(source) && /'原因：'/.test(source)
+  && /'接受邀请，成为协作者'/.test(source) && /'直接加入，成为协作者'/.test(source)
+  && /'由 ' \+ inviter \+ ' 邀请加入'/.test(source) && /'由 ' \+ inviter \+ ' 直接加入'/.test(source)
+  && /' · 说明：'/.test(source));
 
 check('ended tasks and requirements are history while active targets stay current', test.sessionLinkHistory({ targetType: 'task' }, { status: 'done' }) && test.sessionLinkHistory({ targetType: 'task' }, { status: 'failed' }) && test.sessionLinkHistory({ targetType: 'requirement' }, { status: 'cancelled' }) && test.sessionLinkHistory({ targetType: 'task' }, { status: 'active', archivedAt: 'x' }) && test.sessionLinkHistory({ targetType: 'task' }, null) && !test.sessionLinkHistory({ targetType: 'task' }, { status: 'in_progress' }) && !test.sessionLinkHistory({ targetType: 'requirement' }, { status: 'active' }));
 const linkIdx = {

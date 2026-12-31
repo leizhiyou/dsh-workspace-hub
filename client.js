@@ -170,7 +170,8 @@ window.__ModuleLoader__.load({
       .wh-dot.muted { background: var(--wh-muted); }
       .wh-dot.hollow { background: transparent; border: 1px solid var(--wh-amber); }
       .wh-claim-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; border: 1px dashed color-mix(in srgb, var(--wh-amber) 55%, transparent); background: var(--wh-amber-soft); color: var(--wh-amber-text); font-size: 10px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
-      .wh-t-id, .wh-mem-id { font-family: var(--wh-mono); font-size: 9.5px; color: var(--wh-muted); flex-shrink: 0; white-space: nowrap; }
+      .wh-t-id { font-family: var(--wh-mono); font-size: 9.5px; color: var(--wh-muted); flex-shrink: 0; white-space: nowrap; }
+      .wh-mem-id { font-family: var(--wh-mono); font-size: 10px; color: var(--wh-text2); background: var(--wh-soft); border: 1px solid var(--wh-line); padding: 1px 5px; border-radius: 4px; flex-shrink: 0; white-space: nowrap; line-height: 1.4; }
       .wh-req-id { font-family: var(--wh-mono); font-size: 9.5px; color: var(--wh-purple-text); background: var(--wh-purple-soft); padding: 1px 5px; border-radius: 4px; flex-shrink: 0; white-space: nowrap; }
       .wh-caret { width: 14px; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; color: var(--wh-muted); flex-shrink: 0; }
       .wh-muted { color: var(--wh-muted); font-size: 11px; }
@@ -1329,6 +1330,12 @@ window.__ModuleLoader__.load({
     }
     function taskPendingInvites(task) {
       return asArray(task && task.collaborationInvites).filter((invite) => invite.status === 'pending');
+    }
+    function collaborationInviteHistory(task) {
+      return asArray(task && task.collaborationInvites)
+        .filter((invite) => invite && invite.status !== 'pending')
+        .slice()
+        .sort((a, b) => String(b.respondedAt || b.invitedAt || '').localeCompare(String(a.respondedAt || a.invitedAt || '')));
     }
     function taskWatchingWatches(task) {
       return asArray(task && task.collaborationWatches).filter((watch) => watch.status === 'watching');
@@ -3710,11 +3717,7 @@ window.__ModuleLoader__.load({
       const progressActive = !task.archivedAt && ['assigned', 'in_progress', 'blocked'].includes(task.status);
       const dispatchMode = state.dispatchMode || 'suggest';
       const dispatchModeLabel = DISPATCH_MODE_LABELS[dispatchMode] || dispatchMode;
-      const collabHistory = asArray(task.collaborationInvites)
-        .filter((i) => ['declined', 'withdrawn', 'left', 'removed'].includes(i.status))
-        .slice()
-        .sort((a, b) => String(b.respondedAt || b.invitedAt || '').localeCompare(String(a.respondedAt || a.invitedAt || '')))
-        .slice(0, 5);
+      const collabHistory = collaborationInviteHistory(task);
       const collabCandidates = collaborationCandidateList(state, task, sessions).filter((c) => c.status === 'available');
       const taskEvents = asArray(state && state.events).filter((e) => e.taskId === task.id).slice().sort(sortByAtDesc).slice(0, 8);
       const hasResources = !!((task.worktree && !task.worktree.cleanedAt) || (ex && ex.createdByHub && !ex.archived));
@@ -3872,11 +3875,19 @@ window.__ModuleLoader__.load({
           h('span', { className: 'wh-collab-person' }, h(Dot, { tone: 'run' }), '执行者', h('b', {}, execSessionId ? (ex.label || shortId(execSessionId)) : '暂无')),
           collaborators.length === 0
             ? h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '暂无协作者')
-            : collaborators.map((c) => h('span', { key: c.sessionId, className: 'wh-collab-person', title: c.sessionId },
-                h(Dot, { tone: 'purple' }), '协作者', h('b', {}, sessionLabelOf(c.sessionId)),
-                h('span', { className: 'wh-muted', style: { fontSize: '9.5px' } }, c.mode === 'direct' ? '直接加入' : '邀请加入'),
-                h('button', { type: 'button', title: '移出协作者', 'aria-label': '移出协作者', disabled: busy, onClick: () => act('task.remove_collaborator', { task_id: task.id, session_id: c.sessionId }, '已移出协作者') }, '×'),
-              )),
+            : collaborators.map((c) => {
+                const invite = asArray(task.collaborationInvites).find((i) => i.id === c.inviteId)
+                  || asArray(task.collaborationInvites).slice().reverse().find((i) => i.sessionId === c.sessionId && i.status === 'accepted');
+                const inviter = invite ? (invite.invitedByLabel || (invite.invitedBy ? sessionLabelOf(invite.invitedBy) : '用户')) : '';
+                const joinedVia = c.mode === 'direct'
+                  ? (inviter ? '由 ' + inviter + ' 直接加入' : '直接加入')
+                  : (inviter ? '由 ' + inviter + ' 邀请加入' : '邀请加入');
+                return h('span', { key: c.sessionId, className: 'wh-collab-person', title: c.sessionId },
+                  h(Dot, { tone: 'purple' }), '协作者', h('b', {}, sessionLabelOf(c.sessionId)),
+                  h('span', { className: 'wh-muted', style: { fontSize: '9.5px' } }, joinedVia),
+                  h('button', { type: 'button', title: '移出协作者', 'aria-label': '移出协作者', disabled: busy, onClick: () => act('task.remove_collaborator', { task_id: task.id, session_id: c.sessionId }, '已移出协作者') }, '×'),
+                );
+              }),
         ),
         pendingCollabInvites.length > 0
           ? h(React.Fragment, null,
@@ -3887,7 +3898,7 @@ window.__ModuleLoader__.load({
                   h('b', { className: 'wh-collab-row-title' }, sessionLabelOf(inv.sessionId)),
                   h('span', { className: 'wh-muted', style: { marginLeft: 'auto', fontSize: '9.5px' } }, fmtDateTime(inv.invitedAt)),
                 ),
-                h('div', { className: 'wh-collab-row-meta' }, '邀请方：' + (inv.invitedByLabel || '用户') + ' · 原因：' + (inv.reason || '未填写') + (inv.source === 'auto' ? ' · 待协同自动补发' : '')),
+                h('div', { className: 'wh-collab-row-meta' }, '邀请方：' + (inv.invitedByLabel || '用户') + ' · 被邀请人：' + sessionLabelOf(inv.sessionId) + ' · 原因：' + (inv.reason || '未填写') + (inv.source === 'auto' ? ' · 待协同自动补发' : '')),
                 task.archivedAt ? null : h('div', { className: 'wh-collab-row-actions' },
                   h('button', { type: 'button', className: 'wh-btn xs primary', disabled: busy, onClick: () => act('task.accept_invite', { task_id: task.id, invite_id: inv.id, session_id: inv.sessionId }, '已接受协同邀请') }, '接受'),
                   h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => setDlg({ type: 'decline-invite', invite: inv }) }, '拒绝…'),
@@ -3917,12 +3928,35 @@ window.__ModuleLoader__.load({
             )
           : null,
         collabHistory.length > 0
-          ? h('div', { className: 'wh-collab-list', style: { marginTop: '7px' } },
-              collabHistory.map((inv) => h('div', { key: inv.id, className: 'wh-collab-row history' },
-                h(Chip, { tone: (COLLAB_INVITE_STATUS[inv.status] || {}).tone || 'muted' }, (COLLAB_INVITE_STATUS[inv.status] || {}).label || inv.status),
-                h('span', {}, sessionLabelOf(inv.sessionId)),
-                h('span', { className: 'wh-muted' }, (inv.acceptedMode === 'direct' ? '直接加入' : inv.source === 'auto' ? '自动补发' : '主动邀请') + (inv.responseReason ? ' · ' + inv.responseReason : '') + ' · ' + fmtDateTime(inv.respondedAt || inv.invitedAt)),
-              )),
+          ? h('div', { className: 'wh-collab-history' },
+              h('div', { className: 'wh-collab-subhead' },
+                h('b', {}, '邀请记录'), h('span', {}, String(collabHistory.length)),
+                h('span', { style: { marginLeft: 'auto' } }, '保留邀请人、被邀请人、原因与结果'),
+              ),
+              h('div', { className: 'wh-collab-list' },
+                collabHistory.map((inv) => {
+                  const statusInfo = COLLAB_INVITE_STATUS[inv.status] || { tone: 'muted', label: inv.status || '记录' };
+                  const inviter = inv.invitedByLabel || (inv.invitedBy ? sessionLabelOf(inv.invitedBy) : '用户');
+                  const invitee = sessionLabelOf(inv.sessionId);
+                  const result = inv.status === 'accepted'
+                    ? (inv.acceptedMode === 'direct' ? '直接加入，成为协作者' : '接受邀请，成为协作者')
+                    : inv.status === 'declined' ? '拒绝邀请'
+                    : inv.status === 'withdrawn' ? '邀请被撤回'
+                    : inv.status === 'left' ? '协作者退出'
+                    : inv.status === 'removed' ? '被移出协同'
+                    : '';
+                  const channel = inv.source === 'auto' ? '待协同自动补发' : (inv.source === 'direct' ? '直接加入' : '主动邀请');
+                  return h('div', { key: inv.id, className: 'wh-collab-row history' },
+                    h('div', { className: 'wh-collab-row-top' },
+                      h(Chip, { tone: statusInfo.tone }, statusInfo.label),
+                      h('b', { className: 'wh-collab-row-title' }, inviter + ' → ' + invitee),
+                      h('span', { className: 'wh-muted', style: { marginLeft: 'auto', fontSize: '9.5px' } }, inv.id + ' · ' + fmtDateTime(inv.respondedAt || inv.invitedAt)),
+                    ),
+                    h('div', { className: 'wh-collab-row-meta' }, '邀请人：' + inviter + ' · 被邀请人：' + invitee + (result ? ' · 结果：' + result : '')),
+                    h('div', { className: 'wh-collab-row-meta' }, '原因：' + (inv.reason || '未填写') + ' · ' + channel + (inv.responseReason ? ' · 说明：' + inv.responseReason : '')),
+                  );
+                }),
+              ),
             )
           : null,
         collabProgressNode,
@@ -3948,6 +3982,7 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'wh-collab-note-top' },
                     h(Chip, { tone: n.authorRole === 'executor' ? 'accent' : n.authorRole === 'user' ? undefined : 'purple' }, roleLabelOf(n.authorRole)),
                     h('b', {}, n.authorSessionId ? '会话 ' + shortId(n.authorSessionId) : (n.authorLabel || '用户')),
+                    h('span', { className: 'wh-mem-id', title: '共享笔记编号' }, n.id),
                     n.fromSessionMemoryId ? h('span', { style: { fontFamily: 'var(--wh-mono)' } }, '← ' + n.fromSessionMemoryId) : null,
                     h(Chip, { tone: visInfo.tone }, visInfo.label),
                     h('span', { className: 'wh-muted' }, TASK_NOTE_SRC[source] || source),
@@ -7346,7 +7381,7 @@ window.__ModuleLoader__.load({
                             task,
                             meta: [
                               h(Chip, { key: 'kind', tone: 'purple' }, SESSION_MEM_KINDS[m.kind] || m.kind || '笔记'),
-                              h('span', { key: 'id', style: { fontFamily: 'var(--wh-mono)', fontSize: '10px', color: 'var(--wh-muted)' } }, m.id),
+                              h('span', { key: 'id', className: 'wh-mem-id', title: '会话私有记忆编号' }, m.id),
                               m.autoSummary ? h(Chip, { key: 'auto', tone: 'good', title: '任务提交或手动生成时由系统整理的摘要' }, '自动摘要') : null,
                               m.inheritedFrom ? h(Chip, { key: 'inherited', tone: 'amber' }, '继承自 ' + shortId(m.inheritedFrom)) : null,
                               m.targetTaskId ? h('span', { key: 'target', className: 'wh-muted' }, '关联 ' + m.targetTaskId) : null,
@@ -8639,7 +8674,7 @@ window.__ModuleLoader__.load({
           task,
           meta: [
             h(Chip, { key: 'kind', tone: 'purple' }, SESSION_MEM_KINDS[m.kind] || m.kind || '笔记'),
-            h('span', { key: 'id', style: { fontFamily: 'var(--wh-mono)', fontSize: '10px', color: 'var(--wh-muted)' } }, m.id),
+            h('span', { key: 'id', className: 'wh-mem-id', title: '会话私有记忆编号' }, m.id),
             m.autoSummary ? h(Chip, { key: 'auto', tone: 'good', title: '系统按当前任务或会话整理的私有摘要' }, '自动摘要') : null,
             m.inheritedFrom ? h(Chip, { key: 'inherited', tone: 'amber' }, '继承自 ' + shortId(m.inheritedFrom)) : null,
             m.targetTaskId ? h('span', { key: 'target', className: 'wh-v4-em' }, '关联 ' + m.targetTaskId) : null,
@@ -9043,6 +9078,7 @@ window.__ModuleLoader__.load({
         taskNoteVisibility,
         taskNoteSource,
         taskPendingInvites,
+        collaborationInviteHistory,
         taskWatchingWatches,
         collaborationPendingForSession,
         collaborationWatchingForSession,

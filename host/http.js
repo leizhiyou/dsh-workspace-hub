@@ -53,7 +53,7 @@ export function installHttpRoute(ctx, service) {
           if (!workspaceId) {
             return sendJson(res, 200, {
               ok: true,
-              version: '0.8.1',
+              version: '0.8.2',
               workspaces: service.managedWorkspaces(),
               allWorkspaces: service.listWorkspaces(),
             });
