@@ -96,9 +96,9 @@ const addCollaborators = async (taskId) => {
 };
 const submit = (taskId) => call('task.submit', {
   id: taskId,
-  result_summary: '完成任务并验证了主流程',
-  result_changes: '修改了导出模块',
-  result_tests: 'tests pass',
+  result_summary: '完成任务并验证了主流程。补充了交接说明。',
+  result_changes: '修改了导出模块；补充回滚脚本。',
+  result_tests: 'tests pass；手工验证通过。',
   result_risks: '无已知风险',
   result_next: '上线后观察一次',
 }, agent1);
@@ -149,6 +149,11 @@ check('submitting without a visible shared note creates a result-and-handoff fal
   && fallback.content.includes('## 结果') && fallback.content.includes('## 交接') && fallback.content.includes('完成任务并验证了主流程')
   && fallback.content.includes('改动：修改了导出模块') && fallback.content.includes('验证：tests pass'), fallback);
 check('the fallback is logged as an automatic note event', current.events.some((e) => e.action === 'note-fallback' && e.taskId === t2));
+check('task memory uses the confirmed labelled sections with one point per line', tm2.content.startsWith('## 结果\n1. 完成任务并验证了主流程。\n2. 补充了交接说明。')
+  && tm2.content.includes('## 改动\n1. 修改了导出模块\n2. 补充回滚脚本。')
+  && tm2.content.includes('## 验证\n1. tests pass\n2. 手工验证通过。')
+  && tm2.content.includes('## 遗留\n1. 风险：无已知风险\n2. 下一步：上线后观察一次')
+  && tm2.content.includes('## 协作笔记'), tm2.content);
 check('task memory gains a 协作笔记 section containing the fallback but not the pending note', Boolean(tm2) && tm2.content.includes('## 协作笔记') && tm2.content.includes(fallback.id) && tm2.content.includes('完成任务并验证了主流程')
   && !tm2.content.includes('SECRET-PENDING-T2') && tm2.details?.sharedNoteIds?.includes(fallback.id), tm2 && tm2.content.slice(0, 600));
 const confirmAfterSubmit = await call('task.confirm_note', { task_id: t2, note_id: t2Pending.id }, agent1);

@@ -161,6 +161,24 @@ export function taskNoteVisibleToSession(note, role, sessionId) {
   return author;
 }
 
+/** Split a field into one-point-per-line text. Newlines, list markers and sentence endings are respected. */
+export function splitPointLines(value) {
+  const text = String(value ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!text) return [];
+  const out = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const stripped = line.replace(/^\s*(?:[-*•·]|\d+(?:\.\d+)*[.)、]?)\s+/, '');
+    if (!stripped) continue;
+    for (const part of stripped.split(/(?<=[。！？；;])\s*/)) {
+      const point = part.trim().replace(/[；;]$/, '');
+      if (point) out.push(point);
+    }
+  }
+  return out;
+}
+
 export class HubError extends Error {
   constructor(message, code = 'HUB_ERROR', status = 400) {
     super(message);

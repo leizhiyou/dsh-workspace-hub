@@ -6,6 +6,7 @@ import {
   HubError,
   nowIso,
   isClosedStatus,
+  splitPointLines,
 } from './constants.js';
 
 function clean(value) {
@@ -46,9 +47,14 @@ function parseAcceptanceOrderInput(value) {
   return out;
 }
 
-const SUMMARY_MAX_TASK_RESULTS = 3;
-const SUMMARY_MAX_KEY_POINTS = 4;
 const SUMMARY_MAX_LEFTOVERS = 6;
+const SUMMARY_DESCRIPTION_HEADINGS = /^(背景描述|任务目标|完成后的样子|功能描述|功能要求|需求背景|目标与背景|本轮范围|实现范围|范围|验收要点|完成后的体验)$/;
+const DECISION_SECTION_LABELS = {
+  decision: ['决定', '原因', '影响与边界'],
+  convention: ['规则', '适用', '例外'],
+  architecture: ['结构', '约束', '取舍'],
+  pitfall: ['现象', '原因', '规避'],
+};
 
 function clipSummary(value, max) {
   const text = String(value || '').replace(/\s+/g, ' ').trim();
@@ -70,6 +76,113 @@ function summaryGist(value, max) {
       .replace(/`([^`]+)`/g, '$1'),
     max,
   );
+}
+
+/** Put each requirement-description section on its own heading so the summary stays scannable. */
+function normalizeRequirementDescription(description) {
+  const lines = String(description || '').replace(/\r\n?/g, '\n').split('\n');
+  return lines.map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return '';
+    if (/^#{1,4}\s+/.test(trimmed)) return trimmed;
+    if (SUMMARY_DESCRIPTION_HEADINGS.test(trimmed)) return `### ${trimmed}`;
+    return line.replace(/\s+$/, '');
+  }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function memorySections(content) {
+  const map = new Map();
+  let current = null;
+  for (const raw of String(content || '').replace(/\r\n?/g, '\n').split('\n')) {
+    const line = raw.trim();
+    const heading = line.match(/^#{1,4}\s+(.+?)\s*#*$/);
+    if (heading) {
+      const key = heading[1].replace(/[：:]$/, '').trim();
+      if (!map.has(key)) map.set(key, []);
+      current = key;
+      continue;
+    }
+    const plainHeading = line.match(/^(决定|原因|影响与边界|规则|适用|例外|结构|约束|取舍|现象|规避)[：:]?$/);
+    if (plainHeading) {
+      current = plainHeading[1];
+      if (!map.has(current)) map.set(current, []);
+      continue;
+    }
+    if (current) map.get(current).push(raw);
+  }
+  return map;
+}
+
+function firstPointUnderHeading(lines, label) {
+  const index = lines.findIndex((line) => new RegExp(`^#{1,4}\\s*${label}\\s*$`).test(line) || line === label);
+  if (index < 0) return '';
+  for (let i = index + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/^#{1,4}\s+/.test(line) || SUMMARY_DESCRIPTION_HEADINGS.test(line)) break;
+    const point = line.replace(/^\s*(?:[-*•·]|\d+(?:\.\d+)*[.)、]?)\s+/, '').trim();
+    if (point) return point;
+  }
+  return '';
+}
+
+/** A decision memory is rendered as one labelled block, never as its raw paragraph. */
+function formatDecisionMemoryForSummary(memory, index) {
+  const labels = DECISION_SECTION_LABELS[memory.kind] || DECISION_SECTION_LABELS.decision;
+  const sections = memorySections(memory.content);
+  const lines = [`### 决策 ${index}：${memory.title}`];
+  let count = 0;
+  for (const label of labels) {
+    const points = [];
+    for (const part of sections.get(label) || []) points.push(...splitPointLines(part));
+    if (points.length === 0) continue;
+    count += 1;
+    if (points.length === 1) {
+      lines.push(`${count}. ${label}：${points[0]}`);
+    } else {
+      lines.push(`${count}. ${label}：`);
+      points.forEach((point, i) => lines.push(`   ${count}.${i + 1} ${point}`));
+    }
+  }
+  if (count === 0) {
+    const points = splitPointLines(memory.content);
+    if (points.length === 0) lines.push('1. 未填写决策内容。');
+    else if (points.length === 1) lines.push(`1. 结论：${points[0]}`);
+    else {
+      lines.push('1. 结论：');
+      points.forEach((point, i) => lines.push(`   1.${i + 1} ${point}`));
+    }
+  }
+  return lines.join('\n');
+}
+
+function memoryConclusion(memory) {
+  const lines = String(memory.content || '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const resultPoint = firstPointUnderHeading(lines, '结果');
+  const goal = lines.find((line) => /^目标[：:]/.test(line));
+  if (goal) {
+    const raw = goal.replace(/^目标[：:]\s*/, '').trim();
+    const parts = raw.split(/\s+[—–]\s+/).filter(Boolean);
+    if (parts.length > 1) {
+      const conclusion = parts[parts.length - 1];
+      if (conclusion && !SUMMARY_DESCRIPTION_HEADINGS.test(conclusion)) return clipSummary(conclusion, 180);
+    }
+    if (resultPoint) return clipSummary(resultPoint, 180);
+    return clipSummary(parts[0] || raw, 180);
+  }
+  if (resultPoint) return clipSummary(resultPoint, 180);
+  return clipSummary(summaryGist(memory.content, 220) || memory.title, 180);
+}
+
+function formatSummaryTaskBlock(task) {
+  const points = splitPointLines(task.result?.summary || '');
+  const lines = [`### ${task.id}「${task.title}」`];
+  if (points.length === 0) lines.push('1. 未填写结果摘要。');
+  else lines.push(...points.map((point, index) => `${index + 1}. ${point}`));
+  return lines.join('\n');
 }
 
 export function installRequirementActions(HubService) {
@@ -353,8 +466,8 @@ export function installRequirementActions(HubService) {
         cleanup = await this.cleanupTasksForRequirement(c, req, doneTasks, 'requirement.complete');
         for (const warning of cleanup.warnings) c.warnings.push(warning);
       }
-      // v0.7 收口总结：只留结果 / 关键点 / 遗留，限制条目数量和单条长度。
-      // 旧的 W-04/W-05 等候选保持原文，不在这里改写。
+      // 收口总结按用户确认的版式生成：每个决策/任务一个小节，每个信息点一行。
+      // 旧的 W-04/W-05 等候选保持原文，不在这里批量改写。
       const decisionMap = new Map();
       for (const t of doneTasks) {
         for (const id of t.memoryRefs?.cited || []) {
@@ -377,22 +490,12 @@ export function installRequirementActions(HubService) {
           !(m.sourceRequirementId === req.id && m.kind === 'summary'),
       );
 
-      const resultLines = [];
-      resultLines.push(`完成 ${doneTasks.length} 个任务，取消 ${cancelledTasks.length} 个（共 ${tasks.length} 个）。`);
-      for (const t of doneTasks.slice(0, SUMMARY_MAX_TASK_RESULTS)) {
-        resultLines.push(`${t.id}「${t.title}」：${summaryGist(t.result?.summary, 110) || '未填写结果摘要'}`);
-      }
-      if (doneTasks.length > SUMMARY_MAX_TASK_RESULTS) {
-        resultLines.push(`其余 ${doneTasks.length - SUMMARY_MAX_TASK_RESULTS} 个已完成任务的结果见任务列表。`);
-      }
-      if (tasks.length === 0) resultLines.push('没有关联任务。');
-
-      const keyLines = [];
-      for (const { m } of decisionMap.values()) {
-        if (keyLines.length >= SUMMARY_MAX_KEY_POINTS) break;
-        keyLines.push(`${m.id}「${m.title}」：${summaryGist(m.content, 120) || '（无正文）'}`);
-      }
-      if (keyLines.length === 0) keyLines.push('没有记录被引用或产出的项目记忆。');
+      const linkedMemories = [...decisionMap.values()].map(({ m }) => m);
+      const decisionMemories = linkedMemories.filter((m) => ['decision', 'convention', 'architecture', 'pitfall'].includes(m.kind));
+      const backgroundMemories = linkedMemories.filter((m) => m.kind === 'summary');
+      const decisionBlocks = decisionMemories.map((m, i) => formatDecisionMemoryForSummary(m, i + 1));
+      const backgroundLines = backgroundMemories.map((m) => `${m.id}「${m.title}」：${memoryConclusion(m)}`);
+      const taskBlocks = doneTasks.map((task) => formatSummaryTaskBlock(task));
 
       const leftover = [];
       if (cancelledTasks.length > 0) {
@@ -402,7 +505,7 @@ export function installRequirementActions(HubService) {
       for (const warning of cleanup.warnings.slice(0, 2)) leftover.push(`清理警告：${clipSummary(warning, 140)}`);
       const riskTasks = doneTasks.filter((t) => clean(t.result?.risks)).slice(0, 2);
       for (const t of riskTasks) leftover.push(`${t.id} 风险：${clipSummary(t.result.risks, 140)}`);
-      const nextTasks = doneTasks.filter((t) => clean(t.result?.nextSteps)).slice(0, 1);
+      const nextTasks = doneTasks.filter((t) => clean(t.result?.nextSteps)).slice(0, 2);
       for (const t of nextTasks) leftover.push(`${t.id} 下一步：${clipSummary(t.result.nextSteps, 140)}`);
       if (pendingCandidates.length > 0) {
         const ids = pendingCandidates.slice(0, 5).map((m) => m.id).join('、');
@@ -415,19 +518,18 @@ export function installRequirementActions(HubService) {
       const truncatedLeftover = leftover.length > SUMMARY_MAX_LEFTOVERS;
       if (truncatedLeftover) leftover.length = SUMMARY_MAX_LEFTOVERS;
 
-      const content = [
+      const description = normalizeRequirementDescription(req.description);
+      const sections = [
         `需求 ${req.id}「${req.title}」已收口。`,
-        '',
-        '## 结果',
-        ...resultLines.map((line, i) => `${i + 1}. ${line}`),
-        '',
-        '## 关键点',
-        ...keyLines.map((line, i) => `${i + 1}. ${line}`),
-        '',
-        '## 遗留',
-        ...leftover.map((line, i) => `${i + 1}. ${line}`),
-        ...(truncatedLeftover ? ['（其余遗留项请在任务中心查看。）'] : []),
-      ].join('\n');
+        `## 目标达成情况\n目标：${req.title}${description ? `\n\n${description}` : ''}`,
+        `## 关键决策\n${decisionBlocks.length > 0 ? decisionBlocks.join('\n\n') : '1. 本需求没有单独记录的关键决策。'}`,
+        `## 任务\n${taskBlocks.length > 0 ? taskBlocks.join('\n\n') : '1. 没有已完成任务。'}`,
+      ];
+      if (backgroundLines.length > 0) {
+        sections.push(`## 关联背景\n${backgroundLines.map((line, i) => `${i + 1}. ${line}`).join('\n')}`);
+      }
+      sections.push(`## 遗留\n${leftover.map((line, i) => `${i + 1}. ${line}`).join('\n')}${truncatedLeftover ? '\n（其余遗留项请在任务中心查看。）' : ''}`);
+      const content = sections.join('\n\n');
       const summaryTitle = `需求 ${req.id} 总结：${req.title}`;
       let mem = state.memories.find(
         (m) =>

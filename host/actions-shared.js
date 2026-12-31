@@ -12,6 +12,7 @@ import {
   TASK_NOTE_SOURCES,
   taskNoteVisibility,
   taskNoteSource,
+  splitPointLines,
   HubError,
   nowIso,
   isClosedStatus,
@@ -239,22 +240,39 @@ export function installSharedActions(HubService) {
         nextSteps: result.nextSteps || '',
         sharedNoteIds: sharedNotes.map((note) => note.id),
       };
-      const baseContent = [
-        details.summary,
-        details.changes ? `改动：${details.changes}` : '',
-        details.tests ? `测试：${details.tests}` : '',
-        details.risks ? `风险：${details.risks}` : '',
-        details.nextSteps ? `下一步：${details.nextSteps}` : '',
-      ].filter(Boolean).join('\n');
+      const blocks = [];
+      const summaryPoints = splitPointLines(details.summary);
+      blocks.push('## 结果');
+      if (summaryPoints.length > 0) {
+        blocks.push(...summaryPoints.map((point, index) => `${index + 1}. ${point}`));
+      } else {
+        blocks.push('1. 未填写结果摘要。');
+      }
+      for (const [label, value] of [['改动', details.changes], ['验证', details.tests]]) {
+        const points = splitPointLines(value);
+        if (points.length === 0) continue;
+        blocks.push('', `## ${label}`, ...points.map((point, index) => `${index + 1}. ${point}`));
+      }
+      const leftoverPoints = [];
+      for (const point of splitPointLines(details.risks)) leftoverPoints.push(`风险：${point}`);
+      for (const point of splitPointLines(details.nextSteps)) leftoverPoints.push(`下一步：${point}`);
+      if (leftoverPoints.length > 0) {
+        blocks.push('', '## 遗留', ...leftoverPoints.map((point, index) => `${index + 1}. ${point}`));
+      }
       const noteBlocks = sharedNotes.map((note) => {
         const who = note.authorRole === 'executor' ? '执行者' : note.authorRole === 'collaborator' ? '协作者' : note.authorRole === 'user' ? '用户' : '系统';
         const source = TASK_NOTE_SOURCES[taskNoteSource(note)] || taskNoteSource(note);
         const visibility = TASK_NOTE_VISIBILITIES[taskNoteVisibility(note)] || taskNoteVisibility(note);
         return `### ${note.id} · ${who} · ${source} · ${visibility}\n${String(note.content || '').trim()}`;
       });
-      const content = noteBlocks.length > 0
-        ? `${baseContent}\n\n## 协作笔记\n\n${noteBlocks.join('\n\n')}`
-        : baseContent;
+      if (noteBlocks.length > 0) {
+        blocks.push('', '## 协作笔记', '');
+        noteBlocks.forEach((block, index) => {
+          if (index > 0) blocks.push('');
+          blocks.push(block);
+        });
+      }
+      const content = blocks.join('\n');
       let memory = state.taskMemories.find((m) => m.taskId === task.id);
       if (memory) {
         memory.content = content;

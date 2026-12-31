@@ -4,9 +4,9 @@
 
 本插件是本地 DSH bundle：Host 端提供工作区级任务中心的数据、状态机、派发与清理、Agent 工具和 UI 的 HTTP 接口；Client 端通过 DSH 已有扩展槽位加入界面，不替换宿主界面。
 
-> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准；v0.6 的会话私有记忆标题、结构化摘要、卡片折叠与可编辑提议以第 11 节为准；v0.7.0 的 AI 协同、层级记忆、共享审核与界面收敛（R-05）以第 12 节为准。
+> 本文档第 2–7 节是 v0.3 基线实现说明；v0.4 新增的 schema v3、工作区纳管、会话桥、会话/任务/项目记忆协同、Fork 与 UI 变更以第 8 节为准；v0.4.2 的需求归档联动以第 9 节为准；v0.5 的可读性、批量操作、会话台账补全与会话摘要以第 10 节为准；v0.6 的会话私有记忆标题、结构化摘要、卡片折叠与可编辑提议以第 11 节为准；v0.7.0 的 AI 协同、层级记忆、共享审核与界面收敛（R-05），以及 v0.7.1 的记忆文本版式调整以第 12 节为准。
 
-- 包名：`@local/dsh-workspace-hub`，版本 `0.7.0`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
+- 包名：`@local/dsh-workspace-hub`，版本 `0.7.1`（bundle，`cordis.patch.yml` 同时启用 `@deepseek-ai/dsh-experimental-worktree` 行）
 - Host 入口：`host/index.js`（`inject = tools, webServer, workspaceRegistry, sessionController, agents, systemPrompt`；worktree 与 sessionSearch 等能力通过 `ctx.get` 可选获取）
 - Client 入口：`client.js`（`window.__ModuleLoader__.load`，只 `require('react')`）
 - 协议：`GET /workspace-hub-6b1e/state[?workspaceId=...]`；`POST /workspace-hub-6b1e/action`、`POST /search`、`POST /backup`、`POST /export`（POST 必须带 `x-workspace-hub: 1` 且为同源请求；路由默认复用 DSH 认证）
@@ -32,9 +32,9 @@
 | `tests/archive.test.mjs` | v0.4.2 需求归档联动、恢复边界、验收前提与独立归档隔离回归；`node tests/archive.test.mjs` 可复跑 |
 | `tests/v05.test.mjs` | v0.5 批量归档、Fork 手动父会话、Hub 派发会话台账、会话摘要候选、工具和系统提示回归；`node tests/v05.test.mjs` 可复跑 |
 | `tests/v06.test.mjs` | v0.6 会话私有记忆标题、自动/手动摘要结构、当前工作范围、旧记忆不改写与工具写作规范回归；`node tests/v06.test.mjs` 可复跑 |
-| `tests/v07.test.mjs` | v0.7 需求收口总结三段结构、条目/长度上限、旧总结与旧纯文本不改写回归；`node tests/v07.test.mjs` 可复跑 |
+| `tests/v07.test.mjs` | v0.7.1 需求收口总结五节结构、决策/任务逐点拆分、引用背景一行结论、旧总结与旧纯文本不改写回归；`node tests/v07.test.mjs` 可复跑 |
 | `tests/collab.test.mjs` | v0.7 AI 协同候选、邀请、待协同自动补发、接受/拒绝/撤回/退出/直接加入、共享内容可见性与审计事件回归；`node tests/collab.test.mjs` 可复跑 |
-| `tests/notes.test.mjs` | v0.7 共享笔记来源与审核状态、待确认可见性、提交兜底、任务记忆「协作笔记」汇总、私有记忆按需共享回归；`node tests/notes.test.mjs` 可复跑 |
+| `tests/notes.test.mjs` | v0.7.1 共享笔记来源与审核状态、待确认可见性、提交兜底、任务记忆分节与「协作笔记」汇总、私有记忆按需共享回归；`node tests/notes.test.mjs` 可复跑 |
 | `tests/client.test.mjs` | 客户端纯函数/组件回归：执行关系标签、编号展开、描述小节与多级层级解析、项目记忆模板与折叠渲染、记忆标题/预览/折叠判断、批量可选状态、共享顶部 toast 的 overlay 注册与位置、会话关联当前/历史分组；`node tests/client.test.mjs` 可复跑 |
 
 ### 工作区解析
@@ -95,11 +95,13 @@
 - 状态：`draft` → `confirmed` → `active` → `done`；旁路 `on_hold` / `cancelled`；归档独立。
 - 只有 `confirmed` / `active` 可关联或新建任务；草案不可关联任务。
 - `complete` 要求需求下所有任务为已完成或已取消；完成后写入候选总结记忆，并对已完成任务触发安全清理（开启 `autoCleanup` 时先清理再生成总结，以便把未清理项写入遗留项）。
-- **收口总结模板（v0.7）**：候选记忆以 `需求 R-xx「标题」已收口。` 开头，固定三部分：
-  1. **结果**：完成/取消/任务总数；最多摘录 3 个已完成任务的结果摘要开头，更多任务时提示其余见任务列表；没有任务时明确写出；
-  2. **关键点**：已完成任务引用/产出（`cited` / `produced`）的项目记忆，最多 4 条，取正文首个要点并压缩长度；
-  3. **遗留**：已取消任务、清理 warnings、风险/下一步、待确认候选记忆（排除旧总结候选自身）、仍未清理的 worktree、关闭自动清理时的提示；最多 6 条，超出时提示到任务中心查看，没有则写「无已知遗留项」。
-  完整需求描述、验收标准和全部任务结果不再复制进总结；旧总结候选保持原文。模板细节见 12.3。
+- **收口总结模板（v0.7.1）**：候选记忆以 `需求 R-xx「标题」已收口。` 开头，随后按五节组织：
+  1. **目标达成情况**：先写目标，再保留需求描述中的背景描述、任务目标、完成后的样子（描述里的小节名归一成 `###` 标题）；
+  2. **关键决策**：每个决策一个 `### 决策 N：标题` 小节，按决定 / 原因 / 影响与边界分行；只使用已完成任务引用/产出的决策、约定、架构、踩坑类记忆，没有则写明没有单独记录；
+  3. **任务**：每个已完成任务一个 `### T-xx「标题」` 小节，结果按句拆成编号要点；
+  4. **关联背景**：被引用/产出的总结类记忆只留一行结论，不复制整篇正文；
+  5. **遗留**：已取消任务、清理 warnings、风险/下一步、待确认候选、保留 worktree 与清理提示，每条一行，最多 6 条；没有则写「无已知遗留项」。
+  旧 W-04 经用户确认按新模板重排并保持候选；其他旧总结候选保持原文，不批量改写。模板细节见 12.7。
 - 自动激活：已确认需求下的首个任务进入执行/进行中时自动切到 `active`；对已完成需求报告回归也会重新激活。
 - 取消需求前必须处理掉未完成任务；取消时把该需求/任务产生的候选记忆标为待复核（仅候选记忆，不修改生效中记忆）。
 - 归档/恢复（v0.4.2）：已完成需求的归档要求其未归档任务全部为 `done`，否则抛 `requirement/unaccepted-tasks`；已取消需求要求其未归档任务全部为 `done` 或 `cancelled`，否则抛 `requirement/open-tasks`。归档需求会在同一动作中归档其下未归档任务并设置 `archivedWithRequirementId`；恢复需求只恢复带该标记的任务。详见第 9 节。
@@ -160,7 +162,7 @@
 
 ## 5. HTTP 接口
 
-- `GET /state`：返回 `{ ok, version: '0.7.0', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
+- `GET /state`：返回 `{ ok, version: '0.7.1', workspaces: [{id,title,path,mode}] }`（仅已纳入；另带 `allWorkspaces`）；`GET /state?workspaceId=...` 返回完整状态（工作区、需求/任务/记忆/事件后 800 条、`state.routing`、归一化后的需求 `acceptanceOrder`、会话方向/会话摘要、Agent 状态、收件箱、设置、`storage`、服务器时间；另带 `allWorkspaces`）。
 - `POST /action`：`{ workspaceId, action, payload }`；需要请求头 `x-workspace-hub: 1`；返回完整状态加 `result`；动作名以 `module.`、`requirement.`、`task.`、`memory.`、`session.`、`settings.` 开头，对应 Host 方法（v0.3 的验收动作/字段保留；v0.4 新增 `task.add_note/add_collaborator/remove_collaborator` 与 `session.turn/ignore/add_memory/propose_memory/share_memory/register_task/auto_task/set_archived/resolve_fork`）。
 - `POST /search`：`{ workspaceId, query, limit?, fields?, module_id?, time_range?, from?, to?, include_archived? }`；需要请求头 `x-workspace-hub: 1`；`time_range` 为 `24h / 7d / 30d`（或 `all`）；若给出数值 `from` / `to`（毫秒时间戳，均为闭区间边界）则优先按 `eventTime` 范围过滤；`include_archived` 默认包含归档会话（传 `false` 排除），`fields` 限 `title / prompt / response / thinking / tool-call / tool-result`。返回命中条目（标题、cwd、时间、归档标记、`match` 的片段/字段/序号/高亮、`relations`：关联任务/需求/模块/记忆、`hasMore`、`complete`、`available`）。
 - `POST /backup`：需要 `x-workspace-hub: 1`；忽略请求体；返回 `{ ok: true, backup: { file, at, size } }`。
@@ -351,7 +353,7 @@
 
 ### 10.7 验证与边界
 
-- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/v06.test.mjs`：26/26；`node tests/v07.test.mjs`：11/11；`node tests/collab.test.mjs`：44/44；`node tests/notes.test.mjs`：32/32；`node tests/client.test.mjs`：48/48（含 v0.7 的 4 项 toast、4 项关联分组、10 项层级解析/记忆模板/折叠检查、3 项协同候选/状态检查与 3 项共享笔记辅助/审核检查）；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
+- `node tests/acceptance.test.mjs`：56/56；`node tests/v4.test.mjs`：58/58（Hub 派发会话台账断言已更新）；`node tests/archive.test.mjs`：27/27；`node tests/v05.test.mjs`：31/31；`node tests/v06.test.mjs`：26/26；`node tests/v07.test.mjs`：11/11；`node tests/collab.test.mjs`：44/44；`node tests/notes.test.mjs`：33/33；`node tests/client.test.mjs`：48/48（含 v0.7 的 4 项 toast、4 项关联分组、10 项层级解析/记忆模板/折叠检查、3 项协同候选/状态检查与 3 项共享笔记辅助/审核检查）；全部在隔离 `DSH_HOME` 或纯函数环境中运行。
 - `tests/v05.test.mjs` 覆盖批量归档/恢复的原子校验、幂等与标记清理；Fork 人工确认与之后不同步；Hub 派发会话台账与窄 B 跳过；提交自动摘要、手动复用、空会话拒绝；工具 schema、可读性说明和系统提示。
 - `tests/client.test.mjs` 通过 `vm` 加载 `client.js` 的插件工厂，访问纯函数/组件测试钩子；覆盖执行关系标签、对象清单解析与去重、小节/编号列表与多级层级解析及边界、项目记忆类型模板与折叠渲染、会话记忆标题/预览/折叠判断、批量可选状态，以及 v0.7 的 toast overlay、关联分组组件、协同候选/邀请状态辅助函数与共享笔记来源/状态辅助函数。这个测试钩子只是内部纯函数导出，DSH 加载器会忽略它。
 - 实机观察：运行中的 DSH 会话右侧任务面板已显示新的执行关系标签（“曾任执行者”“执行中”）和“生成摘要候选”按钮；为避免影响正在运行的会话，未在该面板点击或改变任务。批量归档界面、说明渲染与 Fork/摘要面板的完整点击仍以客户端纯函数测试、Host 测试和代码检查为主。
@@ -396,7 +398,7 @@
 
 ## 12. v0.7 AI 协同、层级记忆与界面收敛（R-05）
 
-> v0.7.0 已发布，包含 T-22～T-27：顶部居中悬浮提示、会话关联分组、层级解析与项目记忆规范、AI 协同邀请、共享笔记自动化与审核，以及全量回归、真实库备份核对、版本与文档收口。以下记录实现、验证与已知边界。
+> v0.7.0 已发布，包含 T-22～T-27：顶部居中悬浮提示、会话关联分组、层级解析与项目记忆规范、AI 协同邀请、共享笔记自动化与审核，以及全量回归、真实库备份核对、版本与文档收口。v0.7.1（T-28）按用户确认的完整样例调整了记忆文本版式：收口总结、任务记忆与决策写法改为“一个信息点一行、一个决策/任务一个小节”，并更新了 W-04 示例。以下记录实现、验证与已知边界。
 
 ### 12.1 共享顶部居中悬浮提示
 
@@ -419,9 +421,9 @@
 
 - **解析规则**：`parseDescriptionBlocks` 把列表解析成树形 `nodes`，同时保留原有扁平 `items`、`start` 与标题/段落行为供预览、搜索与兼容使用。支持 `1.` 顶层、`1.1` / `1.1.1` 显式编号（按点分段判断层级，可继续扩展）、两空格/制表符缩进（4 空格等跳跃缩进会夹到下一级，不凭空创建中间层）、`- * • ·` 项目符号；所有列表统一按编号显示。显式编号与缩进混用时，多段编号优先决定层级。标题行若同时形如列表项，一律按列表处理（例如“1.1 功能点：”）；`## 决定`、`**原因**`、`决定：` 等仍按小节标题渲染。`DESC_HEADING_WORDS` 补齐了项目记忆与总结模板标题。
 - **渲染**：`StructuredDescription` 递归渲染嵌套 `<ol>`，条目由序号段（`1.`、`1.1.`、`1.1.1.`）和正文组成；子列表有缩进与左侧层级线。标题与段落沿用原有行内粗体/代码渲染。项目记忆详情、任务记忆详情、任务/需求侧栏记忆条、项目/任务记忆列表卡片共用这套渲染；长记忆统一经 `MemoryStructuredText` 默认折叠并显示“展开全文 / 收起”，展开可见全部要点，折叠不是截断数据。旧纯文本仍按段落可读。会话私有记忆原本已用 `StructuredDescription`，本次自动获得嵌套能力。
-- **项目记忆类型模板**：`client.js` 新增 `MEMORY_TYPE_HINTS` 与 `MEMORY_TYPE_PLACEHOLDERS`，记忆弹窗按所选类型提示并预置示例：约定“规则 / 适用 / 例外”、决策“决定 / 原因 / 影响与边界”、架构“结构 / 约束 / 取舍”、踩坑“现象 / 原因 / 规避”、总结“结果 / 关键点 / 遗留”。`host/tools.js` 的 `hub_memory` 描述与 `content` 字段说明、`host/index.js` 的系统提示加入同一规范；旧纯文本记忆不会自动改写。
-- **需求收口总结**：`host/actions-requirements.js` 在 `requirement.complete` 时生成新的候选总结：首行 `需求 R-xx「标题」已收口。`，随后为 `## 结果`、`## 关键点`、`## 遗留`。结果段先给“完成 N 个任务，取消 M 个（共 K 个）”，最多摘录 3 个已完成任务结果的开头（110 字内），其余只给数量；关键点来自已完成任务引用/产出的项目记忆，最多 4 条、每条取正文首个要点并限制 120 字；遗留段合并已取消任务、至多 2 条风险、至多 1 条下一步、待确认候选、保留 worktree 与清理提示，最多 6 条、正文片段各限制在 140 字内，多余时附加“其余遗留项请在任务中心查看。”。不再复制完整需求描述、验收标准、全部任务结果或整段决策正文。已有旧总结候选（如真实库 W-04/W-05）保持原文，不批量改写；新候选仍需用户确认。
-- **测试**：`tests/client.test.mjs` 从 32 项增至 42 项（新增 10 项）：`1./1.1/1.1.1` 三层树、扁平阅读顺序、嵌套渲染（4 个 `<ol>`）与完整层级编号、缩进/项目符号统一编号、起始编号保留、旧纯文本可读、五类模板提示与占位、长记忆折叠/展开及短记忆无需展开。新增 `tests/v07.test.mjs` 共 11 项，隔离 `DSH_HOME` 验证：新总结三段结构、旧标题与完整需求描述不再复制、结果条数上限与聚合、关键点最多 4 条、遗留最多 6 条与截断提示、单行长度、整体长度、旧纯文本/旧总结候选/其他候选不被改写。T-26 时客户端共 48 项。全量回归：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 11、collab 44、notes 32、client 48，全部通过。
+- **项目记忆类型模板**：`client.js` 的 `MEMORY_TYPE_HINTS` 与 `MEMORY_TYPE_PLACEHOLDERS` 按所选类型提示并预置示例：约定“规则 / 适用 / 例外”、决策“决定 / 原因 / 影响与边界”（v0.7.1 起强调每个决定、原因或边界单独一行）、架构“结构 / 约束 / 取舍”、踩坑“现象 / 原因 / 规避”、总结“目标达成情况 / 关键决策 / 任务 / 关联背景 / 遗留”（日常短总结仍可用“结果 / 关键点 / 遗留”）。`hub_memory` 工具说明与系统提示加入同一规范；旧纯文本记忆不会自动改写。
+- **需求收口总结**：v0.7.0 初版在 `requirement.complete` 时生成“结果 / 关键点 / 遗留”的压缩版；**v0.7.1 已改为用户确认的完整分节版式**（目标达成情况 / 关键决策 / 任务 / 关联背景 / 遗留），详细规则见 12.7。被引用的总结只留一行背景结论，不再复制整篇；已取消任务、风险/下一步、待确认候选、保留 worktree 与清理提示进入“遗留”并限制最多 6 条；新候选仍需用户确认。
+- **测试**：`tests/client.test.mjs` 从 32 项增至 42 项（新增 10 项）：`1./1.1/1.1.1` 三层树、扁平阅读顺序、嵌套渲染（4 个 `<ol>`）与完整层级编号、缩进/项目符号统一编号、起始编号保留、旧纯文本可读、五类模板提示与占位、长记忆折叠/展开及短记忆无需展开。`tests/v07.test.mjs` 共 11 项，v0.7.1 已改为验证新收口总结的五节结构、决策/任务逐点拆分、引用背景一行结论、结果按句分行、遗留上限与旧记忆不改写。`tests/notes.test.mjs` 在 v0.7.1 为 33 项，新增任务记忆「结果 / 改动 / 验证 / 遗留」分节断言。T-26 时客户端共 48 项。全量回归：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 11、collab 44、notes 33、client 48，全部通过。
 
 ### 12.4 AI 协同邀请、待协同与权限边界
 
@@ -434,7 +436,7 @@
 - **界面**：任务详情「协同与共享笔记」显示执行者、协作者及加入来源（邀请/直接）、待回复邀请列表（邀请方、原因、时间；接受/拒绝…/直接加入/撤回）、待协同列表（原因、创建人；有执行者时可发送邀请，或取消待协同）、最近 5 条历史邀请及状态/原因，以及可邀请或直接加入的相关会话候选（带候选原因与邀请原因输入）。会话右侧任务面板顶部为当前会话展示待回复邀请卡片（任务标题、状态、邀请方、原因、目标摘要、接受协同 / 拒绝… / 查看任务）和待协同提示；只读摘要，不显示共享正文。已接受协作者在右侧出现“本会话协同的任务”，任务卡片标记“协作者”；`noteTargets` 也包含这些任务，便于后续共享私有笔记。任务中心收件箱新增“待回复协同邀请”分组/计数。
 - **审计与事件**：动作 `collaboration-watch`、`collaboration-invited`、`collaboration-auto-invited`、`collaboration-accepted`、`collaboration-declined`、`collaboration-withdrawn`、`collaboration-watch-cancelled`、`collaboration-left`、`collaborator-added`、`collaborator-removed` 均写入事件，拒绝/撤回/退出/移出的原因进入 `description`，UI 可回查。接受/拒绝/退出还会通知任务执行者/发起会话。
 - **工具与提示**：`hub_task` 新增 `collaboration_candidates / invite_collaborator / watch_collaborator / withdraw_invite / accept_invite / decline_invite / leave_collaboration` 动作与 `invite_id` / `watch_id` 字段；`hub_session` 增加 `accept_invite / decline_invite / leave_collaboration` 映射及 `invite_id` / `reason` 字段。`hub_task`、`hub_session` 描述和系统提示写入协同状态机、待回复仅见摘要、协作者权限和直接加入说明。
-- **测试**：新增 `tests/collab.test.mjs` 44 项，使用隔离 `DSH_HOME`，覆盖候选与原因、待回复不泄露正文、越权接受/拒绝、接受后共享可见、补笔记与禁止提交、拒绝原因与重新邀请、撤回、直接加入（含邀请转直接）、退出、移出、待协同登记、认领/指派/派发后自动补发、目标自己认领时取消待协同、收件箱、工具字段和系统提示。`tests/client.test.mjs` 在 T-25 后增至 45 项，新增协同候选原因/状态、会话待办筛选与状态标签 3 项；T-26 后共 48 项。全量回归：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 11、collab 44、notes 32、client 48，全部通过。
+- **测试**：新增 `tests/collab.test.mjs` 44 项，使用隔离 `DSH_HOME`，覆盖候选与原因、待回复不泄露正文、越权接受/拒绝、接受后共享可见、补笔记与禁止提交、拒绝原因与重新邀请、撤回、直接加入（含邀请转直接）、退出、移出、待协同登记、认领/指派/派发后自动补发、目标自己认领时取消待协同、收件箱、工具字段和系统提示。`tests/client.test.mjs` 在 T-25 后增至 45 项，新增协同候选原因/状态、会话待办筛选与状态标签 3 项；T-26 后共 48 项。全量回归：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 11、collab 44、notes 33、client 48，全部通过。
 - **边界**：邀请数据不跨工作区；被邀请会话离线时只写入简报/待处理与通知队列，不承诺立即唤醒其运行轮次。待协同/待回复状态不会自动过期；历史记录上限未单独裁剪（事件表仍有 3000 条总上限）。直接加入的快速路径是否符合“发起方可验证的关系”由调用方自行判断。未在用户当前活跃窗口逐项点击新邀请卡片，界面由 48 项客户端辅助函数/组件检查和 44 项 Host 回归覆盖。
 
 ### 12.5 共享笔记自动化、提交兜底与任务记忆汇总
@@ -450,7 +452,7 @@
 - **审核入口**：任务详情「协同与共享笔记」每条笔记显示作者、来源、状态、`待确认 / 不共享` 说明；待确认笔记有「确认共享」「不共享…」，可见/已确认笔记有「不共享…」；不共享使用可选原因弹窗。任务中心收件箱新增 `note-review` 分组「待确认共享笔记」，`buildInbox` 以任务为项聚合待确认笔记 ID，点击进入任务详情。HubPage 收件箱与任务详情由此形成审核闭环。
 - **审计与通知**：`note-added`（描述带共享状态）、`note-fallback`、`note-confirmed`、`note-hidden` 写入事件，原因进入 `note-hidden` 描述；确认/不共享会通知笔记作者（如与操作者不同）。`session.share_memory` 原有 `session/shared` 事件保留。
 - **工具与提示**：`hub_task` / `hub_session` 描述加入共享笔记写作与审核规范；`hub_task` 新增 `confirm_note` / `reject_note`，两工具新增 `note_id`、`needs_confirmation` 字段；`hub_task` 的 `reason` 说明补充 reject_note；系统提示新增共享笔记段落，明确关键节点主动写、默认可见、敏感内容先确认、提交兜底、任务记忆「协作笔记」与私有记忆按需共享。
-- **测试**：新增 `tests/notes.test.mjs` 32 项，覆盖默认来源/状态、待确认仅作者/执行者可见、其他协作者不可见、收件箱与交接提示、协作者不可审核、执行者/用户确认与不共享、无可见笔记时兜底、已有可见笔记不兜底、任务记忆只汇总可见/已确认、提交后确认/隐藏/新增刷新任务记忆、共享私有记忆保留原文且不自动外发、工具字段/系统提示。`tests/client.test.mjs` 增至 48 项，新增旧记录默认可见与来源推导、状态/来源标签、任务详情审核按钮与收件箱入口检查。全量：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 11、collab 44、notes 32、client 48，全部通过。
+- **测试**：新增 `tests/notes.test.mjs`（v0.7.1 起 33 项），覆盖默认来源/状态、待确认仅作者/执行者可见、其他协作者不可见、收件箱与交接提示、协作者不可审核、执行者/用户确认与不共享、无可见笔记时兜底、已有可见笔记不兜底、任务记忆按结果/改动/验证/遗留分行并只汇总可见/已确认、提交后确认/隐藏/新增刷新任务记忆、共享私有记忆保留原文且不自动外发、工具字段/系统提示。`tests/client.test.mjs` 增至 48 项，新增旧记录默认可见与来源推导、状态/来源标签、任务详情审核按钮与收件箱入口检查。全量：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 11、collab 44、notes 33、client 48，全部通过。
 - **边界**：关键节点的共享笔记仍由 AI 按提示主动调用工具写入（Host 不根据节点名称自动编造进度笔记），但提交兜底、汇总和审核状态是自动的；共享笔记正文进入任务记忆时不改变原笔记长度限制（单条最多 8000 字），任务记忆本身未另设硬上限；`hidden` 笔记只对作者和用户界面可见，作者仍能查看原文与原因。尚未在用户当前活跃窗口逐项点击审核按钮；界面由 48 项客户端检查、32 项 Host 回归与语法检查覆盖。
 
 ### 12.6 发布收口（v0.7.0 / T-27）
@@ -459,3 +461,13 @@
 - **发布前回归**：在隔离 `DSH_HOME` 下运行全部测试并通过：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 11、collab 44、notes 32、client 48；`client.js`、全部 `host/*.js` 语法检查与 `git diff --check` 通过。可复跑命令见 README「验证说明」。
 - **真实库备份与只读核对**：通过 `node:sqlite` 的 `VACUUM INTO` 生成 `%DSH_HOME%\workspace-hub\backups\v07-pre-release-20261231-181135.sqlite`；备份 `integrity_check=ok`、schema 3。备份后、插件重载后与当前库的计数一致：需求 5、任务 36、记忆 5、任务记忆 35、会话记录 5、会话关联 39、会话私有记忆 20、任务共享笔记 11、事件 405；R-01～R-04 为 done、R-05 为 active。W-04（candidate，2701 字）与 W-05（candidate，3754 字）保持原文；全部 11 条旧共享笔记没有 `visibility` 字段（按可见兼容），35 条旧任务记忆没有「协作笔记」小节，旧任务没有新增协同字段。没有对真实库执行批量改写，也不需要 schema 迁移。
 - **真实加载与验证边界**：插件重载后系统提示已切换为包含 AI 协同、待回复仅摘要、共享笔记审核与协作笔记指引的版本；`tests/collab.test.mjs` 与 `tests/notes.test.mjs` 各自覆盖邀请→接受/拒绝→退出→待协同转邀请，以及共享笔记→审核→提交汇总进任务记忆的端到端 Host 场景。运行中的用户窗口停在另一个工作区的会话，本轮没有切走逐项点击任务详情、审核按钮或右侧邀请卡片；这些界面由 48 项客户端检查、组件/辅助函数测试与 Host 回归覆盖。
+
+### 12.7 记忆文本版式调整（v0.7.1 / T-28）
+
+- **确认样例**：用户认可的完整样例为 W-04「需求 R-04 总结：会话私有记忆规范化：有标题、有结构、可判断是否提取」。原文 2701 字，旧模板把需求描述、两个任务结果、被引用总结全文和遗留项挤在一起，且 W-03/W-01 的引用在句子中间截断。确认后的版式为：收口头 → `## 目标达成情况`（`目标` + `### 背景描述 / ### 任务目标 / ### 完成后的样子`）→ `## 关键决策`（每个决策一个 `### 决策 N：…`，下分 `1. 决定 / 2. 原因 / 3. 影响与边界`）→ `## 任务`（每个任务一个 `### T-xx「标题」`，下面逐条编号）→ `## 关联背景`（每个被引用总结一行结论）→ `## 遗留`（一条一行）。
+- **规则**：一个信息点一行；一个决策、一个任务各占一个小节；同一小节内的并列要点用同级编号，进一步细化用 1.1、1.1.1；不再把多个信息点写进一句话；被引用的其他总结不复制全文，只在“关联背景”保留 `W-xx「标题」：一行结论`。关键决策只收决策、约定、架构、踩坑类记忆；没有时明确写“本需求没有单独记录的关键决策”，不编造决策内容。
+- **收口总结实现**：`host/actions-requirements.js` 的 `completeRequirement` 重写为上述五节。`normalizeRequirementDescription` 将需求描述中的“背景描述 / 任务目标 / 完成后的样子 / 功能描述 / 功能要求 / 本轮范围 / 范围 / 验收要点 / 完成后的体验”等行归一为 `###` 小标题；`formatDecisionMemoryForSummary` 按记忆类型取“决定/原因/影响与边界”“规则/适用/例外”“结构/约束/取舍”“现象/原因/规避”分节，多个要点用嵌套编号；`memoryConclusion` 为“关联背景”取一行结论；`formatSummaryTaskBlock` 将任务结果摘要按句拆成编号要点；遗留仍按已取消任务、风险、下一步、待确认候选、保留 worktree、清理提示汇总，最多 6 条。旧总结候选不批量改写；新候选仍需用户确认。
+- **任务记忆实现**：`host/actions-shared.js` 的 `finalizeTaskMemory` 改为 `## 结果`（提交摘要按句拆点）、`## 改动`、`## 验证`、`## 遗留`（风险 / 下一步分行），末尾继续追加 `## 协作笔记`（只含可见/已确认笔记）；`details` 继续保存原始字段与 `sharedNoteIds`。提交后确认、不共享、补充可见笔记仍会通过 `refreshTaskMemoryFromNotes` 重算。`splitPointLines` 统一按换行、列表标记、句号/问号/叹号/分号拆成单点，并去掉行尾分号。
+- **提示与写作模板**：`client.js` 的 `MEMORY_TYPE_HINTS / MEMORY_TYPE_PLACEHOLDERS` 把总结类模板改为“目标达成情况 / 关键决策 / 任务 / 关联背景 / 遗留”，决策类强调每个决定、原因或边界单独一行；`host/tools.js` 的 `PROJECT_MEMORY_GUIDE` 与 `host/index.js` 系统提示同步说明“一条一个信息点、一个决策/任务一个小节”。决策、约定、架构、踩坑的既有模板保留；日常短总结仍可用“结果 / 关键点 / 遗留”。
+- **W-04 实际更新**：先通过 `VACUUM INTO` 备份 `%DSH_HOME%\workspace-hub\backups\v071-pre-w04-format-20261231-190424.sqlite`（`integrity_check=ok`），随后仅用 `hub_memory edit` 将 W-04 正文替换为用户确认的完整样例。W-04 仍为 `candidate`，未确认；`W-05`、`W-01`、`W-03`、`W-02` 及其他旧任务/项目记忆均未改写，也没有迁移 schema。
+- **测试**：`tests/v07.test.mjs` 保持 11 项，改为验证新五节结构、需求描述子标题归一、五个决策块与“决定/原因/影响与边界”标签、五个任务块与结果逐句分行、关联背景一行结论、遗留上限与旧记忆不改写。`tests/notes.test.mjs` 增至 33 项，新增任务记忆“结果 / 改动 / 验证 / 遗留”分节与单点单行断言。全量回归：acceptance 56、v4 58、archive 27、v05 31、v06 26、v07 11、collab 44、notes 33、client 48，全部通过（共 334 项）；`client.js`、全部 `host/*.js` 语法检查与 `git diff --check` 通过。
