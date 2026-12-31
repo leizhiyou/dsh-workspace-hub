@@ -536,7 +536,7 @@ export function installRequirementActions(HubService) {
       const id = clean(p.id || p.message_id || p.messageId);
       if (!id) throw new HubError('需要指定收件箱消息（id）', 'inbox/message-required', 400);
       const message = (state.inboxMessages || []).find((item) => item.id === id);
-      if (!message || message.dismissedAt) throw new HubError('未找到该收件箱消息', 'inbox/message-not-found', 404);
+      if (!message) throw new HubError('未找到该收件箱消息', 'inbox/message-not-found', 404);
       if (!message.readAt) {
         const now = nowIso();
         message.readAt = now;
@@ -571,7 +571,7 @@ export function installRequirementActions(HubService) {
       if (message.dismissedAt) return { message: this.compactInboxMessage(message), inbox: this.buildInbox(state), already: true };
       const now = nowIso();
       message.dismissedAt = now;
-      if (!message.readAt) message.readAt = now;
+      message.dismissedBy = c.agent?.id || 'user';
       message.updatedAt = now;
       this.log(state, c, {
         type: 'inbox',

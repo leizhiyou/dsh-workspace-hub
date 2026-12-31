@@ -431,6 +431,9 @@ export class HubService {
           result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), ...warnings];
         }
       }
+      if (!context.agent && result && typeof result === 'object' && !Array.isArray(result) && !('inbox' in result)) {
+        result.inbox = this.buildInbox(state);
+      }
       return result ?? {};
     });
   }
@@ -547,11 +550,27 @@ export class HubService {
     for (const task of state.tasks) {
       if (task.archivedAt) continue;
       if (task.status === 'review') {
-        items.push({ kind: 'review', count: 1, taskId: task.id, title: task.title, label: '待验收结果' });
+        const steps = Array.isArray(task.acceptanceSteps) ? task.acceptanceSteps : [];
+        const done = steps.filter((step) => step && step.done).length;
+        const total = steps.length;
+        const allDone = total > 0 && done === total;
+        items.push({
+          kind: 'review',
+          count: 1,
+          taskId: task.id,
+          title: task.title,
+          label: '待验收结果',
+          acceptanceDone: done,
+          acceptanceTotal: total,
+          acceptanceAllDone: allDone,
+          detail: total > 0
+            ? (allDone ? '人工步骤已全部确认，待用户验收。' : `还有 ${total - done} 项人工验收步骤未确认。`)
+            : '已提交结果，等待验收。',
+        });
       } else if (task.status === 'blocked') {
-        items.push({ kind: 'blocked', count: 1, taskId: task.id, title: task.title, label: '阻塞任务' });
+        items.push({ kind: 'blocked', count: 1, taskId: task.id, title: task.title, label: '阻塞任务', detail: task.blocked?.reason ? '阻塞原因：' + task.blocked.reason : '任务已阻塞，等待解除。' });
       } else if (task.status === 'failed') {
-        items.push({ kind: 'failed', count: 1, taskId: task.id, title: task.title, label: '失败任务' });
+        items.push({ kind: 'failed', count: 1, taskId: task.id, title: task.title, label: '失败任务', detail: task.failure?.reason ? '失败原因：' + task.failure.reason : '任务执行失败，可重试或改派。' });
       }
       const pendingInvites = (task.collaborationInvites || []).filter((invite) => invite.status === 'pending');
       if (pendingInvites.length > 0) {
@@ -574,12 +593,15 @@ export class HubService {
           title: task.title,
           label: '待确认共享笔记',
           noteIds: pendingNotes.map((note) => note.id),
+          detail: pendingNotes.length === 1
+            ? '有 1 条待确认共享笔记，前往「协同与共享笔记」确认共享或不共享。'
+            : `有 ${pendingNotes.length} 条待确认共享笔记，前往「协同与共享笔记」逐条确认共享或不共享。`,
         });
       }
     }
     for (const mem of state.memories) {
       if (mem.status === 'candidate') {
-        items.push({ kind: 'candidate', count: 1, memoryId: mem.id, title: mem.title, label: '待确认记忆' });
+        items.push({ kind: 'candidate', count: 1, memoryId: mem.id, title: mem.title, label: '待确认记忆', detail: '候选记忆尚未生效，前往详情确认生效或忽略。' });
       }
     }
     for (const req of state.requirements) {
@@ -587,20 +609,26 @@ export class HubService {
       if (req.status !== 'confirmed' && req.status !== 'active') continue;
       const tasks = state.tasks.filter((t) => t.requirementId === req.id && !t.archivedAt);
       if (tasks.length > 0 && tasks.every((t) => isClosedStatus(t.status))) {
-        items.push({ kind: 'closeable', count: 1, requirementId: req.id, title: req.title, label: '可收口需求' });
+        items.push({ kind: 'closeable', count: 1, requirementId: req.id, title: req.title, label: '可收口需求', detail: '需求下的任务已全部结束，可前往需求页核对并收口。' });
       }
     }
     const messages = (state.inboxMessages || [])
       .filter((message) => message && !message.dismissedAt)
       .slice()
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    const dismissedMessages = (state.inboxMessages || [])
+      .filter((message) => message && message.dismissedAt)
+      .slice()
+      .sort((a, b) => String(b.dismissedAt || b.createdAt || '').localeCompare(String(a.dismissedAt || a.createdAt || '')));
     const unreadMessageCount = messages.filter((message) => !message.readAt).length;
     return {
       items,
       count: items.length,
       pendingCount: items.length,
       messages: messages.slice(0, 200).map((message) => ({ ...message })),
+      dismissedMessages: dismissedMessages.slice(0, 200).map((message) => ({ ...message })),
       messageCount: messages.length,
+      dismissedCount: dismissedMessages.length,
       unreadMessageCount,
       attentionCount: items.length + unreadMessageCount,
     };
@@ -1213,6 +1241,7 @@ export class HubService {
     if (restrictedTaskIds.size > 0) {
       const items = inboxAll.items.filter((item) => !item.taskId || !restrictedTaskIds.has(item.taskId));
       const messages = inboxAll.messages.filter((message) => !message.taskId || !restrictedTaskIds.has(message.taskId));
+      const dismissedMessages = (inboxAll.dismissedMessages || []).filter((message) => !message.taskId || !restrictedTaskIds.has(message.taskId));
       const unreadMessageCount = messages.filter((message) => !message.readAt).length;
       inbox = {
         ...inboxAll,
@@ -1220,7 +1249,9 @@ export class HubService {
         count: items.length,
         pendingCount: items.length,
         messages,
+        dismissedMessages,
         messageCount: messages.length,
+        dismissedCount: dismissedMessages.length,
         unreadMessageCount,
         attentionCount: items.length + unreadMessageCount,
       };

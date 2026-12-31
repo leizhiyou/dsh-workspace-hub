@@ -331,10 +331,69 @@ check('inbox message kind labels distinguish milestones, coordinator reports and
 check('inbox has 待处理 / 汇报 tabs with unread counts and read/dismiss controls', /\[inboxTab, setInboxTab\] = React\.useState\('pending'\)/.test(source)
   && /'aria-label': '收件箱消息类型'/.test(source) && /renderInboxReports/.test(source) && /inbox\.mark_read/.test(source)
   && /inbox\.mark_all_read/.test(source) && /inbox\.dismiss/.test(source) && /'全部已读'/.test(source) && /'标为已读'/.test(source)
-  && /'关闭'/.test(source) && /wh-inbox-unread-dot/.test(source) && /inboxUnreadCount/.test(source));
+  && /'移出收件箱'/.test(source) && /关闭收件箱/.test(source) && /wh-inbox-unread-dot/.test(source) && /inboxUnreadCount/.test(source));
 check('inbox badge and header count attention as pending items plus unread reports but display the two parts separately', /inbox\.attentionCount/.test(source)
   && /\(res\.inbox && \(res\.inbox\.attentionCount != null \? res\.inbox\.attentionCount : res\.inbox\.count\)\)/.test(source)
   && /inboxCount \+ ' 项待处理' \+ \(inboxUnreadCount > 0 \? ' · ' \+ inboxUnreadCount \+ ' 条未读汇报' : ''\)/.test(source));
+
+// T-48: report reading, target selection, dismissed history and pending-state sync
+check('inbox report target prefers the requirement for close/report messages and the task for task milestones',
+  test.inboxReportTarget({ kind: 'requirement-complete', requirementId: 'R-2', taskId: 'T-9' })?.kind === 'requirement'
+  && test.inboxReportTarget({ kind: 'requirement-report', requirementId: 'R-2', taskId: 'T-9' })?.kind === 'requirement'
+  && test.inboxReportTarget({ kind: 'requirement-milestone', requirementId: 'R-2', taskId: 'T-9' })?.kind === 'task'
+  && test.inboxReportTarget({ kind: 'system-notice', requirementId: 'R-2' })?.kind === 'requirement'
+  && test.inboxReportTarget({ kind: 'system-notice' }) === null);
+const t48State = { tasks: [{ id: 'T-9' }], requirements: [{ id: 'R-2' }] };
+check('inbox report target availability checks the matching object type',
+  test.inboxReportTargetExists(t48State, { kind: 'task', id: 'T-9' }) === true
+  && test.inboxReportTargetExists(t48State, { kind: 'task', id: 'R-2' }) === false
+  && test.inboxReportTargetExists(t48State, { kind: 'requirement', id: 'R-2' }) === true
+  && test.inboxReportTargetExists(t48State, null) === false);
+const snapshotLabels = ['requirement-complete', 'requirement-report', 'requirement-milestone', 'system-notice']
+  .map((kind) => test.inboxReportSnapshotLabel({ kind, event: 'submitted' }));
+check('inbox snapshot labels use report-time wording and never current-state wording', snapshotLabels.every((label) => label.startsWith('汇报时状态：') && !/当前/.test(label))
+  && test.inboxReportSnapshotLabel({ kind: 'requirement-milestone', event: 'accepted' }).includes('已验收完成'), snapshotLabels);
+check('inbox report full text uses the stored body before the summary fallback',
+  test.inboxReportFullText({ body: '完整正文', summary: '摘要' }) === '完整正文' && test.inboxReportFullText({ summary: '只有摘要' }) === '只有摘要'
+  && test.inboxReportFullText({}) === '（此汇报没有正文）');
+check('inbox report UI separates 读全文 / 查看关联对象 / 移出收件箱 and renders full reports in a detail pane',
+  /renderInboxReportDetail/.test(source) && /'读全文'/.test(source) && /'查看关联对象'/.test(source) && /'移出收件箱'/.test(source)
+  && /'已移出收件箱'/.test(source) && /'汇报时进度'/.test(source) && /inboxReportSnapshotLabel\(message\)/.test(source)
+  && /h\(MemoryStructuredText, \{ text: fullText, collapsible: false, sentenceReading: true \}\)/.test(source)
+  && /inbox\.dismiss/.test(source));
+check('inbox reading preserves list state and object navigation exposes a return path with scroll restoration',
+  /inboxListRef/.test(source) && /scrollTop/.test(source) && /inboxReturn/.test(source) && /returnToInbox/.test(source)
+  && /'← 返回汇报列表（保持原位）'/.test(source) && /openInboxReportObject/.test(source)
+  && /setInboxReturn\(ret\)/.test(source) && /inboxRestoreRef/.test(source));
+check('inbox dismissed history keeps read state and body available from dismissedMessages',
+  /asArray\(inbox\.dismissedMessages\)/.test(source) && /renderInboxReportCard\(message, true\)/.test(source)
+  && /正文与已读状态保留/.test(source) && /已移出收件箱，可继续回查/.test(source));
+check('inbox pending UI goes straight to acceptance steps, pending note controls or candidate detail',
+  /renderInboxPendingDetail/.test(source) && /goToPending/.test(source)
+  && /setTaskFocus\(\{ taskId: task\.id, target: 'note', noteId: pendingNote\.id, nonce: Date\.now\(\) \}\)/.test(source)
+  && /setTaskFocus\(\{ taskId: task\.id, target: 'acceptance', nonce: Date\.now\(\) \}\)/.test(source)
+  && /openMemory\(item\.memoryId, \{ openDetail: true \}\)/.test(source)
+  && /'没有待处理事项'/.test(source) && /'待处理已清空'/.test(source)
+  && /人工步骤已全部确认，待用户验收/.test(source) && /实际验收成功后才会移出待办/.test(source));
+check('task detail exposes anchor/focus targets for inbox direct links',
+  /id: 'wh-task-acceptance'/.test(source) && /id: 'wh-task-notes'/.test(source)
+  && /id: 'wh-task-note-' \+ n\.id/.test(source) && /'data-note-action': 'confirm'/.test(source)
+  && /id: label === '验收并归集' \? 'wh-task-accept-btn' : undefined/.test(source)
+  && /document\.getElementById\('wh-task-acceptance'\)/.test(source) && /wh-task-note-/.test(source));
+check('candidate todo opens the candidate detail on narrow memory layouts as well',
+  /setMemoryDetailRequest\(opts && opts\.openDetail \? \{ key, nonce: Date\.now\(\) \} : null\)/.test(source)
+  && /detailRequest: memoryDetailRequest/.test(source) && /detailRequest\.key !== selectedMemKey/.test(source)
+  && /setMobileDetail\(true\)/.test(source));
+check('inbox dialog supports keyboard escape, native buttons and an explicit narrow-screen back control',
+  /'aria-modal': 'true'/.test(source) && /event\.key === 'Escape'/.test(source)
+  && /wh-inbox-mobile-back/.test(source) && /@media \(max-width: 960px\)/.test(source)
+  && /className: 'wh-inbox-split' \+ \(inboxMobilePane === 'detail' \? ' mobile-detail' : ''\)/.test(source));
+const pendingFallbackDetail = test.inboxPendingDetail({ kind: 'review' });
+check('pending items expose a concrete handling hint even without server detail',
+  test.inboxPendingKey({ kind: 'review', taskId: 'T-9' }) === 'review:T-9'
+  && test.inboxPendingKey({ kind: 'note-review', taskId: 'T-9', noteIds: ['TN-1'] }) === 'note-review:T-9:TN-1'
+  && /验收步骤/.test(pendingFallbackDetail) && test.inboxPendingDetail({ kind: 'candidate', detail: '自定义说明' }) === '自定义说明',
+  pendingFallbackDetail);
 check('requirement detail shows and lets the user reassign the coordinating session', /coordinatorId = req\.coordinatorSessionId \|\| req\.sourceSessionId/.test(source)
   && /coordinatorChoices/.test(source) && /'协调会话'/.test(source) && /requirement\.set_coordinator/.test(source)
   && /'改派需求协调会话'/.test(source) && /'打开协调会话'/.test(source));

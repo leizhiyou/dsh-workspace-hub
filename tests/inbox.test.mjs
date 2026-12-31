@@ -191,6 +191,89 @@ check('the user can reassign the coordinator to another session', userReassign.r
 const loaded = await stateNow();
 check('inbox messages persist across a fresh state load', loaded.inboxMessages.length === (await stateNow()).inboxMessages.length && loaded.inboxMessages.some((m) => m.id === report.message.id));
 
+// ---------------------------------------------------------------- T-48 pending state sync and dismissed history
+const req3 = await call('requirement.create', {
+  title: '收件箱待处理同步与历史回查',
+  description: '任务目标\n1. 验证待处理列表随验收步骤、笔记与候选状态同步，移出后保留历史。',
+}, agentS1);
+const r3 = req3.requirement.id;
+await call('requirement.confirm', { id: r3 });
+await call('requirement.start', { id: r3 });
+const madeT3 = await call('task.create', {
+  title: '人工验收步骤同步测试',
+  description: '任务目标\n1. 确认人工步骤全勾后仍保留待验收待办，实际验收成功后才移除。',
+  requirement_id: r3,
+  acceptance_steps: [
+    { action: '核对第一项', expect: '看到第一项结果' },
+    { action: '核对第二项', expect: '看到第二项结果' },
+  ],
+}, agentS1);
+const t3 = madeT3.task.id;
+await call('task.claim', { id: t3 }, agentS2);
+await call('task.submit', { id: t3, result_summary: '已提交验收同步测试结果。', result_tests: 'tests 1/1' }, agentS2);
+let reviewTodo = service.buildInbox(await stateNow()).items.find((item) => item.kind === 'review' && item.taskId === t3);
+check('a submitted task exposes its manual acceptance progress in the inbox detail', reviewTodo && reviewTodo.acceptanceDone === 0 && reviewTodo.acceptanceTotal === 2 && reviewTodo.detail.includes('2 项人工验收步骤未确认'), reviewTodo);
+const step1 = await call('task.toggle_acceptance_step', { id: t3, step_id: 's1' });
+check('a user action returns a fresh inbox even when the action itself does not build one', step1.inbox && step1.inbox.items.find((item) => item.kind === 'review' && item.taskId === t3)?.acceptanceDone === 1, step1.inbox);
+await call('task.toggle_acceptance_step', { id: t3, step_id: 's2' });
+const allDoneTodo = service.buildInbox(await stateNow()).items.find((item) => item.kind === 'review' && item.taskId === t3);
+check('checking every manual step keeps the review todo and changes its wording to awaiting user acceptance',
+  allDoneTodo && allDoneTodo.acceptanceDone === 2 && allDoneTodo.acceptanceTotal === 2 && allDoneTodo.acceptanceAllDone === true
+  && allDoneTodo.detail.includes('人工步骤已全部确认，待用户验收') && allDoneTodo.detail.includes('待用户验收'), allDoneTodo);
+await call('task.accept', { id: t3 });
+const afterAcceptInbox = service.buildInbox(await stateNow());
+check('only actual user acceptance removes the review todo', !afterAcceptInbox.items.some((item) => item.kind === 'review' && item.taskId === t3));
+
+const madeT4 = await call('task.create', {
+  title: '待确认笔记同步测试',
+  description: '任务目标\n1. 确认或拒绝共享笔记后，待确认笔记待办应立即移除。',
+  requirement_id: r3,
+}, agentS1);
+const t4 = madeT4.task.id;
+await call('task.claim', { id: t4 }, agentS2);
+const pendingNote4 = (await call('task.add_note', { task_id: t4, content: '## 待确认\n1. 这条笔记等待用户确认。', needs_confirmation: true }, agentS2)).note;
+check('a pending shared note appears as a note-review todo with its detail text',
+  service.buildInbox(await stateNow()).items.some((item) => item.kind === 'note-review' && item.taskId === t4 && item.noteIds.includes(pendingNote4.id) && item.detail.includes('待确认共享笔记')));
+const confirmedNote4 = await call('task.confirm_note', { task_id: t4, note_id: pendingNote4.id });
+const noteInboxAfter = service.buildInbox(await stateNow());
+check('confirming a shared note removes its pending todo and returns a synced inbox on the same user action',
+  !noteInboxAfter.items.some((item) => item.kind === 'note-review' && item.taskId === t4)
+  && confirmedNote4.inbox && !confirmedNote4.inbox.items.some((item) => item.kind === 'note-review' && item.taskId === t4), confirmedNote4.inbox);
+
+const proposed = await call('memory.propose', {
+  kind: 'decision', title: '待确认候选同步测试', content: '## 决定\n1. 候选确认后应立即移出待办。', scope: 'workspace',
+}, agentS1);
+const proposedId = proposed.memory.id;
+check('a candidate memory appears in the pending inbox with direct-review guidance',
+  service.buildInbox(await stateNow()).items.some((item) => item.kind === 'candidate' && item.memoryId === proposedId && item.detail.includes('确认生效')));
+const confirmedCandidate = await call('memory.confirm', { id: proposedId });
+const candidateInboxAfter = service.buildInbox(await stateNow());
+check('confirming a candidate removes its todo and returns the synced inbox immediately',
+  !candidateInboxAfter.items.some((item) => item.kind === 'candidate' && item.memoryId === proposedId)
+  && confirmedCandidate.inbox && !confirmedCandidate.inbox.items.some((item) => item.kind === 'candidate' && item.memoryId === proposedId), confirmedCandidate.inbox);
+
+const historyReport = await call('requirement.report', {
+  id: r3, report_title: '历史回查测试汇报', report_content: '## 汇报时进度\n1. 第一轮完成。\n2. 第二轮继续。',
+}, agentS1);
+const historyId = historyReport.message.id;
+const beforeHistoryDismiss = service.buildInbox(await stateNow());
+const dismissedHistory = await call('inbox.dismiss', { id: historyId });
+const historyState = await stateNow();
+const historyInbox = service.buildInbox(historyState);
+const storedHistory = historyState.inboxMessages.find((item) => item.id === historyId);
+check('dismissing an unread report moves it into dismissed history while preserving unread state and full body',
+  dismissedHistory.message.dismissedAt && storedHistory && storedHistory.readAt === null
+  && storedHistory.body.includes('第二轮继续')
+  && !historyInbox.messages.some((item) => item.id === historyId)
+  && historyInbox.dismissedMessages.some((item) => item.id === historyId && item.body.includes('第二轮继续') && item.readAt === null)
+  && historyInbox.unreadMessageCount === historyInbox.messages.filter((item) => !item.readAt).length
+  && historyInbox.unreadMessageCount === beforeHistoryDismiss.unreadMessageCount - 1, { storedHistory, historyInbox: { unread: historyInbox.unreadMessageCount, dismissed: historyInbox.dismissedMessages.length } });
+const historyRead = await call('inbox.mark_read', { id: historyId });
+const historyInboxRead = service.buildInbox(await stateNow());
+check('a dismissed history report can still be opened and marked read without returning to active messages',
+  historyRead.message.readAt && historyInboxRead.dismissedMessages.find((item) => item.id === historyId)?.readAt
+  && !historyInboxRead.messages.some((item) => item.id === historyId), historyInboxRead.dismissedMessages.find((item) => item.id === historyId));
+
 // ---------------------------------------------------------------- tool and prompt exposure
 registerTools({ tools: ctx.tools, systemPrompt: { section: () => () => {} } }, service);
 const hubReq = toolDefs.find((definition) => definition.name === 'hub_requirement');
