@@ -1625,24 +1625,35 @@ window.__ModuleLoader__.load({
       const wf = progress.nextStep && progress.nextStep.waitingFor;
       return wf ? '等待' + (TASK_FLOW_WAIT_LABELS[wf] || wf) : '无';
     }
+    function collabWakeOutcome(wait) {
+      if (wait?.status !== 'satisfied') return '';
+      return wait.wakeOutcome || (wait.wakeError || wait.wakeAttempts > 0 || wait.wakeRequestId ? 'unknown' : 'pending');
+    }
+    function collabWakeCanRetry(wait) {
+      const outcome = collabWakeOutcome(wait);
+      return outcome === 'pending' || outcome === 'failed' || (outcome === 'unknown' && wait.wakeRetryable === true);
+    }
     function collabWaitStatusInfo(wait) {
       const status = wait && wait.status;
-      if (status === 'satisfied' && wait.wakeError) return { label: '投递失败', tone: 'red' };
+      const outcome = collabWakeOutcome(wait);
+      if (outcome === 'failed') return { label: '投递失败', tone: 'red' };
+      if (outcome === 'unknown') return { label: '接收待确认', tone: 'amber' };
       return COLLAB_WAIT_STATUS[status] || { label: status || '未知', tone: undefined };
     }
     function collabWaitCounts(waits) {
-      const counts = { waiting: 0, pending: 0, failed: 0, woken: 0, cancelled: 0, total: 0 };
+      const counts = { waiting: 0, pending: 0, failed: 0, unknown: 0, woken: 0, cancelled: 0, total: 0 };
       for (const wait of asArray(waits)) {
         if (!wait) continue;
         counts.total += 1;
         if (wait.status === 'waiting') counts.waiting += 1;
-        else if (wait.status === 'satisfied') {
-          if (wait.wakeError) counts.failed += 1;
-          else counts.pending += 1;
-        } else if (wait.status === 'woken') counts.woken += 1;
+        else if (wait.status === 'satisfied') counts[collabWakeOutcome(wait)] += 1;
+        else if (wait.status === 'woken') counts.woken += 1;
         else if (wait.status === 'cancelled') counts.cancelled += 1;
       }
       return counts;
+    }
+    function collabWaitCountText(counts) {
+      return '等待中 ' + counts.waiting + ' · 待投递 ' + counts.pending + ' · 投递失败 ' + counts.failed + ' · 接收待确认 ' + counts.unknown + ' · 已投递唤醒 ' + counts.woken + ' · 已取消 ' + counts.cancelled;
     }
     function collabProgressStats(signals) {
       const list = asArray(signals);
@@ -4976,7 +4987,7 @@ window.__ModuleLoader__.load({
         ? h('div', { id: 'wh-task-waits', tabIndex: -1, className: 'wh-collab-block' },
             h('div', { className: 'wh-collab-subhead' },
               h('b', {}, '协作等待'),
-              h('span', { className: 'wh-wait-counts' }, '等待中 ' + waitCounts.waiting + ' · 待投递 ' + waitCounts.pending + ' · 投递失败 ' + waitCounts.failed + ' · 已投递唤醒 ' + waitCounts.woken + ' · 已取消 ' + waitCounts.cancelled),
+              h('span', { className: 'wh-wait-counts' }, collabWaitCountText(waitCounts)),
               h('span', { style: { marginLeft: 'auto' } }, '空闲等待不消耗 token；不自动超时，卡住时由人工标记到达、重试或取消'),
             ),
             h('div', { className: 'wh-form-note wh-collab-perm-note' }, '重试唤醒与取消等待限等待者本人、执行者或用户；已投递唤醒或已取消不能重试。'),
@@ -4984,7 +4995,8 @@ window.__ModuleLoader__.load({
               const info = collabWaitStatusInfo(wait);
               const waiting = wait.status === 'waiting';
               const satisfied = wait.status === 'satisfied';
-              const failed = satisfied && !!wait.wakeError;
+              const outcome = collabWakeOutcome(wait);
+              const canRetry = progressActive && collabWakeCanRetry(wait);
               const woken = wait.status === 'woken';
               const cancelled = wait.status === 'cancelled';
               const attempts = Number(wait.wakeAttempts) || 0;
@@ -5013,13 +5025,15 @@ window.__ModuleLoader__.load({
                 ),
                 h('div', { className: 'wh-collab-row-meta' }, '继续提示：' + (wait.resumeHint || '未记录')),
                 waiting ? h('div', { className: 'wh-collab-row-meta' }, '尚未满足条件；等待期间保持空闲，不轮询。') : null,
-                satisfied && !failed ? h('div', { className: 'wh-collab-row-meta' }, '条件已满足、尚未成功投递；待投递不计入已投递唤醒。') : null,
-                failed ? h('div', { className: 'wh-collab-row-meta wh-wait-failed' }, '失败原因：' + wait.wakeError + '。投递失败不计入已投递唤醒；可重试唤醒或取消等待。') : null,
+                outcome === 'pending' ? h('div', { className: 'wh-collab-row-meta' }, '条件已满足、尚未成功投递；待投递不计入已投递唤醒。') : null,
+                outcome === 'failed' ? h('div', { className: 'wh-collab-row-meta wh-wait-failed' }, '失败原因：' + wait.wakeError + '。投递失败不计入已投递唤醒。') : null,
+                outcome === 'unknown' ? h('div', { className: 'wh-collab-row-meta' }, '接收待确认：' + (wait.wakeError || '没有可确认的接收回执。') + (canRetry ? ' 可尝试恢复原回执。' : ' 无法安全重试，不重发。')) : null,
                 woken ? h('div', { className: 'wh-collab-row-meta' }, '已投递不等于对方已继续执行。') : null,
                 cancelled ? h('div', { className: 'wh-collab-row-meta' }, '取消时间：' + (wait.cancelledAt ? fmtDateTime(wait.cancelledAt) : '未记录') + (wait.cancelReason ? ' · 原因：' + wait.cancelReason : '') + '。已取消不再投递、不能重试；取消不是自动超时。') : null,
+                cancelled && wait.wakeOutcome === 'unknown' ? h('div', { className: 'wh-collab-row-meta' }, '此前尝试的接收结果仍待确认；取消不代表此前未接收。') : null,
                 canAct
                   ? h('div', { className: 'wh-collab-row-actions' },
-                      satisfied ? h('button', { type: 'button', className: 'wh-btn xs' + (failed ? ' primary' : ''), disabled: busy, onClick: () => act('task.retry_wake', { task_id: task.id, wait_id: wait.id }, '已重试唤醒') }, '重试唤醒') : null,
+                      canRetry ? h('button', { type: 'button', className: 'wh-btn xs' + (outcome !== 'pending' ? ' primary' : ''), disabled: busy, onClick: () => act('task.retry_wake', { task_id: task.id, wait_id: wait.id }) }, '重试唤醒') : null,
                       h('button', { type: 'button', className: 'wh-btn xs ghost', disabled: busy, onClick: () => act('task.cancel_wait', { task_id: task.id, wait_id: wait.id, reason: '由用户在任务详情取消等待' }, '已取消等待') }, '取消等待'),
                       h('span', { className: 'wh-collab-perm-hint' }, '重试/取消限等待者本人、执行者或用户'),
                     )
@@ -5047,7 +5061,7 @@ window.__ModuleLoader__.load({
               : null,
             waitCounts.total > 0
               ? h('button', { type: 'button', className: 'wh-collab-summary-chip', title: '滚动到协作等待', onClick: () => focusTaskSection('wh-task-waits') },
-                  '等待中 ' + waitCounts.waiting + ' · 待投递 ' + waitCounts.pending + ' · 投递失败 ' + waitCounts.failed + ' · 已投递唤醒 ' + waitCounts.woken + ' · 已取消 ' + waitCounts.cancelled)
+                  collabWaitCountText(waitCounts))
               : null,
           )
         : null;
@@ -9398,7 +9412,8 @@ window.__ModuleLoader__.load({
           }
           if (PROGRESS_SYNC_ACTIONS.has(action)) refreshWorkspace();
           if (MEMORY_SYNC_ACTIONS.has(action) && !(res && res.state)) refreshWorkspace();
-          if (okMsg) showToast(okMsg, false);
+          if (action === 'task.retry_wake' && res?.message) showToast(res.message, ['failed', 'unknown'].includes(res.wakes?.[0]?.status));
+          else if (okMsg) showToast(okMsg, false);
           return res;
         } catch (e) {
           showToast(errText(e), true);
@@ -10526,7 +10541,8 @@ window.__ModuleLoader__.load({
         try {
           const res = await postJson('/action', { workspaceId: wsId, action, payload: payload || {} });
           setData((prev) => (prev ? Object.assign({}, prev, pickData(res)) : prev));
-          if (okMsg) showToast(okMsg, false);
+          if (action === 'task.retry_wake' && res?.message) showToast(res.message, ['failed', 'unknown'].includes(res.wakes?.[0]?.status));
+          else if (okMsg) showToast(okMsg, false);
           return res;
         } catch (e) {
           showToast(errText(e), true);
@@ -11086,6 +11102,8 @@ window.__ModuleLoader__.load({
             )),
             waitsForMe.map(({ task: itTask, wait }) => {
               const info = collabWaitStatusInfo(wait);
+              const outcome = collabWakeOutcome(wait);
+              const canRetry = ['assigned', 'in_progress', 'blocked'].includes(itTask.status) && collabWakeCanRetry(wait);
               const signals = new Map(taskProgressSignals(itTask).map((signal) => [signal.key, signal]));
               const conditions = asArray(wait.conditions).map((key) => {
                 const signal = signals.get(key);
@@ -11106,13 +11124,12 @@ window.__ModuleLoader__.load({
                 wait.resumeHint ? h('div', { className: 'wh-invite-card-summary' }, '唤醒后继续：' + wait.resumeHint) : null,
                 wait.status === 'satisfied'
                   ? h('div', { className: 'wh-invite-card-reason' },
-                      wait.wakeError
-                        ? '投递失败：' + wait.wakeError + '。不计入已投递唤醒；等待者本人、执行者或用户可重试唤醒或取消等待。'
-                        : '条件已满足、待投递；不计入已投递唤醒。等待者本人、执行者或用户可重试唤醒或取消等待。')
+                      (outcome === 'pending' ? '条件已满足、待投递。' : info.label + '：' + (wait.wakeError || '没有可确认的接收回执。'))
+                      + (canRetry ? ' 等待者本人、执行者或用户可重试唤醒或取消等待。' : ' 当前不重发，可取消等待。'))
                   : h('div', { className: 'wh-invite-card-reason' }, '保持空闲即可，不要轮询；条件满足后 Hub 会发来一次唤醒消息。'),
                 h('div', { className: 'wh-invite-card-actions' },
-                  wait.status === 'satisfied'
-                    ? h('button', { type: 'button', className: 'wh-btn xs primary', disabled: busy, onClick: () => act('task.retry_wake', { task_id: itTask.id, wait_id: wait.id }, '已重试唤醒') }, '重试唤醒')
+                  canRetry
+                    ? h('button', { type: 'button', className: 'wh-btn xs primary', disabled: busy, onClick: () => act('task.retry_wake', { task_id: itTask.id, wait_id: wait.id }) }, '重试唤醒')
                     : null,
                   h('button', { type: 'button', className: 'wh-btn xs ghost', disabled: busy, onClick: () => act('task.cancel_wait', { task_id: itTask.id, wait_id: wait.id, reason: '由本会话取消等待' }, '已取消等待') }, '取消等待'),
                   h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => jumpTask(itTask.id) }, '查看任务'),
@@ -11340,6 +11357,7 @@ window.__ModuleLoader__.load({
         sessionQueuedTasks,
         taskProgressSignals,
         taskCollabWaits,
+        collabWakeCanRetry,
         collabWaitStatusInfo,
         collabWaitCounts,
         collabProgressStats,

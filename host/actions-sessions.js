@@ -1,5 +1,6 @@
 import * as store from './store.js';
 import { normalizeSharedNoteFormat } from './note-format.js';
+import { afterCoordinationCommit, cancelCoordinationWaits, coordinationDeliveryForWait, satisfyCoordinationWaits, stageCoordinationWakes } from './coordination-wakes.js';
 import crypto from 'node:crypto';
 import {
   SESSION_MEMORY_KINDS,
@@ -358,7 +359,7 @@ export function installSessionActions(HubService) {
           });
           const stateLabel = wait.status === 'waiting'
             ? '等待中'
-            : `条件已满足但尚未成功唤醒${wait.wakeError ? `：${wait.wakeError}` : ''}（可让用户或执行者 retry_wake，或 cancel_wait）`;
+            : `${wait.wakeOutcome === 'unknown' ? '条件已满足，唤醒接收待确认' : '条件已满足但尚未成功唤醒'}${wait.wakeError ? `：${wait.wakeError}` : ''}${wait.wakeRetryable === false ? '（不能安全重发，可 cancel_wait）' : '（可 retry_wake，或 cancel_wait）'}`;
           lines.push(`- 等待 ${wait.id}：${task.id}「${task.title}」；状态：${stateLabel}；条件（${wait.mode === 'any' ? '任一到达' : '全部到达'}）：${conditions.join('、')}${wait.resumeHint ? `；继续提示：${wait.resumeHint}` : ''}。条件满足前不要重复查询进度；收到唤醒后从继续提示处接着做。`);
         }
       }
@@ -791,6 +792,10 @@ export function installSessionActions(HubService) {
       if (archived) {
         rec.archivedAt = rec.archivedAt || nowIso();
         rec.hostArchived = hostSynced === true;
+        const now = nowIso();
+        for (const task of c.state.tasks || []) {
+          cancelCoordinationWaits(task, sessionId, '等待会话已归档；原等待已失效。', now);
+        }
         if (!wasArchived) {
           const result = this.ensureSessionArchiveSnapshot(c.state, rec, 'archive', rec.archivedAt);
           snapshotCreated = result.created;
@@ -1731,6 +1736,7 @@ export function installSessionActions(HubService) {
       task.collaborators = Array.isArray(task.collaborators) ? task.collaborators : [];
       let collaborator = task.collaborators.find((x) => x.sessionId === invite.sessionId) || null;
       if (!collaborator) {
+        cancelCoordinationWaits(task, invite.sessionId, '重新加入协同；加入前的旧等待不再有效。', now);
         collaborator = {
           sessionId: invite.sessionId,
           addedAt: now,
@@ -1827,6 +1833,7 @@ export function installSessionActions(HubService) {
       const reason = clean(p.reason) || '未填写原因';
       const now = nowIso();
       task.collaborators.splice(index, 1);
+      cancelCoordinationWaits(task, sessionId, '会话已退出协同；原等待已失效。', now);
       const invite = [...(task.collaborationInvites || [])].reverse().find((i) => i.sessionId === sessionId && i.status === 'accepted');
       if (invite) {
         invite.status = 'left';
@@ -1873,6 +1880,7 @@ export function installSessionActions(HubService) {
       task.collaborators = Array.isArray(task.collaborators) ? task.collaborators : [];
       if (task.collaborators.some((x) => x.sessionId === sessionId)) return { task: this.compactTask(state, task), already: true };
       const now = nowIso();
+      cancelCoordinationWaits(task, sessionId, '重新加入协同；加入前的旧等待不再有效。', now);
       task.collaborationInvites = Array.isArray(task.collaborationInvites) ? task.collaborationInvites : [];
       const pending = [...task.collaborationInvites].reverse().find((i) => i.sessionId === sessionId && i.status === 'pending');
       let invite = pending || null;
@@ -1935,6 +1943,7 @@ export function installSessionActions(HubService) {
       const now = nowIso();
       const reason = clean(p.reason) || '执行者移出协作者';
       task.collaborators = (task.collaborators || []).filter((x) => x.sessionId !== sessionId);
+      if (!this.sessionRoleInTask(task, sessionId)) cancelCoordinationWaits(task, sessionId, '会话已被移出协同；原等待已失效。', now);
       const invite = [...(task.collaborationInvites || [])].reverse().find((i) => i.sessionId === sessionId && i.status === 'accepted');
       if (invite) {
         invite.status = 'removed';
@@ -2004,99 +2013,6 @@ export function installSessionActions(HubService) {
       }
       lines.push('请在原会话上下文中只处理这些进度解锁的未完成工作，不要重复已完成部分；如还需要新的进度，请重新用 wait_for 登记。本次唤醒只发送一次，无需回复确认。');
       return lines.join('\n');
-    },
-
-    async deliverCoordinationWake(sessionId, text, requestId) {
-      const controller = this.ctx.sessionController;
-      if (!controller) throw new HubError('会话服务不可用，无法唤醒等待会话', 'task/wake-unavailable', 400);
-      const canPrompt = typeof controller.prompt === 'function';
-      let resolvedAgent = null;
-      if (typeof controller.resolveAgent === 'function') {
-        const result = await controller.resolveAgent(sessionId);
-        if (result?.error || !result?.agent) {
-          throw new HubError(`目标会话不可用：${result?.error?.message || result?.error?.code || '没有可用的 Agent'}`, 'task/wake-unavailable', 400);
-        }
-        resolvedAgent = result.agent;
-      }
-      if (canPrompt) {
-        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-          ? AbortSignal.timeout(30000)
-          : new AbortController().signal;
-        await controller.prompt({
-          requestId,
-          sessionId,
-          mode: 'queue',
-          content: [{ type: 'text', text }],
-        }, signal);
-        return { via: 'sessionController.prompt' };
-      }
-      if (!resolvedAgent) throw new HubError('当前 DSH 版本不支持唤醒普通会话', 'task/wake-unavailable', 400);
-      if (typeof resolvedAgent.followup !== 'function') throw new HubError('目标会话不支持接收唤醒消息', 'task/wake-unavailable', 400);
-      resolvedAgent.followup({ id: requestId, role: 'user', content: [{ type: 'text', text }], source: { kind: 'workspace-hub' } });
-      return { via: 'agent.followup' };
-    },
-
-    async deliverTaskWakes(c, task, waits) {
-      const state = c.state;
-      const groups = new Map();
-      for (const wait of waits || []) {
-        if (!wait?.sessionId || wait.status !== 'satisfied') continue;
-        if (!groups.has(wait.sessionId)) groups.set(wait.sessionId, []);
-        groups.get(wait.sessionId).push(wait);
-      }
-      const results = [];
-      for (const [sessionId, group] of groups) {
-        const now = nowIso();
-        for (const wait of group) {
-          wait.wakeAttempts = (Number(wait.wakeAttempts) || 0) + 1;
-          wait.lastWakeAt = now;
-        }
-        const requestId = crypto.randomUUID();
-        const text = this.buildCoordinationWakeText(task, group);
-        try {
-          const delivery = await this.deliverCoordinationWake(sessionId, text, requestId);
-          for (const wait of group) {
-            wait.status = 'woken';
-            wait.wokenAt = now;
-            wait.updatedAt = now;
-            wait.wakeError = '';
-            wait.wakeRequestId = requestId;
-            wait.wakeVia = delivery.via;
-          }
-          this.log(state, c, {
-            type: 'task',
-            action: 'collaboration-wake',
-            level: 'key',
-            label: '任务 · 唤醒等待会话',
-            title: `${task.id} 唤醒会话 ${shortSession(sessionId)}`,
-            description: `等待 ${group.map((wait) => wait.id).join('、')} 条件已满足；通过 ${delivery.via} 投递；继续提示：${group.map((wait) => wait.resumeHint).filter(Boolean).join(' / ') || '无'}`,
-            taskId: task.id,
-            sessionId,
-            requirementId: task.requirementId || undefined,
-          });
-          results.push({ sessionId, waitIds: group.map((wait) => wait.id), ok: true, via: delivery.via });
-        } catch (error) {
-          const message = error?.message || String(error);
-          for (const wait of group) {
-            wait.updatedAt = now;
-            wait.wakeError = message;
-          }
-          this.log(state, c, {
-            type: 'task',
-            action: 'collaboration-wake-failed',
-            level: 'key',
-            label: '任务 · 唤醒失败',
-            title: `${task.id} 唤醒会话 ${shortSession(sessionId)} 失败`,
-            description: `等待 ${group.map((wait) => wait.id).join('、')} 条件已满足，但唤醒失败：${message}。状态保留为已满足，等待人工重试或取消。`,
-            taskId: task.id,
-            sessionId,
-            requirementId: task.requirementId || undefined,
-          });
-          if (Array.isArray(c.warnings)) c.warnings.push(`唤醒会话 ${shortSession(sessionId)} 失败：${message}`);
-          results.push({ sessionId, waitIds: group.map((wait) => wait.id), ok: false, error: message });
-        }
-      }
-      return results;
     },
 
     async defineTaskProgress(c) {
@@ -2206,18 +2122,7 @@ export function installSessionActions(HubService) {
       task.lastProgressAt = now;
       task.updatedAt = now;
 
-      const satisfied = [];
-      for (const wait of task.collaborationWaits) {
-        if (wait.status !== 'waiting') continue;
-        const conditions = Array.isArray(wait.conditions) ? wait.conditions : [];
-        const states = conditions.map((conditionKey) => task.collaborationSignals.find((item) => item.key === conditionKey)?.status === 'reached');
-        const reached = wait.mode === 'any' ? states.some(Boolean) : states.length > 0 && states.every(Boolean);
-        if (!reached) continue;
-        wait.status = 'satisfied';
-        wait.satisfiedAt = now;
-        wait.updatedAt = now;
-        satisfied.push(wait);
-      }
+      const satisfied = satisfyCoordinationWaits(task, now);
 
       this.log(state, c, {
         type: 'task',
@@ -2230,8 +2135,10 @@ export function installSessionActions(HubService) {
         sessionId: c.agent?.id || undefined,
         requirementId: task.requirementId || undefined,
       });
-      const wakes = satisfied.length > 0 ? await this.deliverTaskWakes(c, task, satisfied) : [];
-      return { task: this.compactTask(state, task), signal: { ...signal }, already: false, wakes };
+      const requests = stageCoordinationWakes(task, satisfied, { progressKey: key });
+      return afterCoordinationCommit(this, c, task, requests, (current, wakes) => (
+        { task: this.compactTask(c.state, current), signal: { ...signal }, already: false, wakes }
+      ));
     },
 
     async waitTaskProgress(c) {
@@ -2379,10 +2286,7 @@ export function installSessionActions(HubService) {
       if (wait.status === 'woken') throw new HubError('该等待已经唤醒完成，不能取消', 'task/wait-already-woken', 400);
       const now = nowIso();
       const reason = clean(p.reason).slice(0, 300) || (c.agent ? `由会话 ${shortSession(c.agent.id)} 取消` : '由用户取消');
-      wait.status = 'cancelled';
-      wait.cancelledAt = now;
-      wait.cancelReason = reason;
-      wait.updatedAt = now;
+      cancelCoordinationWaits(task, wait.sessionId, reason, now, [wait.id]);
       task.lastProgressAt = now;
       task.updatedAt = now;
       this.log(state, c, {
@@ -2409,17 +2313,36 @@ export function installSessionActions(HubService) {
       const wait = task.collaborationWaits.find((item) => item.id === waitId);
       if (!wait) throw new HubError('未找到该等待记录', 'task/wait-not-found', 404);
       if (c.agent) {
-        const allowed = wait.sessionId === c.agent.id || task.executor?.sessionId === c.agent.id;
-        if (!allowed) throw new HubError('只有等待者本人、执行者或用户可以重试唤醒', 'task/wait-forbidden', 403);
+        const role = this.sessionRoleInTask(task, c.agent.id);
+        if (role !== 'executor' && !(role === 'collaborator' && wait.sessionId === c.agent.id)) {
+          throw new HubError('只有仍有资格的等待者本人、执行者或用户可以重试唤醒', 'task/wait-forbidden', 403);
+        }
       } else if (c.actor?.kind !== 'user') {
         throw new HubError('只有等待者本人、执行者或用户可以重试唤醒', 'task/wait-forbidden', 403);
       }
-      if (wait.status === 'woken') return { task: this.compactTask(state, task), wait: { ...wait }, already: true, woken: true };
+      if (wait.status === 'woken') return { task: this.compactTask(state, task), wait: { ...wait }, already: true, woken: true, wakes: [], message: '该唤醒此前已被会话接收，本次未重发。' };
       if (wait.status !== 'satisfied') throw new HubError('只有条件已满足但尚未唤醒的等待可以重试', 'task/wait-not-satisfied', 400);
-      const wakes = await this.deliverTaskWakes(c, task, [wait]);
-      task.lastProgressAt = nowIso();
-      task.updatedAt = task.lastProgressAt;
-      return { task: this.compactTask(state, task), wait: { ...wait }, already: false, woken: wait.status === 'woken', wakes };
+      const delivery = coordinationDeliveryForWait(task, wait);
+      if (!delivery && (wait.wakeAttempts > 0 || wait.wakeRequestId || wait.wakeError)) {
+        const error = '旧投递缺少可恢复的原回执，结果待确认，本次不重发。';
+        Object.assign(wait, { wakeOutcome: 'unknown', wakeError: error, wakeRetryable: false });
+        return {
+          task: this.compactTask(state, task), wait: { ...wait }, already: false, woken: false,
+          wakes: [{ status: 'unknown', sessionId: wait.sessionId, waitIds: [waitId], ok: false, retryable: false, error }], message: error,
+        };
+      }
+      const requests = delivery ? [delivery.requestId] : stageCoordinationWakes(task, [wait]);
+      return afterCoordinationCommit(this, c, task, requests, (current, wakes) => {
+        const currentWait = current.collaborationWaits.find((item) => item.id === waitId);
+        const message = {
+          accepted: '会话已接收唤醒（仅表示入队接收）。',
+          not_needed: '该等待已失效或目标已失去资格，本次无需投递。',
+          failed: '唤醒投递失败。',
+          unknown: '唤醒接收结果待确认。',
+          pending: '唤醒仍待投递。',
+        }[wakes[0]?.status] || '本次未投递唤醒。';
+        return { task: this.compactTask(c.state, current), wait: { ...currentWait }, already: false, woken: currentWait.status === 'woken', wakes, message: message + (wakes[0]?.error ? ` ${wakes[0].error}` : '') + (wakes[0]?.previousOutcome === 'unknown' ? ' 此前尝试的接收结果仍待确认。' : '') };
+      });
     },
 
     // ---------------------------------------------------------------- create/claim work from a session (C and B)

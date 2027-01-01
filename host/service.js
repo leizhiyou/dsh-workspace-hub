@@ -430,6 +430,7 @@ export class HubService {
         if (error instanceof HubError) throw error;
         throw new HubError(error?.message || String(error), 'hub/action-failed', 500);
       }
+      if (c.afterCommit) result = await c.afterCommit();
       const notifyWarnings = await this.flushNotifications(c);
       const warnings = [...c.warnings, ...notifyWarnings];
       if (warnings.length > 0) {
@@ -438,7 +439,7 @@ export class HubService {
         }
       }
       if (!context.agent && result && typeof result === 'object' && !Array.isArray(result) && !('inbox' in result)) {
-        result.inbox = this.buildInbox(state);
+        result.inbox = this.buildInbox(c.state);
       }
       return result ?? {};
     });

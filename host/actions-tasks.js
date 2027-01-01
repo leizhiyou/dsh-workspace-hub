@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import * as store from './store.js';
 import { normalizeSharedNoteFormat } from './note-format.js';
+import { afterCoordinationCommit, replaceCoordinationExecutor, satisfyCoordinationWaits, stageCoordinationWakes } from './coordination-wakes.js';
 import {
   TASK_TYPES,
   TASK_TYPE_KEYS,
@@ -202,7 +203,7 @@ export function installTaskActions(HubService) {
       }
       const now = nowIso();
       const label = clean(opts.label) || (task.executor?.sessionId === sid ? task.executor?.label : '') || `会话 ${short(sid)}`;
-      task.executor = { kind: 'session', sessionId: sid, label, createdByHub: false };
+      replaceCoordinationExecutor(task, { kind: 'session', sessionId: sid, label, createdByHub: false }, now);
       task.attachedToTaskId = null;
       task.blocked = null;
       task.status = 'assigned';
@@ -455,7 +456,7 @@ export function installTaskActions(HubService) {
       const now = nowIso();
       for (const task of queued) {
         task.status = 'unclaimed';
-        task.executor = null;
+        replaceCoordinationExecutor(task, null, now);
         task.attachedToTaskId = null;
         task.blocked = null;
         task.queueState = null;
@@ -850,7 +851,7 @@ export function installTaskActions(HubService) {
         };
       }
       const now = nowIso();
-      task.executor = executor;
+      replaceCoordinationExecutor(task, executor, now);
       task.status = 'in_progress';
       task.queueState = null;
       task.queueEnteredAt = null;
@@ -916,7 +917,7 @@ export function installTaskActions(HubService) {
           throw new HubError(`目标会话无法进入任务既有 worktree：${error?.message || error}。请先恢复或清理该 worktree。`, 'task/worktree-reuse-failed', 400);
         }
       }
-      task.executor = { kind: 'session', sessionId, label, createdByHub: false };
+      replaceCoordinationExecutor(task, { kind: 'session', sessionId, label, createdByHub: false }, now);
       task.attachedToTaskId = null;
       task.blocked = null;
       task.nextStep = null;
@@ -1025,7 +1026,7 @@ export function installTaskActions(HubService) {
         }
       }
       const now = nowIso();
-      task.executor = { kind: 'session', sessionId, label: title, createdByHub: true, archived: false };
+      replaceCoordinationExecutor(task, { kind: 'session', sessionId, label: title, createdByHub: true, archived: false }, now);
       if (worktree) task.worktree = worktree;
       task.attachedToTaskId = null;
       task.blocked = null;
@@ -1102,14 +1103,14 @@ export function installTaskActions(HubService) {
       const childId = activation?.childId || activation?.id;
       if (!childId) throw new HubError('子代理已启动但未返回会话标识', 'task/subagent-failed', 500);
       const now = nowIso();
-      task.executor = {
+      replaceCoordinationExecutor(task, {
         kind: 'subagent',
         sessionId: childId,
         parentSessionId: parent.id,
         agentName: activation.name || name,
         label: `子代理 ${activation.name || name}`,
         createdByHub: true,
-      };
+      }, now);
       task.attachedToTaskId = null;
       task.blocked = null;
       task.status = 'in_progress';
@@ -1160,7 +1161,7 @@ export function installTaskActions(HubService) {
       }
       await this.sessionInWorkspace(c, host.executor.sessionId);
       const now = nowIso();
-      task.executor = { ...host.executor, archived: false };
+      replaceCoordinationExecutor(task, { ...host.executor, archived: false }, now);
       if (host.worktree) task.worktree = JSON.parse(JSON.stringify(host.worktree));
       task.attachedToTaskId = host.id;
       task.blocked = null;
@@ -1206,7 +1207,7 @@ export function installTaskActions(HubService) {
       if (task.status !== 'assigned') {
         throw new HubError(`只有已分派·待接取的任务可以退回认领池；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
       }
-      task.executor = null;
+      replaceCoordinationExecutor(task, null);
       task.attachedToTaskId = null;
       task.blocked = null;
       task.nextStep = null;
@@ -1442,7 +1443,6 @@ export function installTaskActions(HubService) {
 
       let progressMarked = false;
       let progressAlreadyReached = false;
-      let wakes = [];
       let satisfied = [];
       if (progressKey) {
         this.ensureTaskProgressLists(task);
@@ -1476,17 +1476,7 @@ export function installTaskActions(HubService) {
           signal.reachedNote = clean(p.progress_note || p.note).slice(0, 2000) || `报告已回传 ${note.id}`;
           signal.updatedAt = now;
           progressMarked = true;
-          for (const wait of task.collaborationWaits || []) {
-            if (!wait || wait.status !== 'waiting') continue;
-            const conditions = Array.isArray(wait.conditions) ? wait.conditions : [];
-            const states = conditions.map((conditionKey) => task.collaborationSignals.find((item) => item.key === conditionKey)?.status === 'reached');
-            const reached = wait.mode === 'any' ? states.some(Boolean) : states.length > 0 && states.every(Boolean);
-            if (!reached) continue;
-            wait.status = 'satisfied';
-            wait.satisfiedAt = now;
-            wait.updatedAt = now;
-            satisfied.push(wait);
-          }
+          satisfied = satisfyCoordinationWaits(task, now);
           task.lastProgressAt = now;
           task.updatedAt = now;
         }
@@ -1521,12 +1511,26 @@ export function installTaskActions(HubService) {
           sessionId: agentId || undefined,
           requirementId: task.requirementId || undefined,
         });
-        if (satisfied.length > 0) wakes = await this.deliverTaskWakes(c, task, satisfied);
       }
-      const message = progressKey
-        ? (wakes.length > 0 ? `报告已保存为任务记录 ${note.id} 并标记进度 ${progressKey}；已按有效等待投递唤醒 ${wakes.length} 次。` : `报告已保存为任务记录 ${note.id} 并标记进度 ${progressKey}；当前没有有效等待，仅返回回执，不自动开启会话。`)
-        : `报告已保存为任务记录 ${note.id}；未指定进度点，仅返回回执，不自动开启会话。`;
-      return { task: this.compactTask(state, task), note: { ...note }, receipt: { noteId: note.id, progressKey: progressKey || null, progressMarked, progressAlreadyReached, waitsSatisfied: satisfied.length, wakes: wakes.length }, wakes, message };
+      const requests = stageCoordinationWakes(task, satisfied, { noteId: note.id, progressKey });
+      return afterCoordinationCommit(this, c, task, requests, (current, wakes) => {
+        const counts = { accepted: 0, failed: 0, pending: 0, unknown: 0, not_needed: 0 };
+        for (const wake of wakes) counts[wake.status] += 1;
+        const notNeeded = wakes.length === 0 || counts.not_needed === wakes.length;
+        const progress = progressMarked ? `已标记进度 ${progressKey}` : progressAlreadyReached ? `进度 ${progressKey} 此前已到达` : '未标记进度';
+        const outcome = notNeeded ? '本次无需投递，不自动开启会话。' : [
+          counts.accepted ? `会话已接收 ${counts.accepted} 条唤醒（仅表示入队接收）` : '',
+          counts.failed ? `投递失败 ${counts.failed} 条` : '',
+          counts.pending ? `待投递 ${counts.pending} 条` : '',
+          counts.unknown ? `接收待确认 ${counts.unknown} 条` : '',
+          counts.not_needed ? `无需投递 ${counts.not_needed} 条` : '',
+        ].filter(Boolean).join('；') + '。';
+        return {
+          task: this.compactTask(c.state, current), note: { ...note }, wakes,
+          receipt: { saved: true, noteId: note.id, progressKey: progressKey || null, progressMarked, progressAlreadyReached, waitsSatisfied: satisfied.length, wakes: counts.accepted, notNeeded, deliveryCounts: counts },
+          message: `报告已保存为任务记录 ${note.id}；${progress}；${outcome}`,
+        };
+      });
     },
 
     async setTaskConsensus(c) {
@@ -2115,7 +2119,7 @@ export function installTaskActions(HubService) {
         return { task: this.compactTask(state, task) };
       }
       task.status = 'unclaimed';
-      task.executor = null;
+      replaceCoordinationExecutor(task, null, now);
       task.queueState = null;
       task.queueEnteredAt = null;
       task.queueNotifiedAt = null;
@@ -2215,7 +2219,7 @@ export function installTaskActions(HubService) {
       const now = nowIso();
       task.status = 'unclaimed';
       task.failure = null;
-      task.executor = null;
+      replaceCoordinationExecutor(task, null, now);
       task.queueState = null;
       task.queueEnteredAt = null;
       task.queueNotifiedAt = null;

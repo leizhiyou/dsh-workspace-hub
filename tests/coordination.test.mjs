@@ -215,28 +215,28 @@ check('an any-mode wait wakes on the first reached condition', signalX1.wakes.le
 const signalX2 = await call('task.signal_progress', { task_id: taskId, progress_key: 'x2', progress_note: 'X2 完成。' }, agentC);
 check('a later condition for an already-woken any-mode wait does not wake again', signalX2.already === false && signalX2.wakes.length === 0 && promptCalls.length === 3, signalX2);
 
-// ---------------------------------------------------------------- wake failure and manual retry
+// ---------------------------------------------------------------- unconfirmed prompt and manual receipt recovery
 const defineBReady = await call('task.define_progress', { task_id: taskId, progress_key: 'b-ready', progress_title: 'B 的实现已可联调', owner_session_id: 'session-coord-b' }, agentA);
 check('a new progress point starts pending', defineBReady.signal.status === 'pending' && defineBReady.created === true, defineBReady.signal);
 const waitC = await call('task.wait_for', { task_id: taskId, signals: ['b-ready'], resume_hint: 'B 的实现就绪后补齐回归数据并执行测试。' }, agentC);
 failPromptFor = 'session-coord-c';
 const signalBFail = await call('task.signal_progress', { task_id: taskId, progress_key: 'b-ready', progress_note: '实现已推送。' }, agentB);
-check('when prompt fails the progress still reaches and the signal returns the failed wake rather than throwing', signalBFail.signal.status === 'reached' && signalBFail.wakes.length === 1 && signalBFail.wakes[0].ok === false, signalBFail);
+check('when prompt throws the progress still reaches and returns an unconfirmed wake rather than throwing', signalBFail.signal.status === 'reached' && signalBFail.wakes.length === 1 && signalBFail.wakes[0].status === 'unknown' && signalBFail.wakes[0].ok === false, signalBFail);
 {
   const { task, state } = await taskState(taskId);
   const wait = waitOf(task, waitC.wait.id);
-  check('a failed wake keeps the wait satisfied with wakeError and attempt count 1', wait.status === 'satisfied' && wait.wakeAttempts === 1 && wait.wakeError.includes('simulated wake failure'), wait);
-  check('a failed wake is logged for manual follow-up', state.events.some((event) => event.action === 'collaboration-wake-failed' && event.taskId === taskId && event.sessionId === 'session-coord-c'));
+  check('an unconfirmed wake keeps the wait satisfied with wakeError and attempt count 1', wait.status === 'satisfied' && wait.wakeOutcome === 'unknown' && wait.wakeAttempts === 1 && wait.wakeError.includes('simulated wake failure'), wait);
+  check('an unconfirmed wake is logged separately from definite failure', state.events.some((event) => event.action === 'collaboration-wake-unknown' && event.taskId === taskId && event.sessionId === 'session-coord-c'));
   check('a failed prompt does not fall back to followup for the waiting session automatically', followupCalls.filter((entry) => entry.id === 'session-coord-c').length === 0, followupCalls);
   const failedWaitBrief = await call('session.turn', { messages: [{ id: 'm-c-brief-failed-wait', text: '我的等待为什么还没唤醒？' }], turn: 1 }, agentC);
-  check('the failed wait remains visible in the waiting session brief', failedWaitBrief.brief.includes('条件已满足但尚未成功唤醒') && failedWaitBrief.brief.includes('simulated wake failure'), failedWaitBrief.brief);
+  check('the unconfirmed wait remains visible in the waiting session brief', failedWaitBrief.brief.includes('条件已满足，唤醒接收待确认') && failedWaitBrief.brief.includes('simulated wake failure'), failedWaitBrief.brief);
   const repeatSignal = await call('task.signal_progress', { task_id: taskId, progress_key: 'b-ready' }, agentB);
   check('repeating the signal does not auto-retry a failed wake', repeatSignal.already === true && (await taskState(taskId)).task.collaborationWaits.find((item) => item.id === waitC.wait.id).wakeAttempts === 1 && promptCalls.length === 3, repeatSignal);
   await expectError('an outsider cannot retry a wake', () => call('task.retry_wake', { task_id: taskId, wait_id: waitC.wait.id }, agentD), 'task/wait-forbidden');
   failPromptFor = null;
   await expectError('a collaborator who is neither waiter nor executor cannot retry another session wait', () => call('task.retry_wake', { task_id: taskId, wait_id: waitC.wait.id }, agentB), 'task/wait-forbidden');
   const retried = await call('task.retry_wake', { task_id: taskId, wait_id: waitC.wait.id });
-  check('retry_wake resends a satisfied-not-woken wait and marks it woken', retried.woken === true && retried.wait.status === 'woken' && retried.wait.wakeAttempts === 2 && promptCalls.length === 4 && promptCalls[3].sessionId === 'session-coord-c', { retried, count: promptCalls.length });
+  check('retry_wake uses the original request ID and marks the wait woken on acceptance', retried.woken === true && retried.wait.status === 'woken' && retried.wait.wakeAttempts === 2 && promptCalls.length === 4 && promptCalls[3].sessionId === 'session-coord-c' && promptCalls[3].requestId === wait.wakeRequestId, { retried, count: promptCalls.length });
   const retriedAgain = await call('task.retry_wake', { task_id: taskId, wait_id: waitC.wait.id });
   check('retry_wake on an already woken wait is idempotent and sends nothing', retriedAgain.already === true && promptCalls.length === 4, retriedAgain);
 }
@@ -263,7 +263,7 @@ try {
   const followupsBefore = followupCalls.filter((entry) => entry.id === 'session-coord-b').length;
   const signalFallback = await call('task.signal_progress', { task_id: taskId, progress_key: 'fallback-ready', progress_note: '回退路径就绪。' }, agentA);
   const fallbackWait = waitOf((await taskState(taskId)).task, waitFallback.wait.id);
-  check('when prompt is unavailable the wake falls back to followup on the resolved agent', signalFallback.wakes.length === 1 && signalFallback.wakes[0].ok === true && fallbackWait.status === 'woken' && fallbackWait.wakeVia === 'agent.followup' && followupCalls.filter((entry) => entry.id === 'session-coord-b').length === followupsBefore + 1, { signalFallback, fallbackWait });
+  check('compatibility followup can be called once but its empty return is never an accepted receipt', signalFallback.wakes.length === 1 && signalFallback.wakes[0].ok === false && signalFallback.wakes[0].status === 'unknown' && fallbackWait.status === 'satisfied' && fallbackWait.wakeVia === 'agent.followup' && followupCalls.filter((entry) => entry.id === 'session-coord-b').length === followupsBefore + 1, { signalFallback, fallbackWait });
 } finally {
   ctx.sessionController.prompt = originalPrompt;
 }
@@ -285,8 +285,8 @@ failPromptFor = 'session-coord-c';
 await call('task.signal_progress', { task_id: taskId, progress_key: 'waiter-retry-origin', progress_note: '条件已到达。' }, agentB);
 {
   const failed = waitOf((await taskState(taskId)).task, waitSelfRetry.wait.id);
-  check('waiting session sees its failed wake as satisfied with one failed attempt',
-    failed.status === 'satisfied' && failed.wakeAttempts === 1 && failed.wakeError.includes('simulated wake failure'), failed);
+  check('waiting session sees its unconfirmed wake as satisfied with one attempt',
+    failed.status === 'satisfied' && failed.wakeOutcome === 'unknown' && failed.wakeAttempts === 1 && failed.wakeError.includes('simulated wake failure'), failed);
   failPromptFor = null;
   await expectError('an unrelated collaborator cannot retry the waiting session wait',
     () => call('task.retry_wake', { task_id: taskId, wait_id: waitSelfRetry.wait.id }, agentB), 'task/wait-forbidden');
@@ -323,7 +323,7 @@ check('hub_task exposes the five coordination actions with fields and guide', Bo
   && ['progress_key', 'progress_title', 'progress_note', 'signals', 'wait_mode', 'resume_hint', 'wait_id', 'owner_session_id'].every((field) => Boolean(hubTask.parameters.properties[field]))
   && hubTask.description.toLowerCase().includes('no automatic timeout or deadlock detection') && hubTask.description.includes('end your turn'), hubTask?.parameters?.properties ? Object.keys(hubTask.parameters.properties) : null);
 const promptSource = fs.readFileSync(path.join(process.cwd(), 'host', 'index.js'), 'utf8');
-check('system prompt explains non-polling waits, single coalesced wake, retry and manual deadlock handling', promptSource.includes('协同进度点与等待唤醒') && promptSource.includes('结束本轮保持空闲') && promptSource.includes('只用 sessionController.prompt 唤醒一次') && promptSource.includes('retry_wake') && promptSource.includes('没有自动超时或死锁处理'));
+check('system prompt explains non-polling waits, committed coalesced wakes, safe retry and manual deadlock handling', promptSource.includes('协同进度点与等待唤醒') && promptSource.includes('结束本轮保持空闲') && promptSource.includes('待投递记录先落库') && promptSource.includes('每个仍有资格的会话合并发送一条队列消息') && promptSource.includes('仅以原请求标识安全恢复') && promptSource.includes('没有自动超时或死锁处理'));
 
 console.log(JSON.stringify({ passed, failed, tempRoot }));
 process.exitCode = failed > 0 ? 1 : 0;

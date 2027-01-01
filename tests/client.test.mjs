@@ -312,23 +312,31 @@ const progressTask = {
 const progressTaskArchived = { id: 'T-10', archivedAt: 'x', collaborationSignals: [{ key: 'x' }], collaborationWaits: [{ id: 'WT-9', sessionId: 's1', status: 'waiting' }] };
 check('task progress helpers default old tasks to empty arrays and keep signal/wait records', test.taskProgressSignals({}).length === 0 && test.taskCollabWaits(null).length === 0
   && test.taskProgressSignals(progressTask).length === 2 && test.taskCollabWaits(progressTask)[0].id === 'WT-1');
-check('wait status helper distinguishes waiting, satisfied with error, woken and cancelled', test.collabWaitStatusInfo({ status: 'waiting' }).label === '等待中'
+check('wait status helper distinguishes waiting, definite failure, unconfirmed acceptance, woken and cancelled', test.collabWaitStatusInfo({ status: 'waiting' }).label === '等待中'
   && test.collabWaitStatusInfo({ status: 'satisfied' }).label === '待投递'
-  && test.collabWaitStatusInfo({ status: 'satisfied', wakeError: 'x' }).label === '投递失败' && test.collabWaitStatusInfo({ status: 'satisfied', wakeError: 'x' }).tone === 'red'
+  && test.collabWaitStatusInfo({ status: 'satisfied', wakeOutcome: 'failed' }).label === '投递失败' && test.collabWaitStatusInfo({ status: 'satisfied', wakeOutcome: 'failed' }).tone === 'red'
+  && test.collabWaitStatusInfo({ status: 'satisfied', wakeError: '旧记录' }).label === '接收待确认'
   && test.collabWaitStatusInfo({ status: 'woken' }).label === '已投递唤醒' && test.collabWaitStatusInfo({ status: 'woken' }).tone === 'purple'
   && test.COLLAB_WAIT_STATUS.cancelled.label === '已取消');
+check('retry is offered only for known unsent waits or recoverable unconfirmed receipts',
+  test.collabWakeCanRetry({ status: 'satisfied', wakeOutcome: 'failed' })
+  && test.collabWakeCanRetry({ status: 'satisfied', wakeOutcome: 'unknown', wakeRetryable: true })
+  && !test.collabWakeCanRetry({ status: 'satisfied', wakeOutcome: 'unknown', wakeRetryable: false })
+  && !test.collabWakeCanRetry({ status: 'satisfied', wakeError: '旧记录' })
+  && !test.collabWakeCanRetry({ status: 'cancelled', wakeOutcome: 'unknown', wakeRetryable: true }));
 const waitCountFixture = [
   { id: 'W-1', status: 'waiting' },
   { id: 'W-2', status: 'satisfied' },
-  { id: 'W-3', status: 'satisfied', wakeError: '目标会话不可用' },
+  { id: 'W-3', status: 'satisfied', wakeOutcome: 'failed', wakeError: '目标会话不可用' },
   { id: 'W-4', status: 'woken' },
   { id: 'W-5', status: 'cancelled' },
   { id: 'W-6', status: 'woken' },
+  { id: 'W-7', status: 'satisfied', wakeOutcome: 'unknown' },
 ];
 const waitCountsFixture = test.collabWaitCounts(waitCountFixture);
 const progressStatsFixture = test.collabProgressStats(progressTask.collaborationSignals);
 check('wait and progress counts match the separate status categories and do not count failures as woken',
-  waitCountsFixture.waiting === 1 && waitCountsFixture.pending === 1 && waitCountsFixture.failed === 1 && waitCountsFixture.woken === 2 && waitCountsFixture.cancelled === 1 && waitCountsFixture.total === 6
+  waitCountsFixture.waiting === 1 && waitCountsFixture.pending === 1 && waitCountsFixture.failed === 1 && waitCountsFixture.unknown === 1 && waitCountsFixture.woken === 2 && waitCountsFixture.cancelled === 1 && waitCountsFixture.total === 7
   && progressStatsFixture.total === 2 && progressStatsFixture.reached === 1 && progressStatsFixture.pending === 1,
   { waitCountsFixture, progressStatsFixture });
 const waitsForS1 = test.collaborationWaitsForSession({ tasks: [progressTask, progressTaskArchived] }, 's1');
@@ -344,7 +352,7 @@ check('task detail shows collaboration summary only when used and links it to pr
   && /'协作摘要'/.test(source) && /id: 'wh-task-progress'/.test(source) && /id: 'wh-task-waits'/.test(source)
   && /focusTaskSection\('wh-task-progress'\)/.test(source) && /focusTaskSection\('wh-task-waits'\)/.test(source)
   && /'进度点 ' \+ progressStats\.total \+ ' · 已到达 ' \+ progressStats\.reached/.test(source)
-  && /'等待中 ' \+ waitCounts\.waiting \+ ' · 待投递 ' \+ waitCounts\.pending \+ ' · 投递失败 ' \+ waitCounts\.failed \+ ' · 已投递唤醒 ' \+ waitCounts\.woken \+ ' · 已取消 ' \+ waitCounts\.cancelled/.test(source)
+  && /collabWaitCountText\(waitCounts\)/.test(source) && source.includes("' · 接收待确认 ' + counts.unknown")
   && /collabSummaryNode,/.test(source));
 check('progress point cards show owner, full condition, evidence, arrival details, waiters and permission hints',
   /'完整条件：' \+ \(\(signal && signal\.description\) \|\| '到达依据未记录'\)/.test(source)
@@ -361,13 +369,16 @@ check('wait cards show conditions, mode, times, attempts, resume hint, failure/c
   && /'失败原因：' \+ wait\.wakeError/.test(source) && /'已投递不等于对方已继续执行。'/.test(source)
   && /'取消时间：'/.test(source) && /已取消不再投递、不能重试；取消不是自动超时。/.test(source)
   && /const canAct = !task\.archivedAt && \(waiting \|\| satisfied\)/.test(source)
-  && /satisfied \? h\('button', \{ type: 'button', className: 'wh-btn xs' \+ \(failed \? ' primary' : ''\), disabled: busy, onClick: \(\) => act\('task\.retry_wake'/.test(source)
+  && /const canRetry = progressActive && collabWakeCanRetry\(wait\)/.test(source) && source.includes("act('task.retry_wake', { task_id: task.id, wait_id: wait.id })")
   && /!task\.archivedAt && \(woken \|\| cancelled\)/.test(source)
   && /'重试唤醒'/.test(source) && /'已投递唤醒后不能重试或取消。'/.test(source) && /'已取消，不能重试。'/.test(source)
   && source.includes('重试唤醒与取消等待限等待者本人、执行者或用户；已投递唤醒或已取消不能重试。'));
 check('session panel renders a waiting card with retry and cancel actions for the waiting session', /const waitsForMe = collaborationWaitsForSession\(state, sessionId\)/.test(source)
-  && /'本会话正在等待（'/.test(source) && /'取消等待'/.test(source) && /'重试唤醒'/.test(source) && /'投递失败：'/.test(source)
+  && /'本会话正在等待（'/.test(source) && /'取消等待'/.test(source) && /'重试唤醒'/.test(source) && source.includes("info.label + '：'")
   && /等待者本人、执行者或用户可重试唤醒或取消等待/.test(source) && /waitForMe/.test(source) === false);
+check('both retry entry points display the host receipt rather than an unconditional success toast',
+  (source.match(/action === 'task\.retry_wake' && res\?\.message\) showToast\(res\.message/g) || []).length === 2
+  && !source.includes("'已重试唤醒'"));
 check('manual shared-note input explains the T-47/T-49/T-50 style H2 groups, numbered topics and one short statement per numbered item',
   source.includes('共享笔记统一格式（参考 T-47/T-49/T-50）：用若干 `## 短分组标题` 分段')
   && source.includes('不要用 `###` 小节标题') && source.includes('不要写“记录（版本）”总标题再混排多个分组')
