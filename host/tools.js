@@ -231,7 +231,8 @@ export function registerTools(ctx, service) {
           const limit = Math.min(Math.max(Number.parseInt(String(args.limit ?? '20'), 10) || 20, 1), 50);
           const matches = (text) => !q || String(text || '').toLowerCase().includes(q);
           const project = state.memories
-            .filter((m) => matches(m.title) || matches(m.content) || matches((m.tags || []).join(' ')) || matches(m.id))
+            .filter((m) => service.canViewProjectMemory(m, agent?.id)
+              && (matches(m.title) || matches(m.content) || matches((m.tags || []).join(' ')) || matches(m.id)))
             .slice(0, limit)
             .map((m) => ({ id: m.id, kind: m.kind, title: m.title, content: m.content.slice(0, 600), status: m.status, scope: m.scope, moduleId: m.moduleId, sourceTaskId: m.sourceTaskId, needsReview: m.needsReview }));
           const restrictedTaskIds = service.restrictedTaskIds(state, agent?.id);
@@ -366,7 +367,7 @@ export function registerTools(ctx, service) {
       async execute(args, exec) {
         const agent = agentOf(exec);
         const ws = await service.resolveWorkspaceForAgent(agent);
-        const options = { limit: args.limit };
+        const options = { limit: args.limit, sessionId: agent?.id || undefined };
         if (clean(args.module_id)) options.module_id = clean(args.module_id);
         if (clean(args.time_range)) options.time_range = clean(args.time_range);
         if (args.include_archived !== undefined) options.include_archived = args.include_archived === true;

@@ -743,6 +743,53 @@ export function installRequirementActions(HubService) {
       const backgroundLines = backgroundMemories.map((m) => `${m.id}「${m.title}」：${memoryConclusion(m)}`);
       const taskBlocks = doneTasks.map((task) => formatSummaryTaskBlock(task));
 
+      // Archive source index: a requirement summary may cite archived sessions
+      // linked to the requirement or its tasks, plus their user-approved
+      // conclusions. Private memory titles/bodies are never copied here; a
+      // later archive never rewrites an already generated/effective summary.
+      const reqTaskIds = new Set(tasks.map((task) => task.id));
+      const relatedSessionIds = new Set();
+      const addRelatedSession = (id) => { if (id) relatedSessionIds.add(id); };
+      addRelatedSession(req.sourceSessionId);
+      for (const task of tasks) {
+        addRelatedSession(task.sourceSessionId);
+        if (task.executor?.kind === 'session') addRelatedSession(task.executor.sessionId);
+      }
+      for (const link of state.sessionLinks || []) {
+        if (!link || link.active === false) continue;
+        if ((link.targetType === 'requirement' && link.targetId === req.id)
+          || (link.targetType === 'task' && reqTaskIds.has(link.targetId))) {
+          addRelatedSession(link.sessionId);
+        }
+      }
+      const archiveSourceLines = [];
+      for (const sessionId of relatedSessionIds) {
+        const rec = (state.sessionRecords || []).find((item) => item.id === sessionId);
+        if (!rec || !rec.archivedAt) continue;
+        const snapshot = rec.archiveSnapshot || null;
+        const sessionTitle = rec.title || snapshot?.title || '未命名会话';
+        const reference = snapshot
+          ? `快照 ${snapshot.id}（${snapshot.sourceLabel || '归档'}，${snapshot.createdAt || '时间未记录'}）`
+          : '旧归档·尚未生成快照';
+        const sourceTaskIds = new Set();
+        for (const task of tasks) {
+          if (task.executor?.sessionId === sessionId || task.sourceSessionId === sessionId) sourceTaskIds.add(task.id);
+        }
+        for (const task of snapshot?.taskIndex || []) {
+          if (task?.id && reqTaskIds.has(task.id)) sourceTaskIds.add(task.id);
+        }
+        let sourceLine = `归档会话「${sessionTitle}」：${reference}`;
+        if (sourceTaskIds.size > 0) sourceLine += `；关联任务 ${[...sourceTaskIds].slice(0, 5).join('、')}`;
+        archiveSourceLines.push(sourceLine);
+        const approved = state.memories
+          .filter((m) => m && m.status === 'active' && !m.archivedAt && m.sourceSessionId === sessionId
+            && (!m.sourceRequirementId || m.sourceRequirementId === req.id))
+          .slice(0, 3);
+        for (const memory of approved) {
+          archiveSourceLines.push(`已获准结论 ${memory.id}「${memory.title}」：${memoryConclusion(memory)}`);
+        }
+      }
+
       const leftover = [];
       if (cancelledTasks.length > 0) {
         const shown = cancelledTasks.slice(0, 3).map((t) => `${t.id}「${t.title}」`).join('、');
@@ -773,6 +820,9 @@ export function installRequirementActions(HubService) {
       ];
       if (backgroundLines.length > 0) {
         sections.push(`## 关联背景\n${backgroundLines.map((line, i) => `${i + 1}. ${line}`).join('\n')}`);
+      }
+      if (archiveSourceLines.length > 0) {
+        sections.push(`## 归档来源索引\n${archiveSourceLines.slice(0, 12).map((line, i) => `${i + 1}. ${line}`).join('\n')}`);
       }
       sections.push(`## 遗留\n${leftover.map((line, i) => `${i + 1}. ${line}`).join('\n')}${truncatedLeftover ? '\n（其余遗留项请在任务中心查看。）' : ''}`);
       const content = sections.join('\n\n');

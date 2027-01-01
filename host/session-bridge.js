@@ -112,7 +112,7 @@ export function installSessionBridge(ctx, service) {
       for (const ws of service.managedWorkspaces()) {
         const state = await store.loadState(ws.id);
         if (!service.sessionRecord(state, sessionId)) continue;
-        await service.handleAction(ws.id, 'session.set_archived', { session_id: sessionId, archived }, {});
+        await service.handleAction(ws.id, 'session.set_archived', { session_id: sessionId, archived, host_synced: true }, {});
         return;
       }
     } catch (error) {

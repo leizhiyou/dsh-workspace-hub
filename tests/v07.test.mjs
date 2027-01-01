@@ -127,6 +127,7 @@ const pendingDecision = await call('memory.propose', {
 });
 
 // Close five tasks, cancel one, attach references and bounded-field inputs.
+let archivedConclusion = null;
 {
   const state = await store.loadState(ws.id);
   const taskMap = new Map(state.tasks.filter((t) => t.requirementId === reqId).map((t) => [t.id, t]));
@@ -154,6 +155,38 @@ const pendingDecision = await call('memory.propose', {
     live.memoryRefs = { cited: [background.memory.id], produced: memories.map((m) => m.id) };
     if (index === 0) live.worktree = { branch: 'feat/v07-summary', path: path.join(tempRoot, 'kept-worktree') };
   });
+  const archivedSession = {
+    id: 'session-v07-archived',
+    title: '导出稳定性归档会话',
+    archivedAt: iso(),
+    createdAt: iso(),
+    updatedAt: iso(),
+    archiveSnapshot: {
+      id: 'AS-07',
+      sourceLabel: '归档生成',
+      createdAt: iso(),
+      taskIndex: [{ id: tasks[0].id, title: '导出稳定性任务 1', status: 'done', statusLabel: '已完成', summary: '' }],
+      requirementIndex: [{ id: reqId, title: '导出稳定性改进', status: 'done', statusLabel: '已完成' }],
+      pending: ['V07-未获准私有待办'],
+      issues: ['V07-未获准私有待办'],
+      memoryIndex: [],
+      summaryCandidateId: null,
+    },
+  };
+  state.sessionRecords = state.sessionRecords || [];
+  state.sessionRecords.push(archivedSession);
+  state.sessionLinks = state.sessionLinks || [];
+  state.sessionLinks.push({
+    id: 'SL-v07-archive-source', sessionId: archivedSession.id, targetType: 'requirement', targetId: reqId,
+    relation: 'created', active: true, createdAt: iso(), updatedAt: iso(),
+  });
+  archivedConclusion = service.newProjectMemory(state, {
+    kind: 'decision',
+    title: '已获准归档结论',
+    content: '## 决定\n1. 归档结论已获准并保留。',
+    status: 'active',
+    sourceSessionId: archivedSession.id,
+  });
   await store.saveState(state);
 }
 
@@ -172,6 +205,7 @@ const numbered = (text) => text.split('\n').filter((line) => /^\d+\.\s/.test(lin
 const decisions = sectionText('关键决策');
 const taskSection = sectionText('任务');
 const backgrounds = sectionText('关联背景');
+const archiveSources = sectionText('归档来源索引');
 const leftoverLines = numbered(sectionText('遗留'));
 
 check('a completed requirement still creates a candidate summary memory', Boolean(completed.memory) && completed.memory.status === 'candidate' && completed.memory.kind === 'summary' && completed.memory.sourceRequirementId === reqId, completed.memory && { status: completed.memory.status, kind: completed.memory.kind });
@@ -180,6 +214,13 @@ check('the target section keeps the requirement description and normalizes its o
 check('the decisions section has one heading per decision and labelled points underneath', (decisions.match(/^### 决策 \d+：/gm) || []).length === 5 && decisions.includes('### 决策 1：导出约定 1') && decisions.includes('### 决策 5：导出约定 5') && decisions.includes('1. 决定：') && decisions.includes('2. 原因：') && decisions.includes('3. 影响与边界：') && decisions.includes('【关键点5】'), decisions);
 check('the tasks section has one heading per completed task and one sentence per line', (taskSection.match(/^### T-\d+「/gm) || []).length === 5 && taskSection.includes('### T-01「导出稳定性任务 1」') && taskSection.includes('### T-05「导出稳定性任务 5」') && !taskSection.includes('T-06') && numbered(taskSection).some((line) => line.includes('【结果1】')) && (taskSection.match(/^2\. 任务 1 的提交结果说明，应独立成行。$/gm) || []).length >= 1, taskSection);
 check('summary-type references are kept as one-line background conclusions', backgrounds.includes(`${background.memory.id}「前期收口摘要」：已完成基础平台与数据迁移。`) && !backgrounds.includes('## 目标达成情况'), backgrounds);
+check('archived related sessions are cited as a permission-safe source index with approved conclusions only',
+  content.includes('\n## 归档来源索引\n') && archiveSources.includes('AS-07')
+  && archiveSources.includes('导出稳定性归档会话') && archiveSources.includes('已获准归档结论')
+  && archiveSources.includes(archivedConclusion.id) && archiveSources.includes(tasks[0].id)
+  && archiveSources.includes('归档结论已获准并保留。')
+  && !archiveSources.includes('V07-未获准私有待办')
+  && !archiveSources.includes('私有正文'), archiveSources);
 check('leftovers are one point per line, capped at six, and state where the rest can be found', leftoverLines.length === 6 && content.includes('其余遗留项请在任务中心查看。') && content.includes('T-06'), leftoverLines);
 check('the old goal/decision/leftover headings and the old raw decision blobs are not copied', !content.includes('W-03「需求 R-02 总结：') && !content.includes('W-02「v4 实现进度') && !content.includes('【完整需求描述不应被复制】'), content.slice(0, 1200));
 
@@ -198,6 +239,45 @@ const plainTask = await call('task.create', { title: '简单完成任务', descr
 }
 const plainCompleted = await call('requirement.complete', { id: plainReq.requirement.id });
 check('a requirement without an explicit scope list omits the optional 本轮范围 section', !plainCompleted.memory.content.includes('### 本轮范围') && !plainCompleted.memory.content.includes('### 不在本轮范围'), plainCompleted.memory.content);
+
+const lateReq = await call('requirement.create', { title: '晚归档不覆盖需求', description: '会话在需求收口后才归档。' });
+await call('requirement.confirm', { id: lateReq.requirement.id });
+await call('requirement.start', { id: lateReq.requirement.id });
+const lateTask = await call('task.create', { title: '晚归档任务', description: '用于验证晚归档不覆盖已生效总结。', requirement_id: lateReq.requirement.id });
+{
+  const state = await store.loadState(ws.id);
+  const live = state.tasks.find((task) => task.id === lateTask.task.id);
+  live.status = 'done';
+  live.completedAt = iso();
+  live.updatedAt = iso();
+  live.result = { summary: '完成晚归档任务。', changes: '', tests: '', risks: '', nextSteps: '', submittedAt: iso(), submittedByLabel: 'test' };
+  await store.saveState(state);
+}
+const lateCompleted = await call('requirement.complete', { id: lateReq.requirement.id });
+const lateSummaryId = lateCompleted.memory.id;
+await call('memory.confirm', { id: lateSummaryId });
+const lateBefore = (await store.loadState(ws.id)).memories.find((memory) => memory.id === lateSummaryId);
+{
+  const state = await store.loadState(ws.id);
+  state.sessionRecords.push({
+    id: 'session-v07-late', title: '晚归档会话', archivedAt: iso(), createdAt: iso(), updatedAt: iso(),
+    archiveSnapshot: {
+      id: 'AS-LATE', sourceLabel: '归档生成', createdAt: iso(),
+      taskIndex: [{ id: lateTask.task.id, title: '晚归档任务', status: 'done', statusLabel: '已完成', summary: '' }],
+      requirementIndex: [{ id: lateReq.requirement.id, title: '晚归档不覆盖需求', status: 'done', statusLabel: '已完成' }],
+      pending: [], issues: [], memoryIndex: [], summaryCandidateId: null,
+    },
+  });
+  state.sessionLinks.push({
+    id: 'SL-v07-late', sessionId: 'session-v07-late', targetType: 'requirement', targetId: lateReq.requirement.id,
+    relation: 'created', active: true, createdAt: iso(), updatedAt: iso(),
+  });
+  await store.saveState(state);
+}
+const lateAfter = (await store.loadState(ws.id)).memories.find((memory) => memory.id === lateSummaryId);
+check('a session archived after the requirement closes does not rewrite the already effective summary',
+  lateAfter.status === 'active' && lateAfter.content === lateBefore.content
+  && !lateAfter.content.includes('晚归档会话') && !lateAfter.content.includes('AS-LATE'), lateAfter);
 
 const afterState = await store.loadState(ws.id);
 const oldPlainAfter = afterState.memories.find((m) => m.id === oldPlain.memory.id);

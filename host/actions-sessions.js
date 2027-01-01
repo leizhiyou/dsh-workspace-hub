@@ -707,7 +707,14 @@ export function installSessionActions(HubService) {
       else lines.push('1. 暂无已获准结论，请根据来源索引人工补充，不要直接复制私有记忆正文。');
       lines.push('');
       lines.push('## 遗留与边界');
-      const pending = (snapshot?.pending || []).slice(0, 6);
+      // The private snapshot may list private todo/question titles, but a
+      // project-memory summary candidate may only cite the task source index
+      // and approved conclusions. Derive pending tasks from the task index so
+      // old snapshots cannot leak private note titles into the editable preview.
+      const pending = (snapshot?.taskIndex || [])
+        .filter((task) => task && !['done', 'cancelled', 'failed'].includes(task.status))
+        .map((task) => `${task.id}「${task.title}」：${task.statusLabel || task.status}`)
+        .slice(0, 6);
       if (pending.length) pending.forEach((text, index) => lines.push(`${index + 1}. ${text}`));
       else lines.push('1. 暂无遗留项；如无需补充可精简内容后创建候选。');
       lines.push(`${pending.length + 1}. 本候选为待确认状态，不自动生效、不覆盖已生效的需求/项目总结；私有记忆正文不在本摘要中。`);
@@ -724,6 +731,40 @@ export function installSessionActions(HubService) {
         throw new HubError('只能归档或恢复当前会话', 'session/other-session', 403);
       }
       const archived = restoredOnly ? false : (p.archived !== false && p.archived !== 'false');
+      const fromHost = p.host_synced === true;
+      const registry = this.ctx.workspaceRegistry;
+      let hostKnown = fromHost;
+      if (!hostKnown && registry) {
+        if ((registry.archivedSessionIds || []).includes(sessionId)) hostKnown = true;
+        else {
+          try {
+            hostKnown = Boolean(registry.resolveBySession(sessionId));
+          } catch {
+            hostKnown = false;
+          }
+        }
+      }
+      let hostSynced = fromHost;
+      if (!fromHost && hostKnown) {
+        try {
+          if (archived) {
+            if (!(registry.archivedSessionIds || []).includes(sessionId)) {
+              if (typeof registry.archiveSession !== 'function') throw new Error('宿主未提供归档接口');
+              await registry.archiveSession(sessionId, { stopActivity: true });
+            }
+          } else if ((registry.archivedSessionIds || []).includes(sessionId)) {
+            if (typeof registry.unarchiveSession !== 'function') throw new Error('宿主未提供恢复接口');
+            await registry.unarchiveSession(sessionId);
+          }
+          hostSynced = true;
+        } catch (error) {
+          throw new HubError(
+            `${archived ? '归档' : '恢复'}会话失败：${error?.message || error}`,
+            archived ? 'session/host-archive-failed' : 'session/host-restore-failed',
+            400,
+          );
+        }
+      }
       const wasArchived = Boolean(rec.archivedAt);
       let snapshotCreated = false;
       if (archived) {
@@ -748,7 +789,7 @@ export function installSessionActions(HubService) {
         sessionId,
         actor: { kind: 'system', label: '会话桥' },
       });
-      return { session: { ...rec }, snapshot: rec.archiveSnapshot || null, snapshotCreated };
+      return { session: { ...rec }, snapshot: rec.archiveSnapshot || null, snapshotCreated, hostSynced, hostKnown };
     },
 
     async backfillSessionArchiveSnapshot(c) {
@@ -1117,6 +1158,7 @@ export function installSessionActions(HubService) {
       if (!note) throw new HubError('找不到当前会话的这条私有记忆', 'session-memory/not-found', 404);
       if (note.archivedAt) throw new HubError('会话记忆已归档，不能共享', 'session-memory/archived', 400);
       const task = this.requireTask(state, p.task_id || note.targetTaskId);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
       const role = this.sessionRoleInTask(task, sid);
       if (!role) throw new HubError('只有该任务的执行者或协作者可以把会话笔记共享到任务', 'task/note-forbidden', 403);
       if (note.sharedToTaskId) {
@@ -1139,6 +1181,7 @@ export function installSessionActions(HubService) {
         description: `共享状态：${TASK_NOTE_VISIBILITIES[taskNote.visibility]}；${truncate(note.content, 400)}`,
         sessionId: sid,
         taskId: task.id,
+        noteId: taskNote.id,
       });
       return { memory: { ...note }, note: { ...taskNote }, brief: this.sessionMemoryBrief(state, sid) };
     },
@@ -1185,6 +1228,7 @@ export function installSessionActions(HubService) {
       const state = c.state;
       const p = c.payload;
       const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
       const content = clean(p.content);
       if (!content) throw new HubError('共享笔记内容不能为空', 'task-note/content-required', 400);
       if (content.length > 8000) throw new HubError('共享笔记内容过长（最多 8000 字）', 'task-note/too-long', 400);

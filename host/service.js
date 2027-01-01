@@ -1078,12 +1078,22 @@ export class HubService {
     };
   }
 
+  canViewProjectMemory(memory, sessionId) {
+    if (!memory) return false;
+    if (!sessionId) return true; // user view
+    if (memory.status === 'active' || memory.confirmedAt) return true;
+    // Unconfirmed candidates derived from a session's private memory stay with
+    // that session (and the user) until the user confirms them. Candidate
+    // status alone is not a visibility boundary.
+    return !memory.sourceSessionId || memory.sourceSessionId === sessionId;
+  }
+
   filterEvents(state, filters = {}) {
     let items = [...state.events];
     if (filters.sessionId) {
       const restricted = this.restrictedTaskIds(state, filters.sessionId);
       if (restricted.size > 0) items = items.filter((event) => !event.taskId || !restricted.has(event.taskId));
-      items = items.map((event) => this.redactTaskNoteEvent(state, event, filters.sessionId));
+      items = items.map((event) => this.redactEventForSession(state, event, filters.sessionId));
     }
     if (filters.level && filters.level !== 'all') items = items.filter((e) => e.level === filters.level);
     if (filters.type) items = items.filter((e) => e.type === filters.type);
@@ -1119,6 +1129,58 @@ export class HubService {
     const visibility = note ? taskNoteVisibility(note) : 'unknown';
     const label = { visible: '可见', confirmed: '已确认', pending: '待确认', hidden: '不共享', unknown: '未知' }[visibility] || visibility;
     return { ...event, noteId, description: `共享笔记状态：${label}；正文对当前会话不可见。` };
+  }
+
+  redactEventForSession(state, event, sessionId) {
+    const noteRedacted = this.redactTaskNoteEvent(state, event, sessionId);
+    if (noteRedacted !== event) return noteRedacted;
+    if (!event) return event;
+    if (event.type === 'memory' && event.memoryId) {
+      const memory = (state.memories || []).find((m) => m.id === event.memoryId) || null;
+      if (memory && !this.canViewProjectMemory(memory, sessionId)) {
+        return {
+          ...event,
+          title: `记忆 ${memory.id} 尚未生效（内容仅来源会话与用户可见）`,
+          description: '该候选尚未获确认生效；标题与正文仅来源会话和用户可见，不因待确认状态转为工作区公开内容。',
+          memoryId: undefined,
+        };
+      }
+      return event;
+    }
+    if (event.type === 'session' && event.sessionId && event.sessionId !== sessionId) {
+      if (['memory-added', 'summary'].includes(event.action)) {
+        return {
+          ...event,
+          title: `会话 ${shortId(event.sessionId)} 的私有记忆已更新`,
+          description: '会话私有记忆的标题与正文仅所属会话和用户可见。',
+        };
+      }
+      if (event.action === 'shared') {
+        let note = event.noteId ? (state.taskNotes || []).find((n) => n.id === event.noteId) : null;
+        if (!note && event.taskId) {
+          const match = /(SM-\d+)/.exec(String(event.title || ''));
+          if (match) note = (state.taskNotes || []).find((n) => n.taskId === event.taskId && n.fromSessionMemoryId === match[1]) || null;
+        }
+        if (note) {
+          const task = (state.tasks || []).find((t) => t.id === event.taskId) || null;
+          if (this.canViewTaskNoteContent(task, note, sessionId)) return event;
+          const visibility = taskNoteVisibility(note);
+          const label = { visible: '可见', confirmed: '已确认', pending: '待确认', hidden: '不共享', unknown: '未知' }[visibility] || visibility;
+          return {
+            ...event,
+            noteId: note.id,
+            title: `${event.taskId || note.taskId} 共享笔记状态更新`,
+            description: `共享笔记状态：${label}；正文对当前会话不可见。`,
+          };
+        }
+        return {
+          ...event,
+          title: `${event.taskId || '任务'} 共享笔记状态更新`,
+          description: '共享笔记正文对当前会话不可见。',
+        };
+      }
+    }
+    return event;
   }
 
   taskContentRestricted(task, sessionId) {
@@ -1213,6 +1275,7 @@ export class HubService {
         tasks: tasks.map((t) => taskForViewer(t)),
         memories: state.memories
           .filter((m) => (m.sourceRequirementId === req.id || tasks.some((t) => (t.memoryRefs?.cited || []).includes(m.id) || (t.memoryRefs?.produced || []).includes(m.id))))
+          .filter((m) => this.canViewProjectMemory(m, sessionId))
           .map((m) => this.compactProjectMemory(m)),
         events: this.filterEvents({ ...state, events: state.events.filter((e) => e.requirementId === req.id) }, { limit: 30, sessionId }),
       };
@@ -1228,6 +1291,9 @@ export class HubService {
         return { workspace: this.workspaceInfo(ws), memory: this.compactTaskMemory(tm), task: task ? this.compactTask(state, task) : null };
       }
       const mem = found.memory;
+      if (!this.canViewProjectMemory(mem, sessionId)) {
+        throw new HubError('尚未生效的候选记忆仅来源会话与用户可见', 'memory/candidate-forbidden', 403);
+      }
       const tasks = state.tasks.filter((t) => (t.memoryRefs?.cited || []).includes(mem.id) || (t.memoryRefs?.produced || []).includes(mem.id) || t.id === mem.sourceTaskId);
       const reqIds = [...new Set(tasks.map((t) => t.requirementId).filter(Boolean))];
       return {
@@ -1250,22 +1316,38 @@ export class HubService {
     const open = tasks.filter((t) => TASK_ACTIVE_STATUSES.includes(t.status));
     const inboxAll = this.buildInbox(state);
     let inbox = inboxAll;
-    if (restrictedTaskIds.size > 0) {
-      const items = inboxAll.items.filter((item) => !item.taskId || !restrictedTaskIds.has(item.taskId));
+    if (sessionId) {
+      const visibleItems = inboxAll.items.filter((item) => {
+        if (item.taskId && restrictedTaskIds.has(item.taskId)) return false;
+        if (item.kind === 'candidate') {
+          const memory = state.memories.find((m) => m.id === item.memoryId);
+          return this.canViewProjectMemory(memory, sessionId);
+        }
+        if (item.kind === 'note-review') {
+          const task = state.tasks.find((t) => t.id === item.taskId);
+          if (!task) return false;
+          if (task.executor?.sessionId === sessionId) return true;
+          return (state.taskNotes || []).some((n) => n.taskId === task.id && taskNoteVisibility(n) === 'pending' && n.authorSessionId === sessionId);
+        }
+        if (item.kind === 'invite') {
+          return Array.isArray(item.sessionIds) && item.sessionIds.includes(sessionId);
+        }
+        return true;
+      });
       const messages = inboxAll.messages.filter((message) => !message.taskId || !restrictedTaskIds.has(message.taskId));
       const dismissedMessages = (inboxAll.dismissedMessages || []).filter((message) => !message.taskId || !restrictedTaskIds.has(message.taskId));
       const unreadMessageCount = messages.filter((message) => !message.readAt).length;
       inbox = {
         ...inboxAll,
-        items,
-        count: items.length,
-        pendingCount: items.length,
+        items: visibleItems,
+        count: visibleItems.length,
+        pendingCount: visibleItems.length,
         messages,
         dismissedMessages,
         messageCount: messages.length,
         dismissedCount: dismissedMessages.length,
         unreadMessageCount,
-        attentionCount: items.length + unreadMessageCount,
+        attentionCount: visibleItems.length + unreadMessageCount,
       };
     }
     const summary = {
@@ -1288,7 +1370,9 @@ export class HubService {
       inbox,
       requirements: state.requirements.filter((r) => !r.archivedAt).map((r) => this.compactRequirement(state, r)),
       tasks: tasks.map((t) => taskForViewer(t)),
-      memories: state.memories.filter((m) => m.status === 'active' || m.status === 'candidate').map((m) => this.compactProjectMemory(m)),
+      memories: state.memories
+        .filter((m) => (m.status === 'active' || m.status === 'candidate') && this.canViewProjectMemory(m, sessionId))
+        .map((m) => this.compactProjectMemory(m)),
       recentEvents: this.filterEvents(state, { level: 'key', limit: 12, sessionId }),
     };
     return summary;
@@ -1314,6 +1398,7 @@ export class HubService {
     if (!search?.search) return { ok: true, items: [], hasMore: false, complete: true, available: false };
     const info = this.workspaceInfo(ws);
     const limit = Math.min(Math.max(parseIntArg(options.limit, 20), 1), 50);
+    const viewerSessionId = str(options.sessionId);
     const state = await store.loadState(ws.id);
     const searchFields = ['title', 'prompt', 'response', 'thinking', 'tool-call', 'tool-result'];
     const fields = Array.isArray(options.fields) ? options.fields.filter((f) => searchFields.includes(f)) : [];
@@ -1377,22 +1462,24 @@ export class HubService {
         /* best effort */
       }
       const relationsFor = (sessionId) => {
-        const relTasks = state.tasks.filter((t) => t.executor?.sessionId === sessionId || t.sourceSessionId === sessionId);
+        const relTasks = state.tasks.filter((t) =>
+          (t.executor?.sessionId === sessionId || t.sourceSessionId === sessionId)
+          && !this.taskContentRestricted(t, viewerSessionId));
         const relReqs = state.requirements.filter((r) => r.sourceSessionId === sessionId);
         const memoryMap = new Map();
         for (const m of state.memories) {
-          if (m.sourceSessionId === sessionId) {
+          if (m.sourceSessionId === sessionId && this.canViewProjectMemory(m, viewerSessionId)) {
             memoryMap.set(m.id, { id: m.id, title: m.title, kind: m.kind, status: m.status, role: 'source', moduleId: m.moduleId || null });
           }
         }
         for (const t of relTasks) {
           for (const id of t.memoryRefs?.cited || []) {
             const m = state.memories.find((x) => x.id === id);
-            if (m && !memoryMap.has(m.id)) memoryMap.set(m.id, { id: m.id, title: m.title, kind: m.kind, status: m.status, role: 'cited', moduleId: m.moduleId || null });
+            if (m && !memoryMap.has(m.id) && this.canViewProjectMemory(m, viewerSessionId)) memoryMap.set(m.id, { id: m.id, title: m.title, kind: m.kind, status: m.status, role: 'cited', moduleId: m.moduleId || null });
           }
           for (const id of t.memoryRefs?.produced || []) {
             const m = state.memories.find((x) => x.id === id);
-            if (m && !memoryMap.has(m.id)) memoryMap.set(m.id, { id: m.id, title: m.title, kind: m.kind, status: m.status, role: 'produced', moduleId: m.moduleId || null });
+            if (m && !memoryMap.has(m.id) && this.canViewProjectMemory(m, viewerSessionId)) memoryMap.set(m.id, { id: m.id, title: m.title, kind: m.kind, status: m.status, role: 'produced', moduleId: m.moduleId || null });
           }
           for (const tm of state.taskMemories) {
             if (tm.taskId === t.id) {

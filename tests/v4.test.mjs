@@ -86,8 +86,14 @@ const ctx = {
     list: () => [W1, W2],
     environments: { mainDirectory: () => tempRoot },
     resolveBySession: (id) => sessionWorkspace.get(id) || null,
-    archivedSessionIds: [],
-    archiveSession: async () => {},
+    archivedSessionIds: W1.archivedSessionIds,
+    archiveSession: async (id) => {
+      if (id && !W1.archivedSessionIds.includes(id)) W1.archivedSessionIds.push(id);
+    },
+    unarchiveSession: async (id) => {
+      const index = W1.archivedSessionIds.indexOf(id);
+      if (index >= 0) W1.archivedSessionIds.splice(index, 1);
+    },
   },
   sessionController: {
     create: async () => ({ sessionId: 'session-unused' }),
@@ -564,6 +570,111 @@ await expectError('an agent cannot restore another session',
 const otherBriefT51 = await call(W1, 'session.turn', { messages: [{ id: 'ut51-other', text: '看看有没有别的会话私有内容。' }], turn: 12 }, agent1);
 check('other sessions do not receive private archive memory content through the brief',
   !otherBriefT51.brief.includes('T-51 旧归档私有正文') && !otherBriefT51.brief.includes('T-51 私有正文'));
+
+// ---------------------------------------------------------------- T-53 C4 permission/index/read-only review fixes
+check('session archive syncs the real host archive list and restore removes it',
+  t51Archived.hostSynced === true && W1.archivedSessionIds.includes(t51Sid)
+  && legacyRestore.hostSynced === true && !W1.archivedSessionIds.includes(legacySid));
+check('archive summary preview does not copy private todo titles into the pending section',
+  !legacyPreviewProposed.memory.content.includes('T-51 旧归档待办')
+  && !legacyPreviewProposed.memory.content.includes('T-51 待办标题')
+  && legacyPreviewProposed.memory.content.includes('## 遗留与边界'));
+const offlineSid = 'session-offline-sample-c4';
+const offlineAgent = fakeAgent(offlineSid);
+await call(W1, 'session.turn', { messages: [{ id: 'u-offline-c4', text: '纯台账离线样本' }], turn: 1 }, offlineAgent);
+sessionWorkspace.delete(offlineSid);
+const offlineArchive = await call(W1, 'session.set_archived', { session_id: offlineSid, archived: true });
+check('ledger-only samples do not claim a DSH host archive sync',
+  offlineArchive.hostSynced === false && !W1.archivedSessionIds.includes(offlineSid)
+  && Boolean(offlineArchive.snapshot) && Boolean(offlineArchive.session.archivedAt), offlineArchive);
+
+const c4Sid = 'session-c4-owner';
+const c4Agent = fakeAgent(c4Sid);
+await call(W1, 'session.turn', { messages: [{ id: 'u-c4', text: 'C4 权限隔离样本' }], turn: 1 }, c4Agent);
+const c4Private = await call(W1, 'session.add_memory', {
+  session_id: c4Sid, title: 'C4-PRIVATE-TITLE', content: 'C4-PRIVATE-BODY 私有正文', kind: 'decision',
+}, c4Agent);
+const c4Candidate = await call(W1, 'session.propose_memory', {
+  id: c4Private.memory.id, title: 'C4-CANDIDATE-TITLE', content: 'C4-CANDIDATE-BODY 候选正文', kind: 'convention',
+}, c4Agent);
+const c4Active = await call(W1, 'memory.remember', {
+  kind: 'decision', title: 'C4-PUBLIC-ACTIVE', content: 'C4-PUBLIC-ACTIVE-BODY 已生效结论',
+}, c4Agent);
+const c4OtherEvents = await service.board(agent2, { view: 'events', level: 'all', limit: 500 });
+const c4OwnerEvents = await service.board(c4Agent, { view: 'events', level: 'all', limit: 500 });
+const c4OtherEventsJson = JSON.stringify(c4OtherEvents.events || []);
+const c4OwnerEventsJson = JSON.stringify(c4OwnerEvents.events || []);
+check('C4: private session-memory and derived-candidate events are redacted for other sessions but kept for the author',
+  !c4OtherEventsJson.includes('C4-PRIVATE-TITLE') && !c4OtherEventsJson.includes('C4-PRIVATE-BODY')
+  && !c4OtherEventsJson.includes('C4-CANDIDATE-TITLE') && !c4OtherEventsJson.includes('C4-CANDIDATE-BODY')
+  && c4OwnerEventsJson.includes('C4-PRIVATE-TITLE') && c4OwnerEventsJson.includes('C4-CANDIDATE-TITLE'),
+  { other: c4OtherEventsJson.slice(-1200), ownerLength: c4OwnerEventsJson.length });
+const c4SharedNote = await call(W1, 'session.add_memory', {
+  title: 'C4-SHARE-EVENT-TITLE', content: 'C4-SHARE-EVENT-BODY 待确认共享正文', kind: 'finding',
+}, agent1);
+await call(W1, 'session.share_memory', { id: c4SharedNote.memory.id, task_id: aTask.task.id, needs_confirmation: true }, agent1);
+const c4ShareEventsOther = JSON.stringify((await service.board(agent2, { view: 'task', id: aTask.task.id })).events || []);
+const c4ShareEventsOwner = JSON.stringify((await service.board(agent1, { view: 'task', id: aTask.task.id })).events || []);
+check('C4: events for a private note shared to a task hide pending content from other collaborators while the author keeps access',
+  !c4ShareEventsOther.includes('C4-SHARE-EVENT-BODY') && !c4ShareEventsOther.includes('C4-SHARE-EVENT-TITLE')
+  && c4ShareEventsOther.includes('共享笔记状态：待确认；正文对当前会话不可见。')
+  && c4ShareEventsOwner.includes('C4-SHARE-EVENT-BODY'),
+  { other: c4ShareEventsOther.slice(-900) });
+const c4OtherSummary = await service.board(agent2, { view: 'summary' });
+const c4OwnerSummary = await service.board(c4Agent, { view: 'summary' });
+const c4OtherSummaryJson = JSON.stringify(c4OtherSummary);
+check('C4: another session cannot read an unconfirmed candidate through the board summary or inbox and cannot open its detail',
+  !c4OtherSummaryJson.includes('C4-CANDIDATE-TITLE') && !c4OtherSummaryJson.includes('C4-CANDIDATE-BODY')
+  && !(c4OtherSummary.inbox?.items || []).some((item) => item.kind === 'candidate' && item.memoryId === c4Candidate.memory.id)
+  && (c4OwnerSummary.inbox?.items || []).some((item) => item.kind === 'candidate' && item.memoryId === c4Candidate.memory.id)
+  && (c4OwnerSummary.memories || []).some((m) => m.id === c4Candidate.memory.id)
+  && JSON.stringify(c4OwnerSummary.memories || []).includes('C4-CANDIDATE-TITLE'),
+  { other: c4OtherSummaryJson.slice(-800) });
+await expectError('C4: another session cannot open an unconfirmed candidate memory by id',
+  () => service.board(agent2, { view: 'memory', id: c4Candidate.memory.id }), 'memory/candidate-forbidden');
+const c4MemoryTool = toolDefs.find((definition) => definition.name === 'hub_memory');
+const c4HistoryTool = toolDefs.find((definition) => definition.name === 'hub_history');
+const c4MemoryOther = JSON.parse(await c4MemoryTool.execute({ action: 'search', query: 'C4-CANDIDATE' }, { agent: agent2 }));
+const c4MemoryOwner = JSON.parse(await c4MemoryTool.execute({ action: 'search', query: 'C4-CANDIDATE' }, { agent: c4Agent }));
+check('C4: hub_memory search hides an unconfirmed candidate from other sessions and keeps it for its source session',
+  !JSON.stringify(c4MemoryOther).includes('C4-CANDIDATE') && JSON.stringify(c4MemoryOwner).includes('C4-CANDIDATE-TITLE'),
+  { other: c4MemoryOther, ownerMatched: JSON.stringify(c4MemoryOwner).includes('C4-CANDIDATE-TITLE') });
+const originalGetForC4 = ctx.get;
+ctx.get = (name) => (name === 'sessionSearch'
+  ? {
+      search: async () => ({
+        complete: true, hasMore: false,
+        items: [{ sessionId: c4Sid, title: 'C4 hit', cwd: tempRoot, match: { field: 'prompt', snippet: 'C4 检索片段', highlights: [], time: null, seq: 1 } }],
+      }),
+    }
+  : originalGetForC4(name));
+try {
+  const c4HistoryOther = JSON.parse(await c4HistoryTool.execute({ query: 'C4' }, { agent: agent2 }));
+  const c4HistoryOwner = JSON.parse(await c4HistoryTool.execute({ query: 'C4' }, { agent: c4Agent }));
+  const c4HistoryOtherJson = JSON.stringify(c4HistoryOther);
+  const c4HistoryOwnerJson = JSON.stringify(c4HistoryOwner);
+  check('C4: hub_history passes the viewer session and filters derived candidate memory titles in search relations',
+    c4HistoryOtherJson.includes('C4-PUBLIC-ACTIVE') && !c4HistoryOtherJson.includes('C4-CANDIDATE')
+    && c4HistoryOwnerJson.includes('C4-CANDIDATE-TITLE')
+    && c4HistoryOther.items?.[0]?.relations?.memories?.some((m) => m.id === c4Active.memory.id)
+    && !(c4HistoryOther.items?.[0]?.relations?.memories || []).some((m) => m.id === c4Candidate.memory.id),
+    { other: c4HistoryOther, owner: c4HistoryOwner });
+} finally {
+  ctx.get = originalGetForC4;
+}
+const c4Task = await call(W1, 'task.create', { title: 'C4 归档只读任务' }, agent1);
+await call(W1, 'task.claim', { id: c4Task.task.id }, agent1);
+state = await store.loadState(W1.id);
+const c4ArchivedTaskRaw = state.tasks.find((task) => task.id === c4Task.task.id);
+c4ArchivedTaskRaw.status = 'done';
+c4ArchivedTaskRaw.completedAt = new Date().toISOString();
+c4ArchivedTaskRaw.archivedAt = new Date().toISOString();
+await store.saveState(state);
+await expectError('C4: an archived task rejects adding a shared note at the host',
+  () => call(W1, 'task.add_note', { task_id: c4Task.task.id, content: '归档后不能写共享笔记' }, agent1), 'task/archived');
+const c4ShareToArchived = await call(W1, 'session.add_memory', { content: 'C4 归档任务共享样本' }, agent1);
+await expectError('C4: an archived task rejects sharing a private note at the host',
+  () => call(W1, 'session.share_memory', { id: c4ShareToArchived.memory.id, task_id: c4Task.task.id }, agent1), 'task/archived');
 
 const originalGetForTitles = ctx.get;
 const originalHeadersForTitles = W1.getSessionHeaders;

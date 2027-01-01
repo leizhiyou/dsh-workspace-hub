@@ -2414,7 +2414,12 @@ window.__ModuleLoader__.load({
       else lines.push('1. 暂无已获准结论，请根据来源索引人工补充，不要直接复制私有记忆正文。');
       lines.push('');
       lines.push('## 遗留与边界');
-      const pending = asArray(snapshot && snapshot.pending).slice(0, 6);
+      // Only task-level pending items belong in a summary candidate; private
+      // todo/question titles stay in the private snapshot, never in this prefill.
+      const pending = asArray(snapshot && snapshot.taskIndex)
+        .filter((task) => task && !['done', 'cancelled', 'failed'].includes(task.status))
+        .slice(0, 6)
+        .map((task) => `${task.id}「${task.title}」：${task.statusLabel || task.status}`);
       if (pending.length) pending.forEach((item, index) => lines.push(`${index + 1}. ${item}`));
       else lines.push('1. 暂无遗留项；如无需补充可精简内容后创建候选。');
       lines.push(`${pending.length + 1}. 本候选为待确认状态，不自动生效、不覆盖已生效的需求/项目总结；私有记忆正文不在本摘要中。`);
@@ -2884,10 +2889,25 @@ window.__ModuleLoader__.load({
       const tags = [];
       const t = String(text || '');
       if (!t.trim()) return tags;
-      if (/模拟|组件替身|mock|stub|替身/i.test(t)) tags.push('模拟/组件替身');
-      if (/未实机|未验证|未运行/.test(t)) tags.push('未实机验证');
-      if (/实机|真实环境|真实库/.test(t)) tags.push('实机/真实环境');
-      return tags;
+      const simulated = /模拟|组件替身|mock|stub|替身/i.test(t);
+      const unverified = /未实机|未验证|未运行/.test(t);
+      // Do not read "未实机" as a positive real-environment claim.
+      const withoutNegatedReal = t.replace(/(?:未|尚未|没有|没|非|无)\s*(?:在)?\s*(?:实机|真实环境|真实库)/g, '');
+      const real = /实机|真实环境|真实库/.test(withoutNegatedReal);
+      const raw = [];
+      if (simulated) raw.push('模拟/组件替身');
+      if (unverified) raw.push('未实机验证');
+      if (real) raw.push('实机/真实环境');
+      if (raw.length > 1) return ['混合来源（分项）', ...raw.map((tag) => '分项：' + tag)];
+      return raw;
+    }
+    function progressNoteEvidenceText(signal) {
+      const raw = String((signal && signal.reachedNote) || '').trim();
+      if (!raw) return '';
+      // Older UI clicks wrote this fixed receipt as if it were evidence. It is a
+      // marker, not a verifiable credential; keep the stored value untouched
+      // but do not present it as evidence.
+      return /^(?:由用户(?:在任务详情)?标记到达[。.]?|标记：用户)$/.test(raw) ? '' : raw;
     }
     function resultSubmissionVersionOf(task, result) {
       const explicit = Number(result && result.submissionVersion);
@@ -2949,18 +2969,28 @@ window.__ModuleLoader__.load({
       const version = resultSubmissionVersionOf(task, result);
       const late = asArray(result.lateEvidence);
       const tags = evidenceScopeTags(result.tests);
+      const legacyUnstructured = Boolean(result.tests) && !Number(result.submissionVersion);
+      const mixedSources = tags.includes('混合来源（分项）');
       return h('section', { key: 'evidence', className: 'wh-sec' },
         h('div', { className: 'wh-sec-head' },
-          h('h3', { className: 'wh-sec-title' }, '自动化验证证据'),
-          h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '只读 · 无需人工执行 · 不计入人工验收步骤'),
+          h('h3', { className: 'wh-sec-title' }, legacyUnstructured ? '验证记录（旧版混合）' : '自动化验证证据'),
+          h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, legacyUnstructured
+            ? '旧版原文 · 来源未分项 · 不计入人工验收步骤'
+            : '只读 · 无需人工执行 · 不计入人工验收步骤'),
           onAddLate ? h('span', { className: 'wh-acc-head-actions' }, h('button', { type: 'button', className: 'wh-btn xs ghost', onClick: onAddLate }, '补录验证证据…')) : null,
         ),
         result.tests
           ? h('div', { className: 'wh-evidence-card current' },
               h('div', { className: 'wh-evidence-top' },
-                h(Chip, { tone: 'accent' }, '绑定当前提交 · 第 ' + version + ' 稿'),
+                h(Chip, { tone: 'accent' }, legacyUnstructured ? '旧版混合记录 · 来源未分项' : '绑定当前提交 · 第 ' + version + ' 稿'),
                 tags.map((tag, idx) => h(Chip, { key: 'tag-' + idx, tone: 'amber' }, tag)),
               ),
+              legacyUnstructured
+                ? h('div', { className: 'wh-form-note' }, '旧版混合记录未按来源分项，原文保留；不作为结构化自动化验证结果。')
+                : null,
+              mixedSources
+                ? h('div', { className: 'wh-form-note' }, '混合来源已逐项标注；每个标签只对应原文中说明的部分，不能整体视为实机或自动化通过。')
+                : null,
               h('div', { className: 'wh-evidence-text' }, h(ReadableLines, { text: result.tests, className: 'wh-evidence-lines' })),
               h('div', { className: 'wh-evidence-meta' },
                 '提交于 ' + fmtDateTime(result.submittedAt || task.submittedAt)
@@ -2971,10 +3001,13 @@ window.__ModuleLoader__.load({
           : (!late.length ? h('div', { className: 'wh-form-note' }, '本次提交未记录自动化验证证据。') : null),
         late.length
           ? h('div', { className: 'wh-evidence-late' },
-              late.map((ev, idx) => h('div', { key: ev.id || ('late-' + idx), className: idx ? 'wh-evidence-history-item' : '' },
+              late.map((ev, idx) => {
+                const lateTags = evidenceScopeTags(ev.content || '');
+                return h('div', { key: ev.id || ('late-' + idx), className: idx ? 'wh-evidence-history-item' : '' },
                 h('div', { className: 'wh-evidence-top' },
                   h(Chip, { tone: 'amber' }, '提交后补录'),
                   h(Chip, {}, '未绑定本次提交'),
+                  lateTags.map((tag, ti) => h(Chip, { key: 'late-tag-' + ti, tone: 'amber' }, tag)),
                 ),
                 h('div', { className: 'wh-evidence-text' }, h(ReadableLines, { text: ev.content || '', className: 'wh-evidence-lines' })),
                 h('div', { className: 'wh-evidence-meta' },
@@ -2982,7 +3015,8 @@ window.__ModuleLoader__.load({
                   + (ev.addedByLabel ? ' · ' + ev.addedByLabel : '')
                   + ' · 单独保留，不计入提交时证据',
                 ),
-              )),
+              );
+              }),
             )
           : null,
         history.length
@@ -3062,6 +3096,32 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------
     // Dialog foundation
     // ------------------------------------------------------------------
+    function whDialogFocusables(root) {
+      if (!root) return [];
+      return Array.from(
+        root.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+      ).filter((el) => el !== root && (el.offsetParent !== null || el === document.activeElement));
+    }
+    function whTrapDialogTab(event, root) {
+      if (!event || event.key !== 'Tab') return;
+      const focusables = whDialogFocusables(root);
+      if (focusables.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !root.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !root.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
     function Dialog({ title, subtitle, onClose, children, footer, width }) {
       const rootRef = React.useRef(null);
       const closeRef = React.useRef(onClose);
@@ -3076,27 +3136,7 @@ window.__ModuleLoader__.load({
             return;
           }
           if (e.key === 'Tab') {
-            const root = rootRef.current;
-            if (!root) return;
-            const focusables = Array.from(
-              root.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'),
-            ).filter((el) => el !== root && (el.offsetParent !== null || el === document.activeElement));
-            if (focusables.length === 0) {
-              e.preventDefault();
-              return;
-            }
-            const first = focusables[0];
-            const last = focusables[focusables.length - 1];
-            const active = document.activeElement;
-            if (e.shiftKey) {
-              if (active === first || !root.contains(active)) {
-                e.preventDefault();
-                last.focus();
-              }
-            } else if (active === last || !root.contains(active)) {
-              e.preventDefault();
-              first.focus();
-            }
+            whTrapDialogTab(e, rootRef.current);
           }
         };
         document.addEventListener('keydown', onKey, true);
@@ -4548,6 +4588,12 @@ window.__ModuleLoader__.load({
         }
         return fallback || (id ? sessionLabelOf(id) : '用户');
       };
+      const sessionTitleOrEmpty = (id) => {
+        if (!id) return '';
+        const live = asArray(sessions).find((x) => x.id === id);
+        const rec = asArray(state.sessionRecords).find((r) => r.id === id);
+        return (live && live.title) || (rec && rec.title) || '';
+      };
       const waitersBySignalKey = new Map();
       for (const wait of progressWaits) {
         if (!wait || !['waiting', 'satisfied'].includes(wait.status)) continue;
@@ -4582,9 +4628,12 @@ window.__ModuleLoader__.load({
               const title = (signal && signal.title) || '未命名进度点';
               const keyBadge = (signal && signal.key) || '标识未记录';
               const ownerName = signal && signal.ownerSessionId ? sessionNameOf(signal.ownerSessionId, '未命名会话') : '未指定';
-              const reachedByLabel = signal && (signal.reachedByLabel || (signal.reachedBy === 'user' ? '用户' : signal.reachedBy ? sessionNameOf(signal.reachedBy, '未命名会话') : '到达人未记录'));
+              const reachedByLabel = signal && (signal.reachedBy === 'user'
+                ? '用户'
+                : (signal.reachedBy ? (sessionTitleOrEmpty(signal.reachedBy) || signal.reachedByLabel || '未命名会话') : '到达人未记录'));
+              const reachedByTitle = signal && signal.reachedByLabel ? '记录标签：' + signal.reachedByLabel : '';
               const reachedAtText = signal && signal.reachedAt ? fmtDateTime(signal.reachedAt) : '时间未记录';
-              const reachedNote = signal && signal.reachedNote ? signal.reachedNote : '';
+              const reachedNote = progressNoteEvidenceText(signal);
               return h('div', { key: (signal && (signal.id || signal.key)) || ('signal-' + index), className: 'wh-collab-row' },
                 h('div', { className: 'wh-collab-row-top' },
                   h(Chip, { tone: reached ? 'good' : 'amber' }, reached ? '已到达' : '等待到达'),
@@ -4595,14 +4644,14 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'wh-collab-row-meta' }, '完整条件：' + ((signal && signal.description) || '到达依据未记录')),
                 reached
                   ? h(React.Fragment, null,
-                      h('div', { className: 'wh-collab-row-meta' }, '到达凭据：' + (reachedNote || '到达依据未记录')),
-                      h('div', { className: 'wh-collab-row-meta' }, '到达信息：' + reachedByLabel + ' · ' + reachedAtText + (reachedNote ? ' · 说明：' + reachedNote : '')),
+                      h('div', { className: 'wh-collab-row-meta' }, '到达凭据：' + (reachedNote || '未记录')),
+                      h('div', { className: 'wh-collab-row-meta', title: reachedByTitle }, '到达信息：' + reachedByLabel + ' · ' + reachedAtText + (reachedNote ? ' · 说明：' + reachedNote : '')),
                     )
                   : h('div', { className: 'wh-collab-row-meta' }, '到达信息：尚未到达'),
                 h('div', { className: 'wh-collab-row-meta' }, '等待者：' + progressWaitersText(signal && signal.key)),
                 progressActive && signal && !reached
                   ? h('div', { className: 'wh-collab-row-actions' },
-                      h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => act('task.signal_progress', { task_id: task.id, progress_key: signal.key, progress_note: '由用户在任务详情标记到达。' }, '已标记进度到达') }, '标记到达（用户）'),
+                      h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => act('task.signal_progress', { task_id: task.id, progress_key: signal.key }, '已标记进度到达') }, '标记到达（用户）'),
                       h('span', { className: 'wh-collab-perm-hint' }, '仅进度点归属会话、执行者或用户可标记到达'),
                     )
                   : h('div', { className: 'wh-collab-row-meta wh-collab-perm-hint' }, reached ? '已到达，只读。' : '仅活动任务可标记到达。'),
@@ -6452,7 +6501,7 @@ window.__ModuleLoader__.load({
     function tKeyOf(id) { return 'tm:' + id; }
 
     function MemoryDetailPanel(props) {
-      const { memKey, state, modules, act, busy, openTask, openReq, openSession, onEdit, onSupersede, graphLabel, onOpenInList, onMobileBack, flow, onFlow, onGoStatus } = props;
+      const { memKey, state, modules, act, busy, openTask, openReq, openSession, onEdit, onSupersede, graphLabel, onOpenInList, onMobileBack, flow, onFlow, onGoStatus, detailRef } = props;
       const [dlg, setDlg] = React.useState(null);
       React.useEffect(() => { setDlg(null); }, [memKey]);
       const idx = indexState(state);
@@ -6471,7 +6520,7 @@ window.__ModuleLoader__.load({
         ? h('button', { type: 'button', className: 'wh-btn sm wh-mem-mobile-back', onClick: onMobileBack }, '← 返回记忆列表')
         : null;
       if (!parsedKind || (parsedKind === 'project' && !mem) || (parsedKind === 'task' && !tm)) {
-        return h('div', { className: rootCls },
+        return h('div', { className: rootCls, ref: detailRef, tabIndex: -1 },
           h(Empty, {
             title: '选择一条记忆查看详情',
             hint: graphLabel ? '点击图谱中的记忆节点，查看内容、来源、被引用与替代关系；操作在详情底部进行。' : '从左侧列表或记忆图谱中选择记忆，查看内容、来源、被引用与替代关系。',
@@ -6495,7 +6544,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wh-kv-label' }, label),
           h('div', { className: 'wh-kv-val' }, children),
         );
-        return h('div', { className: rootCls },
+        return h('div', { className: rootCls, ref: detailRef, tabIndex: -1 },
           mobileBack,
           h('div', { className: 'wh-detail-head' },
             h('div', { className: 'wh-detail-titlewrap' },
@@ -6679,7 +6728,7 @@ window.__ModuleLoader__.load({
       };
 
       return h(React.Fragment, null,
-        h('div', { className: rootCls },
+        h('div', { className: rootCls, ref: detailRef, tabIndex: -1 },
           mobileBack,
           h('div', { className: 'wh-detail-head' },
             h('div', { className: 'wh-detail-titlewrap' },
@@ -7256,6 +7305,9 @@ window.__ModuleLoader__.load({
       const [mobileDetail, setMobileDetail] = React.useState(false);
       const [memoryFlow, setMemoryFlow] = React.useState(null);
       const [focusTarget, setFocusTarget] = React.useState(null);
+      const [returnFocus, setReturnFocus] = React.useState(null);
+      const memDetailRef = React.useRef(null);
+      const memListReturnRef = React.useRef(null);
 
       const memories = asArray(state && state.memories);
       const taskMemories = asArray(state && state.taskMemories);
@@ -7427,6 +7479,7 @@ window.__ModuleLoader__.load({
       const openEdit = (mem) => setFormModal({ type: 'edit', memory: mem });
       const openSupersede = (mem) => setFormModal({ type: 'supersede', memory: mem });
       const openListMemory = (key) => {
+        memListReturnRef.current = key;
         selectMemory(key);
         try {
           if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 860px)').matches) {
@@ -7443,6 +7496,31 @@ window.__ModuleLoader__.load({
           }
         } catch (e) { /* ignore */ }
       }, [detailRequest && detailRequest.nonce, selectedMemKey]);
+      React.useEffect(() => {
+        if (view !== 'list' || !mobileDetail) return undefined;
+        const timer = setTimeout(() => {
+          const root = memDetailRef.current;
+          if (!root) return;
+          const target = root.querySelector('.wh-mem-mobile-back') || root;
+          try {
+            if (target && typeof target.focus === 'function') target.focus();
+          } catch (e) { /* ignore */ }
+        }, 30);
+        return () => clearTimeout(timer);
+      }, [view, mobileDetail, detailKey]);
+      React.useEffect(() => {
+        if (view !== 'list' || mobileDetail || !returnFocus || !returnFocus.key) return;
+        if (listKeys.indexOf(returnFocus.key) < 0) {
+          setReturnFocus(null);
+          return;
+        }
+        const el = document.getElementById(memoryCardDomId(returnFocus.key));
+        if (el && typeof el.focus === 'function') {
+          try { el.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
+          try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+        }
+        setReturnFocus(null);
+      }, [view, mobileDetail, returnFocus, listKeyStr]);
 
       const recordFlow = (flow) => {
         if (!flow || !flow.id) return;
@@ -7523,7 +7601,12 @@ window.__ModuleLoader__.load({
         onGoStatus: goToMemoryStatus,
         graphLabel: view === 'graph' ? (graphLayout === 'tree' ? '树形' : '星图') : null,
         onOpenInList: view === 'graph' ? () => onViewChange('list') : null,
-        onMobileBack: view === 'list' ? () => setMobileDetail(false) : null,
+        detailRef: memDetailRef,
+        onMobileBack: view === 'list' ? () => {
+          const key = memListReturnRef.current || detailKey;
+          setMobileDetail(false);
+          if (key) setReturnFocus({ key, nonce: Date.now() });
+        } : null,
       });
 
       // ---------------- list view ----------------
@@ -8346,6 +8429,7 @@ window.__ModuleLoader__.load({
       const [archiveModal, setArchiveModal] = React.useState(null);
       const [notice, setNotice] = React.useState(null);
       const [focusCard, setFocusCard] = React.useState(null);
+      const sessionDetailRef = React.useRef(null);
       const q = (localSearch.trim() || String(query || '').trim()).toLowerCase();
       const memoryRows = (sessionId) => memories
         .filter((m) => m.sessionId === sessionId && !m.archivedAt)
@@ -8382,6 +8466,18 @@ window.__ModuleLoader__.load({
         try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
         setFocusCard(null);
       }, [mobileDetail, focusCard, filteredKey]);
+      React.useEffect(() => {
+        if (!mobileDetail) return undefined;
+        const timer = setTimeout(() => {
+          const root = sessionDetailRef.current;
+          if (!root) return;
+          const target = root.querySelector('.wh-session-mobile-back') || root;
+          try {
+            if (target && typeof target.focus === 'function') target.focus();
+          } catch (e) { /* ignore */ }
+        }, 30);
+        return () => clearTimeout(timer);
+      }, [mobileDetail, selectedId]);
       React.useEffect(() => { setNotice(null); setShowAllMemories(false); }, [selectedId]);
       const selected = records.find((r) => r.id === selectedId) || null;
       const openRecord = (record) => {
@@ -8451,11 +8547,22 @@ window.__ModuleLoader__.load({
       };
       const archiveSessionRecord = async (record) => {
         const res = await act('session.set_archived', { session_id: record.id, archived: true }, '会话已归档，已生成私有归档快照');
-        if (res) setNotice({ id: record.id, tone: 'info', text: '会话已归档；同一会话只保留一份私有归档快照，可随时恢复会话。' });
+        if (res) setNotice({
+          id: record.id, tone: 'info',
+          text: res.hostSynced === false
+            ? '已更新任务中心台账并生成私有归档快照；DSH 中未找到对应真实会话，归档列表未改动。'
+            : '会话已在 DSH 归档，任务中心台账与快照已同步；同一会话只保留一份私有归档快照，可随时恢复会话。',
+        });
       };
       const restoreSessionRecord = async (record) => {
         const res = await act('session.restore', { session_id: record.id }, '会话已恢复可用；任务与记忆状态未改变');
-        if (res) setNotice({ id: record.id, tone: 'good', text: '会话已恢复可用；不重开关联任务，不改变项目记忆或候选状态，已有归档快照与提议记录保留。' });
+        if (res) setNotice({
+          id: record.id, tone: 'good',
+          text: (res.hostSynced === false
+            ? '已恢复任务中心台账；DSH 中未找到对应真实会话，未改动 DSH 归档列表。'
+            : '会话已在 DSH 恢复可用。')
+            + '不重开关联任务，不改变项目记忆或候选状态，已有归档快照与提议记录保留。',
+        });
       };
       const generatePrivateSummary = async (record) => {
         const res = await act('session.summarize', { session_id: record.id });
@@ -8690,7 +8797,7 @@ window.__ModuleLoader__.load({
                     }),
               ),
             ),
-            h('section', { className: 'wh-sessions-detail' }, detailNode),
+            h('section', { className: 'wh-sessions-detail', ref: sessionDetailRef, tabIndex: -1 }, detailNode),
           ),
         ),
         modalNode,
@@ -8724,6 +8831,8 @@ window.__ModuleLoader__.load({
       const inboxListRef = React.useRef(null);
       const inboxContentRef = React.useRef(null);
       const inboxRestoreRef = React.useRef(null);
+      const inboxPopRef = React.useRef(null);
+      const inboxTriggerRef = React.useRef(null);
       const [taskFocus, setTaskFocus] = React.useState(null);
       const [memoryDetailRequest, setMemoryDetailRequest] = React.useState(null);
       const [selectedTaskId, setSelectedTaskId] = React.useState(null);
@@ -9002,11 +9111,34 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         if (!inboxOpen) return undefined;
+        const root = inboxPopRef.current;
+        const previousFocus = document.activeElement;
         const onKeyDown = (event) => {
-          if (event.key === 'Escape') setInboxOpen(false);
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            setInboxOpen(false);
+            return;
+          }
+          if (event.key === 'Tab') whTrapDialogTab(event, root);
         };
-        document.addEventListener('keydown', onKeyDown);
-        return () => document.removeEventListener('keydown', onKeyDown);
+        document.addEventListener('keydown', onKeyDown, true);
+        const timer = setTimeout(() => {
+          const current = inboxPopRef.current;
+          if (!current) return;
+          const target = current.querySelector('[data-inbox-autofocus]') || whDialogFocusables(current)[0] || current;
+          try {
+            if (target && typeof target.focus === 'function') target.focus();
+          } catch (e) { /* ignore */ }
+        }, 30);
+        return () => {
+          clearTimeout(timer);
+          document.removeEventListener('keydown', onKeyDown, true);
+          const target = previousFocus && document.contains(previousFocus) ? previousFocus : inboxTriggerRef.current;
+          try {
+            if (target && typeof target.focus === 'function') target.focus();
+          } catch (e) { /* ignore */ }
+        };
       }, [inboxOpen]);
 
       React.useEffect(() => {
@@ -9536,7 +9668,7 @@ window.__ModuleLoader__.load({
               )
             : null,
           h('button', {
-            type: 'button', className: 'wh-btn', 'aria-haspopup': 'dialog', 'aria-expanded': inboxOpen,
+            type: 'button', ref: inboxTriggerRef, className: 'wh-btn', 'aria-haspopup': 'dialog', 'aria-expanded': inboxOpen,
             title: '待处理事项与未读汇报：待验收结果、待确认记忆、阻塞/失败任务、可收口需求与需求协调汇报', onClick: toggleInbox,
           },
             '收件箱',
@@ -9590,7 +9722,7 @@ window.__ModuleLoader__.load({
         inboxOpen
           ? h(React.Fragment, null,
               h('div', { className: 'wh-inbox-mask', onClick: () => setInboxOpen(false) }),
-              h('div', { className: 'wh-inbox-pop', role: 'dialog', 'aria-modal': 'true', 'aria-label': '收件箱' },
+              h('div', { className: 'wh-inbox-pop', role: 'dialog', 'aria-modal': 'true', 'aria-label': '收件箱', tabIndex: -1, ref: inboxPopRef },
                 h('div', { className: 'wh-inbox-head' },
                   h('b', {}, '收件箱'),
                   h('span', { className: 'wh-muted' }, inboxCount + ' 项待处理' + (inboxUnreadCount > 0 ? ' · ' + inboxUnreadCount + ' 条未读汇报' : '')),
@@ -9598,9 +9730,9 @@ window.__ModuleLoader__.load({
                   h('button', { type: 'button', className: 'wh-x', 'aria-label': '关闭收件箱', onClick: () => setInboxOpen(false) }, '×'),
                 ),
                 h('div', { className: 'wh-inbox-tabs', role: 'tablist', 'aria-label': '收件箱消息类型' },
-                  h('button', { type: 'button', role: 'tab', 'aria-selected': inboxTab === 'pending', className: 'wh-inbox-tab' + (inboxTab === 'pending' ? ' on' : ''), onClick: () => { setInboxTab('pending'); setInboxMobilePane('list'); } },
+                  h('button', { type: 'button', role: 'tab', 'aria-selected': inboxTab === 'pending', 'data-inbox-autofocus': inboxTab === 'pending' ? 'true' : undefined, className: 'wh-inbox-tab' + (inboxTab === 'pending' ? ' on' : ''), onClick: () => { setInboxTab('pending'); setInboxMobilePane('list'); } },
                     '待处理', inboxCount > 0 ? h('span', { className: 'wh-inbox-tab-count' }, String(inboxCount)) : null),
-                  h('button', { type: 'button', role: 'tab', 'aria-selected': inboxTab === 'reports', className: 'wh-inbox-tab' + (inboxTab === 'reports' ? ' on' : ''), onClick: () => { setInboxTab('reports'); setInboxMobilePane('list'); } },
+                  h('button', { type: 'button', role: 'tab', 'aria-selected': inboxTab === 'reports', 'data-inbox-autofocus': inboxTab === 'reports' ? 'true' : undefined, className: 'wh-inbox-tab' + (inboxTab === 'reports' ? ' on' : ''), onClick: () => { setInboxTab('reports'); setInboxMobilePane('list'); } },
                     '汇报', inboxUnreadCount > 0 ? h('span', { className: 'wh-inbox-tab-count unread' }, String(inboxUnreadCount)) : (inboxMessages.length > 0 ? h('span', { className: 'wh-inbox-tab-count' }, String(inboxMessages.length)) : null)),
                 ),
                 h('div', { className: 'wh-inbox-split' + (inboxMobilePane === 'detail' ? ' mobile-detail' : '') },
@@ -10780,6 +10912,9 @@ window.__ModuleLoader__.load({
         acceptanceReminderInfo,
         resultKeyPointsOf,
         evidenceScopeTags,
+        progressNoteEvidenceText,
+        whDialogFocusables,
+        whTrapDialogTab,
         resultSubmissionVersionOf,
         ResultFields,
         AutomationEvidenceSection,

@@ -4,7 +4,8 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const source = fs.readFileSync(path.join(here, '..', 'client.js'), 'utf8');
+// Normalize line endings so the same assertions pass on both LF and CRLF checkouts.
+const source = fs.readFileSync(path.join(here, '..', 'client.js'), 'utf8').replace(/\r\n?/g, '\n');
 let loaded = null;
 const sandbox = {
   window: { __ModuleLoader__: { load(def) { loaded = def; } } },
@@ -347,7 +348,7 @@ check('task detail shows collaboration summary only when used and links it to pr
   && /collabSummaryNode,/.test(source));
 check('progress point cards show owner, full condition, evidence, arrival details, waiters and permission hints',
   /'完整条件：' \+ \(\(signal && signal\.description\) \|\| '到达依据未记录'\)/.test(source)
-  && /'到达凭据：' \+ \(reachedNote \|\| '到达依据未记录'\)/.test(source)
+  && /'到达凭据：' \+ \(reachedNote \|\| '未记录'\)/.test(source)
   && /'到达信息：' \+ reachedByLabel \+ ' · ' \+ reachedAtText/.test(source) && /'到达信息：尚未到达'/.test(source)
   && /'归属：' \+ ownerName/.test(source) && /'等待者：' \+ progressWaitersText/.test(source)
   && /'仅进度点归属会话、执行者或用户可标记到达'/.test(source)
@@ -447,6 +448,9 @@ check('candidate todo opens the candidate detail on narrow memory layouts as wel
   && /setMobileDetail\(true\)/.test(source));
 check('inbox dialog supports keyboard escape, native buttons and an explicit narrow-screen back control',
   /'aria-modal': 'true'/.test(source) && /event\.key === 'Escape'/.test(source)
+  && source.includes('ref: inboxPopRef') && source.includes('whTrapDialogTab(event, root)')
+  && source.includes('document.addEventListener(\'keydown\', onKeyDown, true)')
+  && source.includes('document.contains(previousFocus) ? previousFocus : inboxTriggerRef.current')
   && /wh-inbox-mobile-back/.test(source) && /@media \(max-width: 960px\)/.test(source)
   && /className: 'wh-inbox-split' \+ \(inboxMobilePane === 'detail' \? ' mobile-detail' : ''\)/.test(source));
 const pendingFallbackDetail = test.inboxPendingDetail({ kind: 'review' });
@@ -526,6 +530,45 @@ check('result key points accept numbered and bulleted lines without rewriting co
 check('evidence scope tags surface mock and real-environment caveats', test.evidenceScopeTags('node tests/x 3/3 通过（模拟/组件替身）').includes('模拟/组件替身')
   && test.evidenceScopeTags('未实机验证').includes('未实机验证')
   && test.evidenceScopeTags('实机环境复测通过').includes('实机/真实环境'));
+const negatedRealTags = test.evidenceScopeTags('未实机验证，仅模拟环境回归');
+check('negated real-environment wording never produces a real-environment badge and mixed sources are itemized',
+  negatedRealTags.includes('分项：未实机验证') && negatedRealTags.includes('分项：模拟/组件替身')
+  && !negatedRealTags.includes('实机/真实环境')
+  && negatedRealTags.includes('混合来源（分项）') && negatedRealTags.includes('分项：未实机验证')
+  && negatedRealTags.includes('分项：模拟/组件替身'));
+const mixedEvidenceTree = test.AutomationEvidenceSection({
+  task: {
+    id: 'T-101', status: 'done',
+    result: {
+      tests: 'node tests/x.test.mjs 3/3 通过（模拟/组件替身）；实机复测通过。',
+      submittedAt: '2027-01-01T00:00:00.000Z', submissionVersion: 1, lateEvidence: [],
+    },
+    evidenceHistory: [],
+  },
+});
+check('mixed-source evidence itemizes each source and does not imply the whole record is real-environment',
+  textOf(mixedEvidenceTree).includes('混合来源已逐项标注')
+  && textOf(mixedEvidenceTree).includes('分项：模拟/组件替身')
+  && textOf(mixedEvidenceTree).includes('分项：实机/真实环境'));
+const legacyEvidenceTree = test.AutomationEvidenceSection({
+  task: {
+    id: 'T-102', status: 'done',
+    result: {
+      tests: '旧版记录：模拟环境通过；未实机验证。',
+      submittedAt: '2026-01-01T00:00:00.000Z', lateEvidence: [],
+    },
+    evidenceHistory: [],
+  },
+});
+const legacyEvidenceText = textOf(legacyEvidenceTree);
+check('old unstructured mixed evidence is labelled as legacy and does not masquerade as structured automation evidence',
+  legacyEvidenceText.includes('验证记录（旧版混合）') && legacyEvidenceText.includes('旧版混合记录 · 来源未分项')
+  && legacyEvidenceText.includes('旧版原文 · 来源未分项') && legacyEvidenceText.includes('原文保留')
+  && !legacyEvidenceText.includes('绑定当前提交') && !legacyEvidenceText.includes('自动化验证证据'), legacyEvidenceText);
+check('fixed user-marked progress receipts are not presented as arrival evidence',
+  test.progressNoteEvidenceText({ reachedNote: '由用户在任务详情标记到达。' }) === ''
+  && test.progressNoteEvidenceText({ reachedNote: '真实到达说明：接口已返回 200' }) === '真实到达说明：接口已返回 200'
+  && !source.includes("progress_note: '由用户在任务详情标记到达。'"));
 check('submission version derives from explicit version or history without guessing by time',
   test.resultSubmissionVersionOf({ evidenceHistory: [{ submissionVersion: 1 }, { submissionVersion: 2 }] }, {}) === 3
   && test.resultSubmissionVersionOf({ evidenceHistory: [{ submissionVersion: 9 }] }, { submissionVersion: 4 }) === 4);
@@ -610,7 +653,10 @@ check('shared notes use session titles, derived note names, structured collapsib
   && /sharedNoteTitleOf\(n\)/.test(source) && /MemoryStructuredText, \{ text: n\.content, collapsible: true, sentenceReading: true \}/.test(source)
   && /由执行者或用户审核；原因可选/.test(source) && /仅执行者或用户可撤回共享；原因可选/.test(source)
   && !/n\.authorSessionId \? '会话 ' \+ shortId/.test(source));
-check('memory detail exposes a narrow-screen back control wired from MemoryView', /onMobileBack: view === 'list' \? \(\) => setMobileDetail\(false\) : null/.test(source)
+check('memory detail exposes a narrow-screen back control wired from MemoryView with focus entry and return', source.includes("onMobileBack: view === 'list' ? () => {")
+  && source.includes('const memDetailRef = React.useRef(null);')
+  && source.includes("const target = root.querySelector('.wh-mem-mobile-back') || root;")
+  && source.includes('const el = document.getElementById(memoryCardDomId(returnFocus.key));')
   && /const mobileBack = typeof onMobileBack === 'function'/.test(source) && /← 返回记忆列表/.test(source));
 
 // T-47 follow-up: sentence-by-sentence reading for results and shared notes
@@ -786,6 +832,8 @@ check('SessionsView is a two-pane master-detail layout with current-title search
   && source.includes("'aria-label': '搜索会话记录'") && source.includes("[['all', '全部'], ['active', '未归档'], ['archived', '已归档']]")
   && source.includes("id: 'wh-session-card-' + r.id") && source.includes("type: 'button', id: 'wh-session-card-' + r.id")
   && source.includes("setFocusCard({ id, nonce: Date.now() })")
+  && source.includes('const sessionDetailRef = React.useRef(null);')
+  && source.includes("root.querySelector('.wh-session-mobile-back') || root")
   && source.includes("const hitTitle = item.title || (hitRecord && hitRecord.title) || ('会话 ' + shortId(item.sessionId));")
   && source.includes(".wh-sessions-master.mobile-detail > .wh-sessions-list { display: none; }")
   && source.includes(".wh-sessions-master.mobile-detail > .wh-sessions-detail { display: block;"));
@@ -809,7 +857,10 @@ check('old archived sessions separate snapshot backfill from archive summary pre
   && source.includes("act('session.propose_archive_summary', { session_id: archiveModal.sessionId, title, content, kind: 'summary' }, '已创建归档摘要候选（待确认）')")
   && source.includes("'归档快照与提炼'") && source.includes("'已提议：项目记忆候选 · '")
   && source.includes("snapshot.summaryCandidateId") && source.includes("act('session.restore', { session_id: record.id }, '会话已恢复可用；任务与记忆状态未改变')")
-  && source.includes("'会话已恢复可用；不重开关联任务，不改变项目记忆或候选状态，已有归档快照与提议记录保留。'"));
+  && source.includes("'会话已在 DSH 归档") && source.includes("'会话已在 DSH 恢复可用。'")
+  && source.includes('DSH 中未找到对应真实会话，未改动 DSH 归档列表。')
+  && !source.includes('asArray(snapshot && snapshot.pending).slice(0, 6)')
+  && source.includes('const pending = asArray(snapshot && snapshot.taskIndex)'));
 check('archive summary preview dialog says cancel keeps snapshot and does not create, confirm or overwrite',
   source.includes("title: '预览并提议归档摘要'")
   && source.includes("'取消只放弃本次候选提议，已保存的归档快照保留；提交不会确认或生效候选，也不会覆盖已生效的需求/项目总结。归档摘要只引用来源索引与已获准结论，不复制私有记忆正文。'"));
