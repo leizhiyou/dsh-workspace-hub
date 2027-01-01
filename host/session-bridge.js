@@ -111,7 +111,9 @@ export function installSessionBridge(ctx, service) {
     try {
       for (const ws of service.managedWorkspaces()) {
         const state = await store.loadState(ws.id);
-        if (!service.sessionRecord(state, sessionId)) continue;
+        const rec = service.sessionRecord(state, sessionId);
+        if (!rec) continue;
+        if (Boolean(rec.archivedAt) === Boolean(archived)) return;
         await service.handleAction(ws.id, 'session.set_archived', { session_id: sessionId, archived, host_synced: true }, {});
         return;
       }
@@ -122,6 +124,26 @@ export function installSessionBridge(ctx, service) {
 
   on('workspace/session-archived', (request = {}) => {
     void syncArchived(request.sessionId, true);
+  });
+
+  // `workspace/session-unarchiving` fires before the registry removes the id
+  // from archivedSessionIds. Do not clear the Hub ledger here: wait for the
+  // durable host result, then reconcile against archivedSessionIds. If the
+  // host restore fails or stays pending, the ledger remains archived.
+  const reconcileUnarchived = (sessionId, attempt = 0) => {
+    if (!sessionId) return;
+    const stillArchived = (ctx.workspaceRegistry.archivedSessionIds || []).includes(sessionId);
+    if (!stillArchived) {
+      void syncArchived(sessionId, false);
+      return;
+    }
+    const delays = [60, 150, 400, 900];
+    if (attempt < delays.length) {
+      setTimeout(() => reconcileUnarchived(sessionId, attempt + 1), delays[attempt]);
+    }
+  };
+  on('workspace/session-unarchiving', (request = {}) => {
+    reconcileUnarchived(request.sessionId, 0);
   });
 
   on('agent/pre-step', async (payload, next) => {

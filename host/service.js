@@ -1104,45 +1104,6 @@ export class HubService {
     };
   }
 
-  historySensitiveText(state, sessionId) {
-    if (!sessionId) return '';
-    const parts = [];
-    const add = (text) => {
-      const clean = String(text || '').replace(/\\[nrt"\\/]/g, '').replace(/\s+/g, '');
-      if (clean.length >= 4) parts.push(clean);
-    };
-    for (const memory of state.sessionMemories || []) {
-      if (memory.sessionId === sessionId) continue;
-      add(memory.title);
-      add(memory.content);
-    }
-    for (const note of state.taskNotes || []) {
-      const task = (state.tasks || []).find((item) => item.id === note.taskId) || null;
-      if (!this.canViewTaskNoteContent(task, note, sessionId)) {
-        add(note.title);
-        add(note.content);
-      }
-    }
-    for (const memory of state.memories || []) {
-      if (!this.canViewProjectMemory(memory, sessionId)) {
-        add(memory.title);
-        add(memory.content);
-      }
-    }
-    return parts.join('\u0000');
-  }
-
-  historyTextLeaksSensitive(text, corpus) {
-    if (!text || !corpus) return false;
-    const compact = String(text).replace(/\\[nrt"\\/]/g, '').replace(/\s+/g, '');
-    if (compact.length < 4) return false;
-    const window = Math.min(8, compact.length);
-    for (let i = 0; i + window <= compact.length; i += 2) {
-      if (corpus.includes(compact.slice(i, i + window))) return true;
-    }
-    return false;
-  }
-
   filterEvents(state, filters = {}) {
     let items = [...state.events];
     if (filters.sessionId) {
@@ -1455,7 +1416,6 @@ export class HubService {
     const limit = Math.min(Math.max(parseIntArg(options.limit, 20), 1), 50);
     const viewerSessionId = str(options.sessionId);
     const state = await store.loadState(ws.id);
-    const historySensitive = this.historySensitiveText(state, viewerSessionId);
     const searchFields = ['title', 'prompt', 'response', 'thinking', 'tool-call', 'tool-result'];
     const fields = Array.isArray(options.fields) ? options.fields.filter((f) => searchFields.includes(f)) : [];
     const range = {};
@@ -1569,10 +1529,12 @@ export class HubService {
         items: result.items.map((i) => {
           const rawMatch = i.match || {};
           const highl = Array.isArray(rawMatch.highlights) ? rawMatch.highlights : [];
-          const matchLeak = Boolean(viewerSessionId) && (
-            this.historyTextLeaksSensitive(rawMatch.snippet || '', historySensitive)
-            || highl.some((part) => this.historyTextLeaksSensitive(part, historySensitive))
-          );
+          // DSH's session-search index includes tool-call arguments (including
+          // Hub note content), but it has no knowledge of note/private-memory
+          // permissions. For an Agent viewer we can only confirm authorization
+          // for its own session; cross-session raw snippets and event-location
+          // coordinates are withheld. The user view keeps full results.
+          const crossSessionHidden = Boolean(viewerSessionId) && i.sessionId !== viewerSessionId;
           return {
             sessionId: i.sessionId,
             title: titles.get(i.sessionId) || i.title || `会话 ${shortId(i.sessionId)}`,
@@ -1582,11 +1544,11 @@ export class HubService {
             archived: archivedIds.includes(i.sessionId),
             relations: relationsFor(i.sessionId),
             match: {
-              field: rawMatch.field,
-              snippet: matchLeak ? '[摘要已按笔记权限隐藏]' : rawMatch.snippet,
-              highlights: matchLeak ? [] : highl,
-              time: rawMatch.time,
-              seq: rawMatch.seq ?? null,
+              field: crossSessionHidden ? 'redacted' : rawMatch.field,
+              snippet: crossSessionHidden ? '[跨会话原文已按权限隐藏；请在对应会话中查看]' : rawMatch.snippet,
+              highlights: crossSessionHidden ? [] : highl,
+              time: crossSessionHidden ? null : rawMatch.time,
+              seq: crossSessionHidden ? null : (rawMatch.seq ?? null),
             },
           };
         }),

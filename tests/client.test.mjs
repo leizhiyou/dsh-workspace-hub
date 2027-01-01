@@ -553,6 +553,12 @@ check('common negated and uncertain real-environment wording is never marked as 
   unperformedRealTags.includes('未实机验证') && !unperformedRealTags.includes('实机/真实环境')
   && !uncertainRealTags.includes('实机/真实环境') && uncertainRealTags.includes('未验证/未知'),
   { unperformedRealTags, uncertainRealTags });
+const plannedRealTags = test.evidenceScopeTags('实机验证：计划周五进行');
+const exampleRealTags = test.evidenceScopeTags('真实环境验证：仅为示例');
+const bareTitleRealTags = test.evidenceScopeTags('实机验证');
+check('planned, illustrative and bare-title real-environment mentions are not marked as real-environment passes',
+  [plannedRealTags, exampleRealTags, bareTitleRealTags].every((tags) => !tags.includes('实机/真实环境') && tags.includes('未验证/未知')),
+  { plannedRealTags, exampleRealTags, bareTitleRealTags });
 const mixedSegments = test.evidenceSegments('node tests/x.test.mjs 3/3 通过（模拟/组件替身）；实机复测通过。');
 check('mixed-source evidence binds each source tag to its own original segment',
   mixedSegments.length >= 2

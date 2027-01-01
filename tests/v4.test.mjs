@@ -673,14 +673,22 @@ ctx.get = (name) => (name === 'sessionSearch'
   ? {
       search: async () => ({
         complete: true, hasMore: false,
-        items: [{
-          sessionId: c4Sid, title: 'C4 hit', cwd: tempRoot,
-          match: {
-            field: 'tool-call',
-            snippet: '工具调用参数：' + c4Private.memory.content + ' / ' + c4Candidate.memory.content,
-            highlights: [c4Candidate.memory.title], time: null, seq: 1,
+        items: [
+          {
+            sessionId: c4Sid, title: 'C4 hit', cwd: tempRoot,
+            match: {
+              field: 'tool-call',
+              snippet: '工具调用参数：' + c4Private.memory.content + ' / ' + c4Candidate.memory.content,
+              highlights: [c4Candidate.memory.title], time: '2027-01-01T01:00:00.000Z', seq: 1,
+            },
           },
-        }],
+          {
+            sessionId: s2, title: 'S2 own hit', cwd: tempRoot,
+            match: {
+              field: 'prompt', snippet: 'agent2 自己的公开检索片段', highlights: [], time: '2027-01-01T01:01:00.000Z', seq: 2,
+            },
+          },
+        ],
       }),
     }
   : originalGetForC4(name));
@@ -695,12 +703,18 @@ try {
     && c4HistoryOther.items?.[0]?.relations?.memories?.some((m) => m.id === c4Active.memory.id)
     && !(c4HistoryOther.items?.[0]?.relations?.memories || []).some((m) => m.id === c4Candidate.memory.id),
     { other: c4HistoryOther, owner: c4HistoryOwner });
-  check('C4: hub_history hides raw snippets and highlights that contain private notes or unconfirmed candidates from other sessions',
-    c4HistoryOther.items?.[0]?.match?.snippet === '[摘要已按笔记权限隐藏]'
+  const c4HistoryOwnOther = (c4HistoryOther.items || []).find((item) => item.sessionId === s2);
+  const c4HistoryOwnOwner = (c4HistoryOwner.items || []).find((item) => item.sessionId === c4Sid);
+  check('C4: hub_history withholds cross-session raw snippets and original-location coordinates from Agent viewers, while their own session hit remains visible',
+    c4HistoryOther.items?.[0]?.match?.snippet === '[跨会话原文已按权限隐藏；请在对应会话中查看]'
+    && c4HistoryOther.items?.[0]?.match?.field === 'redacted'
+    && c4HistoryOther.items?.[0]?.match?.seq === null && c4HistoryOther.items?.[0]?.match?.time === null
     && !c4HistoryOtherJson.includes('C4-PRIVATE-BODY') && !c4HistoryOtherJson.includes('C4-CANDIDATE-BODY')
     && Array.isArray(c4HistoryOther.items?.[0]?.match?.highlights) && c4HistoryOther.items[0].match.highlights.length === 0
-    && c4HistoryOwner.items?.[0]?.match?.snippet?.includes('C4-PRIVATE-BODY'),
-    { otherMatch: c4HistoryOther.items?.[0]?.match, ownerMatch: c4HistoryOwner.items?.[0]?.match });
+    && c4HistoryOwnOther?.match?.snippet === 'agent2 自己的公开检索片段'
+    && c4HistoryOwnOwner?.match?.snippet?.includes('C4-PRIVATE-BODY')
+    && c4HistoryOwnOwner?.match?.seq === 1,
+    { otherMatch: c4HistoryOther.items?.[0]?.match, ownOther: c4HistoryOwnOther?.match, ownerMatch: c4HistoryOwnOwner?.match });
 } finally {
   ctx.get = originalGetForC4;
 }
@@ -728,9 +742,29 @@ check('T-53: after host restore failure the Hub keeps the archived marker and pr
   Boolean(archiveFailRec.archivedAt) && Boolean(archiveFailRec.archiveSnapshot) && W1.archivedSessionIds.includes(archiveFailSid),
   archiveFailRec);
 ctx.workspaceRegistry.unarchiveSession = originalUnarchiveSession;
-check('T-53: the pre-restore workspace/session-unarchiving event has no bridge handler that could clear the Hub ledger early',
-  !(eventHandlers.get('workspace/session-unarchiving') || []).length);
-await call(W1, 'session.restore', { session_id: archiveFailSid });
+const unarchivingHandler = (eventHandlers.get('workspace/session-unarchiving') || [])[0];
+check('T-53: the pre-restore event has a reconciliation handler instead of clearing the ledger immediately',
+  typeof unarchivingHandler === 'function');
+if (typeof unarchivingHandler === 'function') {
+  await unarchivingHandler({ sessionId: archiveFailSid });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  state = await store.loadState(W1.id);
+  archiveFailRec = state.sessionRecords.find((rec) => rec.id === archiveFailSid);
+  check('T-53: a pre-restore event while the host still reports archived leaves the Hub archived with its snapshot',
+    Boolean(archiveFailRec.archivedAt) && Boolean(archiveFailRec.archiveSnapshot) && W1.archivedSessionIds.includes(archiveFailSid));
+  // Simulate DSH's own successful unarchive: the durable host list drops the id,
+  // and the deferred reconciliation must then clear the Hub ledger and keep the snapshot.
+  const hostIndex = W1.archivedSessionIds.indexOf(archiveFailSid);
+  if (hostIndex >= 0) W1.archivedSessionIds.splice(hostIndex, 1);
+  await new Promise((resolve) => setTimeout(resolve, 320));
+  state = await store.loadState(W1.id);
+  archiveFailRec = state.sessionRecords.find((rec) => rec.id === archiveFailSid);
+  const restoredEvents = state.events.filter((ev) => ev.type === 'session' && ev.action === 'restored' && ev.sessionId === archiveFailSid);
+  check('T-53: after a DSH-originated restore becomes durable, the Hub ledger is reconciled to unarchived while the snapshot stays',
+    !archiveFailRec.archivedAt && Boolean(archiveFailRec.archiveSnapshot && archiveFailRec.archiveSnapshot.id)
+    && !W1.archivedSessionIds.includes(archiveFailSid) && restoredEvents.length === 1,
+    { rec: archiveFailRec.archivedAt, restoredEvents: restoredEvents.length });
+}
 const c4Task = await call(W1, 'task.create', { title: 'C4 归档只读任务' }, agent1);
 await call(W1, 'task.claim', { id: c4Task.task.id }, agent1);
 state = await store.loadState(W1.id);

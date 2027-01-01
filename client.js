@@ -2897,6 +2897,7 @@ window.__ModuleLoader__.load({
       for (const clause of clauses) {
         if (/模拟|组件替身|mock|stub|替身/i.test(clause)) push('模拟/组件替身');
         const realMatches = [...clause.matchAll(/实机|真实环境|真实库/g)];
+        const hypothetical = /(计划|打算|拟|预计|安排|准备|待|需要|需|应|应当|应该|建议|希望|是否|可能|若|如果|假如|假设|示例|样例|例子|仅作|仅作为|仅为|用于示例|标题|栏目|占位|比如|例如)/.test(clause);
         let positiveReal = false;
         for (const match of realMatches) {
           const before = clause.slice(Math.max(0, match.index - 18), match.index);
@@ -2904,7 +2905,12 @@ window.__ModuleLoader__.load({
           const negBefore = /(未|尚未|没有|没|非|无|不|别|免|禁止|无法|不能|未能|未经|勿|莫)/.test(before);
           const negAfter = /(未|尚未|没有|没|非|不|无法|不能|待|未验证|未测|未做|未执行|未知)/.test(after);
           const modalBefore = /(需|需要|应|应当|计划|拟|待|是否|可能|若|如果|假如|希望|建议|准备)/.test(before);
-          if (!negBefore && !negAfter && !modalBefore) positiveReal = true;
+          if (hypothetical || negBefore || negAfter || modalBefore) continue;
+          const actionWindow = clause.slice(Math.max(0, match.index - 4), match.index + match[0].length + 12);
+          const outcomeWindow = clause.slice(Math.max(0, match.index - 8), match.index + match[0].length + 24);
+          const actionOk = /(复测|复验|实测|测试|核对|验证|检查|走查|运行|操作|确认)/.test(actionWindow);
+          const outcomeOk = /(通过|正常|成功|完成|无异常|结果|已实测|已复测|已核对|已验证)/.test(outcomeWindow);
+          if (actionOk && outcomeOk) positiveReal = true;
         }
         if (positiveReal) push('实机/真实环境');
         else if (realMatches.length > 0) {
@@ -8862,6 +8868,7 @@ window.__ModuleLoader__.load({
       const inboxListRef = React.useRef(null);
       const inboxContentRef = React.useRef(null);
       const inboxRestoreRef = React.useRef(null);
+      const inboxListScrollRef = React.useRef(0);
       const inboxPopRef = React.useRef(null);
       const inboxTriggerRef = React.useRef(null);
       const [taskFocus, setTaskFocus] = React.useState(null);
@@ -9178,7 +9185,8 @@ window.__ModuleLoader__.load({
         if (!pending) return undefined;
         inboxRestoreRef.current = null;
         const apply = () => {
-          if (inboxListRef.current) inboxListRef.current.scrollTop = pending.scrollTop || 0;
+          inboxListScrollRef.current = pending.scrollTop || 0;
+          if (inboxListRef.current) inboxListRef.current.scrollTop = inboxListScrollRef.current;
           const target = pending.messageId
             ? document.getElementById('wh-inbox-report-' + pending.messageId)
             : pending.pendingKey
@@ -9256,7 +9264,7 @@ window.__ModuleLoader__.load({
       };
 
       const backToInboxList = () => {
-        const pending = { scrollTop: inboxListRef.current ? inboxListRef.current.scrollTop : 0 };
+        const pending = { scrollTop: inboxListScrollRef.current || 0 };
         if (inboxTab === 'reports' && selectedReport) pending.messageId = selectedReport.id;
         else if (inboxTab === 'pending' && selectedPending) pending.pendingKey = selectedPendingKey;
         inboxRestoreRef.current = pending;
@@ -9419,12 +9427,14 @@ window.__ModuleLoader__.load({
 
       const selectInboxReport = (message) => {
         if (!message) return;
+        if (inboxListRef.current) inboxListScrollRef.current = inboxListRef.current.scrollTop;
         setInboxReportId(message.id);
         setInboxMobilePane('detail');
       };
 
       const selectPendingItem = (item) => {
         if (!item) return;
+        if (inboxListRef.current) inboxListScrollRef.current = inboxListRef.current.scrollTop;
         setInboxPendingId(inboxPendingKey(item));
         setInboxMobilePane('detail');
       };
@@ -9456,10 +9466,9 @@ window.__ModuleLoader__.load({
           await refreshWorkspace();
           return;
         }
-        const listEl = inboxListRef.current;
         const ret = {
           messageId: message.id,
-          scrollTop: listEl ? listEl.scrollTop : 0,
+          scrollTop: inboxListScrollRef.current || 0,
           fromTab: tab,
           fromSelectedTaskId: selectedTaskId,
           fromSelectedReqId: selectedReqId,
@@ -9790,7 +9799,7 @@ window.__ModuleLoader__.load({
                     '汇报', inboxUnreadCount > 0 ? h('span', { className: 'wh-inbox-tab-count unread' }, String(inboxUnreadCount)) : (inboxMessages.length > 0 ? h('span', { className: 'wh-inbox-tab-count' }, String(inboxMessages.length)) : null)),
                 ),
                 h('div', { className: 'wh-inbox-split' + (inboxMobilePane === 'detail' ? ' mobile-detail' : '') },
-                  h('div', { className: 'wh-inbox-list', ref: inboxListRef },
+                  h('div', { className: 'wh-inbox-list', ref: inboxListRef, onScroll: (e) => { inboxListScrollRef.current = e.currentTarget.scrollTop; } },
                     inboxTab === 'reports' ? renderInboxReports() : renderInboxPending(),
                   ),
                   h('div', { className: 'wh-inbox-detail', role: 'region', 'aria-label': inboxTab === 'reports' ? '汇报全文' : '待处理详情' },
