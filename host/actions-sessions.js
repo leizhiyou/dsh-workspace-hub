@@ -1,4 +1,5 @@
 import * as store from './store.js';
+import { normalizeSharedNoteFormat } from './note-format.js';
 import crypto from 'node:crypto';
 import {
   SESSION_MEMORY_KINDS,
@@ -1228,7 +1229,7 @@ export function installSessionActions(HubService) {
         authorSessionId: authorSessionId || null,
         authorRole: authorRole || 'user',
         authorLabel: actor?.label || null,
-        content,
+        content: normalizeSharedNoteFormat(content),
         fromSessionMemoryId: fromSessionMemoryId || null,
         source: resolvedSource,
         visibility: resolvedVisibility,

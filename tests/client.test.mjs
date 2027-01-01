@@ -368,8 +368,8 @@ check('wait cards show conditions, mode, times, attempts, resume hint, failure/c
 check('session panel renders a waiting card with retry and cancel actions for the waiting session', /const waitsForMe = collaborationWaitsForSession\(state, sessionId\)/.test(source)
   && /'本会话正在等待（'/.test(source) && /'取消等待'/.test(source) && /'重试唤醒'/.test(source) && /'投递失败：'/.test(source)
   && /等待者本人、执行者或用户可重试唤醒或取消等待/.test(source) && /waitForMe/.test(source) === false);
-check('manual shared-note input explains the structured section and nested-list format',
-  /'手工共享笔记也请使用短小节标题 \+ 编号\/嵌套列表（1\.、1\.1），每个独立要点单独一行；不要整段粘贴或只按句子换行。'/.test(source));
+check('manual shared-note input explains the canonical H2/H3/flat-point format without 1.1 outlines',
+  /'共享笔记统一格式：一个简短的 `## 标题`，下面放若干 `### 小节`，每节只写单层 `1.`、`2.`、`3.` 要点，一个要点一行；不要用编号小节再挂 1\.1、1\.2 大纲，也不要整段粘贴或只按句子换行。'/.test(source));
 
 check('inbox message kind labels distinguish milestones, coordinator reports and requirement completion', test.INBOX_MESSAGE_KIND_LABEL['requirement-milestone'] === '任务里程碑'
   && test.INBOX_MESSAGE_KIND_LABEL['requirement-report'] === '协调汇报' && test.INBOX_MESSAGE_KIND_LABEL['requirement-complete'] === '需求收口'
@@ -685,7 +685,7 @@ check('memory list cards render previews instead of collapsible full content', /
   && /wh-mem-mobile-back/.test(source) && /mobile-detail/.test(source));
 check('shared notes use session titles, derived note names, structured collapsible content and permission hints',
   /const authorName = n\.authorSessionId \? sessionNameOf\(n\.authorSessionId, n\.authorLabel \|\| '未命名会话'\)/.test(source)
-  && /sharedNoteTitleOf\(n\)/.test(source) && /MemoryStructuredText, \{ text: n\.content, collapsible: true, sentenceReading: true \}/.test(source)
+  && /sharedNoteTitleOf\(n\)/.test(source) && /MemoryStructuredText, \{ text: normalizeSharedNoteFormat\(n\.content\), collapsible: true, sentenceReading: true \}/.test(source)
   && /由执行者或用户审核；原因可选/.test(source) && /仅执行者或用户可撤回共享；原因可选/.test(source)
   && !/n\.authorSessionId \? '会话 ' \+ shortId/.test(source));
 check('memory detail exposes a narrow-screen back control wired from MemoryView with focus entry and return', source.includes("onMobileBack: view === 'list' ? () => {")
@@ -1001,6 +1001,18 @@ check('T-44 delivery authorization dialog exposes only explicit user-granted rep
 check('T-44 note source labels cover collaborator reports and manual transcription', t44Checks[1]);
 check('T-44 consensus UI shows current draft state, draft rotation and user-facing boundaries', t44Checks[2]);
 check('T-44 review detail exposes executor self-withdraw with clear consequences', t44Checks[3]);
+
+const legacyNestedNote = ['## T-44 实现记录（版本 765799b）', '1. 交付范围', '   1.1 交付授权。', '   1.2 回传与唤醒。', '2. 验证', '   2.1 744 项通过。', '', '## 提交用户验收', '1. 请核对。'].join('\n');
+const normalizedLegacyNote = test.normalizeSharedNoteFormat(legacyNestedNote);
+check('T-58 client display normalizer converts legacy 1.1 outlines into H3 sections with flat 1. points',
+  typeof test.normalizeSharedNoteFormat === 'function'
+  && normalizedLegacyNote === ['## T-44 实现记录（版本 765799b）', '', '### 交付范围', '1. 交付授权。', '2. 回传与唤醒。', '', '### 验证', '1. 744 项通过。', '', '### 提交用户验收', '1. 请核对。'].join('\n'),
+  normalizedLegacyNote);
+check('T-58 existing shared notes are normalized at display time while raw stored content stays untouched',
+  source.includes('h(MemoryStructuredText, { text: normalizeSharedNoteFormat(n.content), collapsible: true, sentenceReading: true })'));
+check('T-58 client normalizer leaves plain unstructured notes unchanged and is idempotent on canonical notes',
+  test.normalizeSharedNoteFormat('没有标题的一段原文。\n第二行。') === '没有标题的一段原文。\n第二行。'
+  && test.normalizeSharedNoteFormat(normalizedLegacyNote) === normalizedLegacyNote);
 
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);

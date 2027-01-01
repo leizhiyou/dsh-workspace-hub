@@ -2349,6 +2349,58 @@ window.__ModuleLoader__.load({
     function memoryCardDomId(key) {
       return 'wh-mem-card-' + String(key == null ? '' : key).replace(/[^a-zA-Z0-9_-]/g, '-');
     }
+    function normalizeSharedNoteFormat(input) {
+      const raw = String(input == null ? '' : input).replace(/\r\n?/g, '\n').trim();
+      if (!raw) return '';
+      const lines = raw.split('\n').map((line) => line.replace(/[ \t]+$/g, ''));
+      const structured = lines.some((line) => /^#{1,6}\s+/.test(line.trim()) || /^\s*\d+(?:\.\d+)*[.)、]?\s+/.test(line));
+      if (!structured) return raw;
+      const nextNonEmpty = (index) => {
+        for (let j = index + 1; j < lines.length; j += 1) if (lines[j].trim()) return lines[j];
+        return '';
+      };
+      const out = [];
+      let titleSeen = false;
+      let itemCount = 0;
+      const blank = () => { if (out.length > 0 && out[out.length - 1] !== '') out.push(''); };
+      const heading = (text, level) => { blank(); out.push('#'.repeat(level) + ' ' + text); itemCount = 0; };
+      const point = (text) => { const value = String(text || '').trim(); if (!value) return; itemCount += 1; out.push(itemCount + '. ' + value); };
+      for (let i = 0; i < lines.length; i += 1) {
+        const rawLine = lines[i];
+        const line = rawLine.trim();
+        if (!line) continue;
+        const h = line.match(/^#{1,6}\s+(.*)$/);
+        if (h) {
+          const text = h[1].trim();
+          if (!text) continue;
+          if (!titleSeen) { heading(text, 2); titleSeen = true; } else heading(text, 3);
+          continue;
+        }
+        const nested = rawLine.match(/^\s+\d+(?:\.\d+)+\s+(.*)$/);
+        if (nested) { point(nested[1]); continue; }
+        const top = rawLine.match(/^(\d+)[.)、]?\s+(.*)$/);
+        if (top) {
+          const text = top[2].trim();
+          if (nextNonEmpty(i) && /^\s+\d+(?:\.\d+)+\s+/.test(nextNonEmpty(i))) {
+            if (!titleSeen) { heading(text, 2); titleSeen = true; } else heading(text, 3);
+          } else {
+            point(text);
+          }
+          continue;
+        }
+        const bullet = rawLine.match(/^\s*[-*•·]\s+(.*)$/);
+        if (bullet) { point(bullet[1]); continue; }
+        blank();
+        out.push(line);
+      }
+      const cleaned = [];
+      for (const line of out) {
+        if (line === '' && (cleaned.length === 0 || cleaned[cleaned.length - 1] === '')) continue;
+        cleaned.push(line);
+      }
+      while (cleaned.length > 0 && cleaned[cleaned.length - 1] === '') cleaned.pop();
+      return cleaned.join('\n');
+    }
     function sharedNoteTitleOf(note) {
       const content = String((note && note.content) || '');
       const first = content.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || '';
@@ -5110,7 +5162,7 @@ window.__ModuleLoader__.load({
                   visibility === 'hidden'
                     ? h('div', { className: 'wh-collab-row-meta' }, '不共享：其他协作者与任务记忆均不可见；作者保留原有查看权' + (n.reviewReason ? ' · 原因：' + n.reviewReason : ''))
                     : null,
-                  h('div', { className: 'wh-collab-note-text' }, h(MemoryStructuredText, { text: n.content, collapsible: true, sentenceReading: true })),
+          h('div', { className: 'wh-collab-note-text' }, h(MemoryStructuredText, { text: normalizeSharedNoteFormat(n.content), collapsible: true, sentenceReading: true })),
                   !task.archivedAt && visibility !== 'hidden'
                     ? h('div', { className: 'wh-collab-row-actions' },
                         visibility === 'pending'
@@ -5126,7 +5178,7 @@ window.__ModuleLoader__.load({
         task.archivedAt ? null : h('div', { className: 'wh-collab-add' },
           h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: noteDraft, placeholder: '添加任务共享笔记（用户）…', 'aria-label': '添加任务共享笔记', onChange: (e) => setNoteDraft(e.target.value), style: { flex: '1 1 220px' } }),
           h('button', { type: 'button', className: 'wh-btn sm', disabled: busy || !noteDraft.trim(), onClick: addTaskSharedNote }, '添加共享笔记'),
-          h('div', { className: 'wh-form-note', style: { flexBasis: '100%', fontSize: '10px', lineHeight: 1.55 } }, '手工共享笔记也请使用短小节标题 + 编号/嵌套列表（1.、1.1），每个独立要点单独一行；不要整段粘贴或只按句子换行。'),
+          h('div', { className: 'wh-form-note', style: { flexBasis: '100%', fontSize: '10px', lineHeight: 1.55 } }, '共享笔记统一格式：一个简短的 `## 标题`，下面放若干 `### 小节`，每节只写单层 `1.`、`2.`、`3.` 要点，一个要点一行；不要用编号小节再挂 1.1、1.2 大纲，也不要整段粘贴或只按句子换行。'),
         ),
       );
       sections.push(h('section', { key: 'accept', className: 'wh-sec' },
@@ -11281,6 +11333,7 @@ window.__ModuleLoader__.load({
         memoryCardDomId,
         MEMORY_FLOW_STATUS_LABELS,
         sharedNoteTitleOf,
+        normalizeSharedNoteFormat,
         splitReadableSentences,
         ReadableLines,
       },
