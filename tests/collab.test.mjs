@@ -146,16 +146,34 @@ check('collaboration tools expose invite, watch, response and exit actions', (()
     && /invite_collaborator/.test(hubTask.description) && /watch_collaborator/.test(hubTask.description)
     && /accept_invite/.test(hubTask.description)
     && /accept_invite/.test(hubSession.description)
+    && /respond on its own without waiting for the user/.test(hubTask.description)
+    && /task-scoped read-only collaboration grant/.test(hubTask.description)
     && Boolean(hubTask.parameters.properties.invite_id) && Boolean(hubTask.parameters.properties.watch_id)
     && Boolean(hubSession.parameters.properties.invite_id) && Boolean(hubSession.parameters.properties.reason);
 })(), toolDefs.map((d) => d.name));
 const promptSource = fs.readFileSync(path.join(process.cwd(), 'host', 'index.js'), 'utf8');
-check('system prompt explains invitation visibility and collaborator limits', promptSource.includes('AI 协同') && promptSource.includes('待回复期间只能看到任务标题') && promptSource.includes('协同权限') && promptSource.includes('不能提交结果'));
+check('system prompt explains invitation visibility, auto-accept without manual confirmation, and collaborator limits',
+  promptSource.includes('AI 协同') && promptSource.includes('待回复期间只能看到任务标题')
+  && promptSource.includes('无需等待用户在界面点击') && promptSource.includes('accept_invite')
+  && promptSource.includes('任务级只读协作授权') && promptSource.includes('不代表用户验收')
+  && promptSource.includes('不要只向用户询问是否接受')
+  && promptSource.includes('协同权限') && promptSource.includes('不能提交结果'));
 
 // ---------------------------------------------------------------- invite with executor: no leak before accept
 const invite1 = await call('task.invite_collaborator', { task_id: t1, session_id: 'session-collab-s2', reason: '需要一起核对导出日志与测试边界' }, agent1);
 const inv1 = invite1.invite;
 check('executor invite creates a pending invitation for the candidate', inv1?.status === 'pending' && inv1.sessionId === 'session-collab-s2' && inv1.reason.includes('测试边界') && invite1.watching === false, invite1);
+const inviteNotice = sentMessages
+  .filter((entry) => entry.id === 'session-collab-s2')
+  .map((entry) => ((entry.message && entry.message.content) || []).map((part) => part.text || '').join('\n'))
+  .find((text) => text.includes(inv1.id)) || '';
+check('invitation notification authorizes the invitee session to accept on its own without waiting for a manual click',
+  inviteNotice.includes('自动承接') && inviteNotice.includes('无需等待用户在界面点击')
+  && inviteNotice.includes('任务级只读协作授权') && inviteNotice.includes('不代表用户验收')
+  && inviteNotice.includes('不会修改代码、提交结果或改变任务状态')
+  && inviteNotice.includes(`hub_task action=accept_invite task_id=${t1} invite_id=${inv1.id}`)
+  && inviteNotice.includes('decline_invite') && inviteNotice.includes('不要只询问用户是否接受'),
+  inviteNotice);
 {
   const { state, task } = await taskState(t1);
   check('a pending invite does not add a collaborator or shared-content link yet', task.collaborators.length === 0 && !state.sessionLinks.some((l) => l.sessionId === 'session-collab-s2' && l.targetId === t1 && l.relation === 'collaborator'));
