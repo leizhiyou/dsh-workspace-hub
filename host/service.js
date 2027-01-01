@@ -1243,6 +1243,7 @@ export class HubService {
       failure: task.failure ? { ...task.failure } : null,
       worktree: task.worktree ? { ...task.worktree } : null,
       result: task.result ? { ...task.result } : null,
+      ...(task.acceptanceReceipt ? { acceptanceReceipt: { ...task.acceptanceReceipt } } : {}),
       evidenceHistory: (Array.isArray(task.submissions) ? task.submissions : [])
         .map((sub, index) => ({
           submissionVersion: Number(sub && sub.submissionVersion) || (index + 1),

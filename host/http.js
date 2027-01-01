@@ -109,6 +109,7 @@ export function installHttpRoute(ctx, service) {
           const action = typeof body.action === 'string' ? body.action : '';
           if (!workspaceId) throw new HubError('缺少 workspaceId', 'http/workspace-required', 400);
           if (!action) throw new HubError('缺少 action', 'http/action-required', 400);
+          if (action === 'task.accept' && !isOwner) throw new HubError('验收只能由工作区认证用户执行。', 'task/accept-user-only', 403);
           const payload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? body.payload : {};
           const result = await service.handleAction(
             workspaceId,
@@ -116,8 +117,15 @@ export function installHttpRoute(ctx, service) {
             payload,
             { actor: { kind: 'user', label: '你' }, artifactOwner: isOwner, signal: peer?.signal },
           );
-          const full = await service.getFullState(workspaceId);
-          return sendJson(res, 200, { ...full, result });
+          try {
+            const full = await service.getFullState(workspaceId);
+            return sendJson(res, 200, { ...full, result });
+          } catch (error) {
+            if (action !== 'task.accept') throw error;
+            // The action succeeded durably. A separate view refresh must not ask the user to accept twice.
+            const warnings = [...(result.warnings || []), '验收已保存，但任务视图尚未刷新。请刷新页面核对。'];
+            return sendJson(res, 200, { ok: true, result: { ...result, warnings } });
+          }
         }
         if (req.method === 'POST' && sub === '/search') {
           requireUiHeader(req);

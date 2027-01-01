@@ -2029,15 +2029,23 @@ export function installTaskActions(HubService) {
 
     async acceptTask(c) {
       const state = c.state;
-      const task = this.requireTask(state, c.payload.id);
-      if (c.agent) throw new HubError('验收只能由用户执行；执行者或协作者不能代替用户验收。', 'task/accept-user-only', 403);
+      const p = c.payload;
+      const task = this.requireTask(state, p.id);
+      if (c.agent || c.actor?.kind !== 'user') throw new HubError('验收只能由用户执行；执行者或协作者不能代替用户验收。', 'task/accept-user-only', 403);
       if (task.status !== 'review') {
         throw new HubError(`只有待验收的任务可以验收；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
       }
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
       const submissionVersion = Number(task.result?.submissionVersion);
-      if (has(c.payload, 'expected_submission_version')
-          && c.payload.expected_submission_version !== (isPositiveVersion(submissionVersion) ? submissionVersion : null)) {
+      const version = isPositiveVersion(submissionVersion) ? submissionVersion : null;
+      const bulk = p.bulk_confirm_remaining === true;
+      const seenIds = p.expected_remaining_step_ids;
+      const invalidBulk = () => new HubError('批量确认需要本次提交的有效版本与明确列出的余项。请关闭窗口并重新核对。', 'task/acceptance-bulk-invalid', 400);
+      if ((has(p, 'bulk_confirm_remaining') && typeof p.bulk_confirm_remaining !== 'boolean')
+          || (!bulk && has(p, 'expected_remaining_step_ids'))) throw invalidBulk();
+      if (bulk && (!isPositiveVersion(p.expected_submission_version) || !Array.isArray(seenIds) || !seenIds.length || seenIds.length > 50
+          || seenIds.some((id) => typeof id !== 'string' || !id || id.length > 128) || new Set(seenIds).size !== seenIds.length)) throw invalidBulk();
+      if (has(p, 'expected_submission_version') && p.expected_submission_version !== version) {
         throw new HubError('待验收的提交已变化。请关闭验收窗口并重新查看本次提交。', 'task/submission-stale', 409);
       }
       const submission = this.taskConsensusInfo(task).submission;
@@ -2052,12 +2060,40 @@ export function installTaskActions(HubService) {
           400,
         );
       }
+      const remaining = bulk && Array.isArray(task.acceptanceSteps) ? task.acceptanceSteps.filter((step) => !step.done) : [];
+      if (bulk) {
+        const seen = new Set(seenIds);
+        const actual = new Set(remaining.map((step) => step.id));
+        if (remaining.length !== seen.size || actual.size !== remaining.length || remaining.some((step) => !seen.has(step.id))) {
+          throw new HubError('待确认的验收步骤已变化。请关闭验收窗口并重新核对剩余步骤。', 'task/acceptance-remaining-stale', 409);
+        }
+      }
       const now = nowIso();
+      const actorLabel = clean(c.actor.label) || '你';
+      for (const step of remaining) {
+        step.done = true;
+        step.doneBy = actorLabel;
+        step.doneAt = now;
+      }
+      if (task.acceptanceReceipt) {
+        const earlier = Array.isArray(task.acceptanceReceiptHistory) ? task.acceptanceReceiptHistory : [];
+        task.acceptanceReceiptHistory = [...earlier, task.acceptanceReceipt].slice(-20);
+      }
+      const receipt = { source: 'user', actorLabel, at: now, submissionVersion: version };
+      task.acceptanceReceipt = receipt;
       task.status = 'done';
       task.completedAt = now;
       task.blocked = null;
       task.updatedAt = now;
       this.completeNodes(task);
+      if (bulk) {
+        this.log(state, c, {
+          type: 'task', action: 'acceptance-batch', level: 'detail', label: '任务 · 批量确认验收步骤',
+          title: `${task.id} 确认剩余 ${remaining.length} 项人工验收步骤`,
+          description: `提交版本 ${version}：${remaining.map((step) => step.id).join('、')}`,
+          taskId: task.id, requirementId: task.requirementId || undefined,
+        });
+      }
       const acceptedEvent = this.log(state, c, {
         type: 'task',
         action: 'accepted',
@@ -2076,12 +2112,45 @@ export function installTaskActions(HubService) {
       if (task.sourceSessionId) targets.push(task.sourceSessionId);
       if (req?.sourceSessionId && req.sourceSessionId !== task.sourceSessionId) targets.push(req.sourceSessionId);
       for (const target of targets) this.queueNotify(c, target, notice, { skip });
-      let cleanup = { notes: [], warnings: [] };
-      if (c.settings.autoCleanup) {
-        cleanup = await this.cleanupTask(c, task, 'task.accept');
-        for (const w of cleanup.warnings) c.warnings.push(w);
+      const emptyCleanup = { notes: [], warnings: [] };
+      const acceptedTask = this.compactTask(state, task);
+      const waitForCleanup = (task.worktree && !task.worktree.cleanedAt) || (
+        task.executor?.kind === 'session' && task.executor.sessionId
+        && state.tasks.some((entry) => entry.executor?.sessionId === task.executor.sessionId && entry.executor.createdByHub)
+      );
+      if (c.settings.autoCleanup && waitForCleanup) {
+        // handleAction holds the workspace lock and calls this only after saveState commits.
+        // Cleanup works on a separate state so a later save error cannot pollute the accepted reply.
+        c.afterCommit = async () => {
+          let cleanup = { notes: [], warnings: [] };
+          try {
+            const latest = await store.loadState(c.ws.id);
+            const current = latest.tasks.find((entry) => entry.id === task.id);
+            c.state = latest;
+            if (!current || current.archivedAt || current.status !== 'done' || current.acceptanceReceipt?.at !== receipt.at
+                || current.acceptanceReceipt?.submissionVersion !== version
+                || (isPositiveVersion(Number(current.result?.submissionVersion)) ? Number(current.result.submissionVersion) : null) !== version) {
+              cleanup.notes.push('验收后任务或稿件已变化，未执行自动清理。');
+            } else {
+              const forCleanup = structuredClone(latest);
+              const candidate = forCleanup.tasks.find((entry) => entry.id === task.id);
+              cleanup = await this.cleanupTask({ ...c, state: forCleanup }, candidate, 'task.accept');
+              try {
+                await store.saveState(forCleanup);
+                c.state = forCleanup;
+              } catch {
+                cleanup.warnings.push('验收已保存，但清理记录未能保存。请刷新任务核对实际清理状态。');
+              }
+            }
+          } catch {
+            cleanup.warnings.push('验收已保存，但未能完成自动清理。请刷新任务核对。');
+          }
+          for (const warning of cleanup.warnings) c.warnings.push(warning);
+          const current = c.state.tasks.find((entry) => entry.id === task.id);
+          return { task: current ? this.compactTask(c.state, current) : acceptedTask, cleanup };
+        };
       }
-      return { task: this.compactTask(state, task), cleanup };
+      return { task: acceptedTask, cleanup: emptyCleanup };
     },
 
     async returnTask(c) {

@@ -742,6 +742,9 @@ export function installSharedActions(HubService) {
             'git-failed': `git 检查失败：${result.reason || ''}`,
           };
           notes.push(`worktree 保留（${labels[result.skip] || result.skip}）`);
+          if (trigger === 'task.accept' && (result.skip === 'remove-failed' || result.skip === 'git-failed')) {
+            warnings.push('验收已保存，但 worktree 自动清理失败。请查看清理提示。');
+          }
         }
       }
       const executor = task.executor;
