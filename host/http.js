@@ -40,14 +40,49 @@ function requireUiHeader(req) {
   if (header !== '1') throw new HubError('缺少 UI 请求标识（x-workspace-hub）', 'http/missing-client-header', 403);
 }
 
+function sendArtifact(res, file) {
+  if (res.destroyed || res.writableEnded) return;
+  const name = String(file.name || 'artifact').toWellFormed();
+  const fallback = name.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '') || 'artifact';
+  const encoded = encodeURIComponent(name).replace(/['()*!]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  res.writeHead(200, {
+    'content-type': 'application/octet-stream',
+    'content-disposition': `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`,
+    'content-length': file.bytes.length,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  res.end(file.bytes);
+}
+
 export function installHttpRoute(ctx, service) {
   return ctx.webServer.register({
     kind: 'prefix',
     path: ROUTE,
-    handler: async (req, res) => {
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      let artifactRoute = false;
       try {
         const url = new URL(req.url ?? '/', 'http://localhost');
         const sub = url.pathname.slice(ROUTE.length);
+        const isOwner = peer?.principal?.kind === 'owner';
+        if (sub === '/artifacts' || sub === '/artifacts/content') {
+          artifactRoute = true;
+          if (!isOwner) throw new HubError('需要工作区认证用户访问成果。', 'artifact/owner-required', 403);
+          if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '不支持此成果操作。' });
+          requireUiHeader(req);
+          const body = parseJson(await readBody(req, 32 * 1024));
+          const action = sub === '/artifacts/content' ? 'content' : body.action;
+          if (sub === '/artifacts' && action === 'content') throw new HubError('请使用专用的文件读取入口。', 'artifact/invalid-request', 400);
+          const value = await service.handleArtifactRequest(body.workspaceId, action, body.payload, {
+            artifactOwner: true,
+            // rc.2 provides an authenticated owner here, not a native-client binding.
+            // A local listener or last socket hop also looks local behind a proxy.
+            artifactLocalDesktop: false,
+            signal: peer.signal,
+          });
+          return sub === '/artifacts/content' ? sendArtifact(res, value) : sendJson(res, 200, { ok: true, ...value });
+        }
         if (req.method === 'GET' && sub === '/state') {
           const workspaceId = url.searchParams.get('workspaceId');
           if (!workspaceId) {
@@ -79,7 +114,7 @@ export function installHttpRoute(ctx, service) {
             workspaceId,
             action,
             payload,
-            { actor: { kind: 'user', label: '你' } },
+            { actor: { kind: 'user', label: '你' }, artifactOwner: isOwner, signal: peer?.signal },
           );
           const full = await service.getFullState(workspaceId);
           return sendJson(res, 200, { ...full, result });
@@ -101,6 +136,7 @@ export function installHttpRoute(ctx, service) {
           return sendJson(res, 200, value);
         }
         if (req.method === 'POST' && sub === '/backup') {
+          if (!isOwner) throw new HubError('只有工作区认证用户可以创建任务中心备份。', 'http/owner-required', 403);
           requireUiHeader(req);
           await readBody(req);
           const info = await store.backupDatabase();
@@ -122,9 +158,9 @@ export function installHttpRoute(ctx, service) {
         const status = error instanceof HubError ? error.status || 400 : 500;
         const message = error instanceof Error ? error.message : String(error);
         if (!(error instanceof HubError)) {
-          ctx.logger?.warn?.(`[workspace-hub] http ${req.method} ${req.url} failed: ${error?.stack || message}`);
+          ctx.logger?.warn?.(artifactRoute ? '[workspace-hub] 存取任务成果失败。' : `[workspace-hub] http ${req.method} ${req.url} failed: ${error?.stack || message}`);
         }
-        return sendJson(res, status, { ok: false, error: message });
+        return sendJson(res, status, { ok: false, error: artifactRoute && !(error instanceof HubError) ? '暂时无法访问成果。请刷新任务后重试。' : message });
       }
     },
   });

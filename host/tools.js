@@ -185,6 +185,16 @@ export function registerTools(ctx, service) {
         result_key_points: prop('string', 'For submit: optional key result points, one per line.'),
         result_risks: prop('string', 'For submit: risks / open questions, one per line.'),
         result_next: prop('string', 'For submit: suggested next steps, one per line.'),
+        result_delivery_disclosure: {
+          type: 'object', additionalProperties: false,
+          description: 'For submit: optional coverage and release declaration for this submission. Omit unknown fields; a declaration is not deployment evidence.',
+          properties: { notDelivered: prop('string', 'What was not delivered.'), unverified: prop('string', 'What was not verified.'), releaseDeclaration: { type: 'string', enum: ['not_deployed', 'deployed', 'not_applicable'] } },
+        },
+        artifact_selection: {
+          type: 'array', maxItems: 10,
+          description: 'For submit: select already-registered drafts by ID and the exact draft version you inspected through hub_artifact. The Host freezes them atomically with the submission.',
+          items: { type: 'object', additionalProperties: false, properties: { id: prop('string', 'Registered draft ID.'), draft_version: { type: 'integer', minimum: 1 } }, required: ['id', 'draft_version'] },
+        },
         memory_candidates: prop('string', 'For submit: optional JSON array of {kind,title,content,scope} project-memory candidates produced by this task.'),
         confirm: prop('boolean', 'Must be true for cancel.'),
         stop_session: prop('boolean', 'For cancel: also stop the executor session current turn (default false).'),
@@ -200,6 +210,7 @@ export function registerTools(ctx, service) {
           'task_id', 'ids', 'title', 'description', 'acceptance', 'acceptance_steps', 'acceptance_note', 'step_id', 'type', 'priority', 'size', 'tags', 'module_id',
           'requirement_id', 'session_id', 'session_label', 'worktree', 'parent_session', 'name', 'host_task_id',
           'reason', 'node', 'note', 'result_summary', 'result_key_points', 'result_changes', 'result_tests', 'result_risks',
+          'result_delivery_disclosure', 'artifact_selection',
           'result_next', 'memory_candidates', 'confirm', 'stop_session', 'text', 'item_id', 'content', 'invite_id', 'watch_id', 'note_id', 'needs_confirmation',
           'progress_key', 'progress_title', 'progress_description', 'progress_note', 'owner_session_id', 'signals', 'wait_mode', 'resume_hint', 'wait_id',
           'auto_dispatch', 'allow_subagent', 'next_step', 'next_owner', 'waiting_for',
@@ -218,6 +229,39 @@ export function registerTools(ctx, service) {
       },
     }),
   );
+
+  add(makeTool({
+    name: 'hub_artifact',
+    description: 'Manage authorized task artifact drafts as the current task executor. List, register, refresh or remove drafts. This tool cannot read downloaded/saved submission bytes, see any other task’s files, locate files on a desktop, revoke user access, or accept a task. Use hub_task submit with the returned draft ID and exact draft version to freeze a deliverable.',
+    properties: {
+      action: { type: 'string', enum: ['list', 'register', 'refresh', 'remove'] },
+      task_id: prop('string', 'Task you are executing.'),
+      artifact_id: prop('string', 'For refresh/remove: draft ID.'),
+      draft_version: { type: 'integer', minimum: 1, description: 'For refresh/remove: exact registered draft version.' },
+      name: prop('string', 'For register: optional display name.'),
+      purpose: prop('string', 'For register: optional user-facing purpose.'),
+      source: {
+        type: 'object', additionalProperties: false,
+        description: 'For register, provide a file within your authorized workspace or a regular file in an exact Git commit.',
+        properties: {
+          kind: { type: 'string', enum: ['file', 'git'] },
+          path: prop('string', 'Source file path, or path relative to the Git repository.'),
+          repository: prop('string', 'For git: optional repository path in your workspace.'),
+          commit: prop('string', 'For git: full fixed commit ID, not a branch or tag.'),
+        },
+        required: ['kind', 'path'],
+      },
+    },
+    required: ['action', 'task_id'],
+    async execute(args, exec) {
+      const agent = agentOf(exec);
+      if (!agent) throw new HubError('成果草稿操作需要当前执行会话。', 'artifact/agent-required', 403);
+      return service.handleArtifactRequest(null, args.action, {
+        taskId: args.task_id, view: 'draft', artifactId: args.artifact_id, draftVersion: args.draft_version,
+        name: args.name, purpose: args.purpose, source: args.source,
+      }, { agent });
+    },
+  }));
 
   // ------------------------------------------------------------------
   add(

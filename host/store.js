@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
-import { STORE_VERSION, DEFAULT_SETTINGS, nowIso } from './constants.js';
+import { STORE_VERSION, DEFAULT_SETTINGS, HubError, nowIso } from './constants.js';
 
 export function dataRoot() {
   return path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'workspace-hub');
@@ -356,6 +356,29 @@ function schemaSql() {
       session_id TEXT,
       PRIMARY KEY (workspace_id, id)
     );
+    -- This private ledger is deliberately not in COLLECTIONS, loadState, or JSON export.
+    -- Additive tables can be opened alongside existing v3 data without rewriting it.
+    CREATE TABLE IF NOT EXISTS artifact_drafts (
+      workspace_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      draft_version INTEGER NOT NULL CHECK (draft_version > 0),
+      data_json TEXT NOT NULL,
+      removed_at TEXT,
+      revoked_at TEXT,
+      PRIMARY KEY (workspace_id, task_id, id)
+    );
+    CREATE TABLE IF NOT EXISTS artifact_snapshots (
+      workspace_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      submission_version INTEGER NOT NULL CHECK (submission_version > 0),
+      artifact_id TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      data_json TEXT NOT NULL,
+      bytes BLOB NOT NULL,
+      PRIMARY KEY (workspace_id, task_id, submission_version, artifact_id),
+      FOREIGN KEY (workspace_id, task_id, artifact_id) REFERENCES artifact_drafts(workspace_id, task_id, id)
+    );
     CREATE INDEX IF NOT EXISTS idx_requirements_ws_status ON requirements(workspace_id, status);
     CREATE INDEX IF NOT EXISTS idx_requirements_ws_module ON requirements(workspace_id, module_id);
     CREATE INDEX IF NOT EXISTS idx_tasks_ws_status ON tasks(workspace_id, status);
@@ -597,6 +620,13 @@ function getDb() {
   }
 }
 
+export function closeDatabase() {
+  if (dbHandle) dbHandle.close();
+  dbHandle = null;
+  dbRoot = '';
+  snapshots.clear();
+}
+
 export async function loadState(workspaceId) {
   const db = getDb();
   const { state, snap } = readState(db, workspaceId);
@@ -604,7 +634,102 @@ export async function loadState(workspaceId) {
   return state;
 }
 
-export async function saveState(state) {
+function artifactDraftFromRow(row) {
+  return row ? { ...JSON.parse(row.data_json), id: row.id, draftVersion: row.draft_version, removedAt: row.removed_at, revokedAt: row.revoked_at } : null;
+}
+
+export function listArtifactDrafts(workspaceId, taskId) {
+  return getDb().prepare('SELECT id, draft_version, data_json, removed_at, revoked_at FROM artifact_drafts WHERE workspace_id = ? AND task_id = ? ORDER BY rowid')
+    .all(workspaceId, taskId).map(artifactDraftFromRow);
+}
+
+export function getArtifactDraft(workspaceId, taskId, id) {
+  return artifactDraftFromRow(getDb().prepare('SELECT id, draft_version, data_json, removed_at, revoked_at FROM artifact_drafts WHERE workspace_id = ? AND task_id = ? AND id = ?')
+    .get(workspaceId, taskId, id));
+}
+
+function artifactSnapshotFromRow(row) {
+  return row ? { ...JSON.parse(row.data_json), id: row.artifact_id, ...(row.bytes === undefined ? {} : { bytes: Buffer.from(row.bytes) }) } : null;
+}
+
+const readableArtifactSnapshots = `FROM artifact_snapshots s JOIN artifact_drafts d
+  ON d.workspace_id = s.workspace_id AND d.task_id = s.task_id AND d.id = s.artifact_id
+  WHERE s.workspace_id = ? AND s.task_id = ? AND s.submission_version = ? AND d.revoked_at IS NULL`;
+
+export function listArtifactSnapshots(workspaceId, taskId, submissionVersion) {
+  return getDb().prepare(`SELECT s.artifact_id, s.data_json ${readableArtifactSnapshots} ORDER BY s.position`)
+    .all(workspaceId, taskId, submissionVersion).map(artifactSnapshotFromRow);
+}
+
+export function getArtifactSnapshot(workspaceId, taskId, submissionVersion, id) {
+  return artifactSnapshotFromRow(getDb().prepare(`SELECT s.artifact_id, s.data_json, s.bytes ${readableArtifactSnapshots} AND s.artifact_id = ?`)
+    .get(workspaceId, taskId, submissionVersion, id));
+}
+
+function applyArtifactWrite(db, workspaceId, write) {
+  if (!write) return;
+  if (!db.prepare('SELECT mode FROM workspace_modes WHERE workspace_id = ?').get(workspaceId)) {
+    throw new HubError('该工作区不再由任务中心管理。本次未保存成果。', 'workspace/not-managed', 403);
+  }
+  const { taskId, entry, at } = write;
+  const stale = () => new HubError('成果登记已变化。请重新查看草稿和权限。', 'artifact/draft-stale', 409);
+  switch (write.kind) {
+    case 'register':
+      db.prepare(`INSERT INTO artifact_drafts (workspace_id, task_id, id, draft_version, data_json)
+        VALUES (?, ?, ?, ?, ?)`).run(workspaceId, taskId, entry.id, entry.draftVersion, JSON.stringify(entry));
+      return;
+    case 'refresh': {
+      const res = db.prepare(`UPDATE artifact_drafts SET draft_version = ?, data_json = ?
+        WHERE workspace_id = ? AND task_id = ? AND id = ? AND draft_version = ? AND revoked_at IS NULL AND removed_at IS NULL`)
+        .run(entry.draftVersion, JSON.stringify(entry), workspaceId, taskId, entry.id, write.expectedVersion);
+      if (!res.changes) throw stale();
+      return;
+    }
+    case 'remove': {
+      const res = db.prepare(`UPDATE artifact_drafts SET removed_at = ?
+        WHERE workspace_id = ? AND task_id = ? AND id = ? AND draft_version = ? AND revoked_at IS NULL AND removed_at IS NULL`)
+        .run(at, workspaceId, taskId, write.id, write.expectedVersion);
+      if (!res.changes) throw stale();
+      return;
+    }
+    case 'revoke': {
+      const res = db.prepare(`UPDATE artifact_drafts SET revoked_at = ?
+        WHERE workspace_id = ? AND task_id = ? AND id = ? AND revoked_at IS NULL`)
+        .run(at, workspaceId, taskId, write.id);
+      if (!res.changes) throw stale();
+      return;
+    }
+    case 'freeze': {
+      const { submissionVersion, retainedVersions, entries, maxWorkspaceBytes } = write;
+      // Apply the same history window as task.submissions, and never delete a different task's files.
+      const prune = db.prepare('DELETE FROM artifact_snapshots WHERE workspace_id = ? AND task_id = ? AND submission_version = ?');
+      const versionRows = db.prepare('SELECT DISTINCT submission_version AS version FROM artifact_snapshots WHERE workspace_id = ? AND task_id = ?')
+        .all(workspaceId, taskId);
+      const retained = new Set(retainedVersions);
+      for (const { version } of versionRows) if (!retained.has(version)) prune.run(workspaceId, taskId, version);
+      if (!entries.length) return;
+      const used = db.prepare('SELECT coalesce(sum(length(bytes)), 0) AS count FROM artifact_snapshots WHERE workspace_id = ?').get(workspaceId).count;
+      if (used + entries.reduce((sum, item) => sum + item.bytes.length, 0) > maxWorkspaceBytes) {
+        throw new HubError('固定成果超过工作区存储上限。本次未提交任何选中成果。', 'artifact/workspace-limit', 413);
+      }
+      const current = db.prepare(`SELECT draft_version FROM artifact_drafts WHERE workspace_id = ? AND task_id = ? AND id = ?
+        AND revoked_at IS NULL AND removed_at IS NULL`);
+      const insert = db.prepare(`INSERT INTO artifact_snapshots (workspace_id, task_id, submission_version, artifact_id, position, data_json, bytes)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`);
+      for (const [index, item] of entries.entries()) {
+        const { bytes, ...snapshot } = item;
+        const row = current.get(workspaceId, taskId, snapshot.id);
+        if (!row || row.draft_version !== snapshot.draftVersion) throw stale();
+        insert.run(workspaceId, taskId, submissionVersion, snapshot.id, index, JSON.stringify(snapshot), bytes);
+      }
+      return;
+    }
+    default:
+      throw new Error('Unknown private artifact write');
+  }
+}
+
+export async function saveState(state, artifactWrite) {
   if (!state || typeof state !== 'object' || !state.workspaceId) throw new Error('workspace-hub: saveState requires a state with workspaceId');
   state.updatedAt = nowIso();
   state.revision = (Number(state.revision) || 0) + 1;
@@ -662,6 +787,7 @@ export async function saveState(state) {
         if (!nextMaps[key].has(oldId)) deleteStmt.run(state.workspaceId, oldId);
       }
     }
+    applyArtifactWrite(db, state.workspaceId, artifactWrite);
     db.exec('COMMIT');
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* ignore */ }

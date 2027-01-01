@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as store from './store.js';
+import { handleArtifactRequest } from './artifact-actions.js';
 import { consensusSubmissionInfo, isPositiveVersion } from './consensus-submission.js';
 import { normalizeSharedNoteFormat } from './note-format.js';
 import {
@@ -403,6 +404,10 @@ export class HubService {
   // Serialization / action entry
   // ---------------------------------------------------------------------
 
+  handleArtifactRequest(workspaceId, action, payload, context) {
+    return handleArtifactRequest(this, workspaceId, action, payload, context);
+  }
+
   async handleAction(workspaceId, action, payload = {}, context = {}) {
     const ws = workspaceId
       ? this.findWorkspace(workspaceId)
@@ -421,13 +426,15 @@ export class HubService {
         actor,
         agent: context.agent || null,
         sessionId: context.sessionId || null,
+        artifactOwner: context.artifactOwner === true,
+        signal: context.signal,
         notifications: [],
         warnings: [],
       };
       let result;
       try {
         result = await this.dispatch(action, c);
-        await store.saveState(state);
+        await store.saveState(state, c.artifactWrite);
       } catch (error) {
         if (error instanceof HubError) throw error;
         throw new HubError(error?.message || String(error), 'hub/action-failed', 500);

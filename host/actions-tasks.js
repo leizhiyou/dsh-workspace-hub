@@ -3,6 +3,7 @@ import * as store from './store.js';
 import { consensusSubmissionInfo, isPositiveVersion, makeConsensusBinding } from './consensus-submission.js';
 import { normalizeSharedNoteFormat, noteText } from './note-format.js';
 import { afterCoordinationCommit, replaceCoordinationExecutor, satisfyCoordinationWaits, stageCoordinationWakes } from './coordination-wakes.js';
+import { normalizeDeliveryDisclosure, prepareArtifactFreeze } from './artifact-actions.js';
 import {
   TASK_TYPES,
   TASK_TYPE_KEYS,
@@ -1828,9 +1829,11 @@ export function installTaskActions(HubService) {
       if (consensus.required && !consensus.ready) {
         throw new HubError(consensus.blocker || '当前稿尚未获得协作者同意，不能提交用户验收。', 'task/consensus-required', 409);
       }
+      const deliveryDisclosure = normalizeDeliveryDisclosure(p.result_delivery_disclosure);
       const now = nowIso();
       const highestSubmissionVersion = preservePreviousSubmission(task);
       const submissionVersion = Math.max(highestSubmissionVersion + 1, (task.submissions.length || 0) + 1);
+      c.artifactWrite = await prepareArtifactFreeze(this, c, task, p.artifact_selection, submissionVersion);
       const result = {
         summary,
         keyPoints: clean(p.result_key_points ?? p.result_keypoints ?? p.result_keyPoints),
@@ -1838,6 +1841,7 @@ export function installTaskActions(HubService) {
         tests: noteText(p.result_tests),
         risks: noteText(p.result_risks),
         nextSteps: noteText(p.result_next),
+        ...(deliveryDisclosure ? { deliveryDisclosure } : {}),
         submittedAt: now,
         submissionVersion,
         consensusBinding: makeConsensusBinding(consensus),
