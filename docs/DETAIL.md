@@ -258,7 +258,7 @@
 ### 8.3 记忆分层与权限
 
 - 会话私有记忆（SM）：`session.add_memory` / `session.propose_memory` / `session.share_memory` / `session.ignore`。Agent 只能操作自己的会话；普通用户可从 UI 以会话身份操作。私有笔记默认不注入其他会话。
-- 任务共享笔记（TN）：`task.add_note`；Agent 需为该任务执行者或协作者；用户可直接以“用户”身份补充。提交任务时沿用 `finalizeTaskMemory` 生成正式 TM；交接包 `buildHandoff` 会带上最近共享笔记和已有 TM，会话记忆简报也会带上关联任务的 TM/共享笔记。
+- 任务共享笔记（TN）：历史协作者笔记仍可读；现行权限以 T-60 为准，`task.add_note` 仅由执行者或用户直接补充，协作者获准后用 `deliver_report`。提交任务时沿用 `finalizeTaskMemory` 生成正式 TM；交接包 `buildHandoff` 会带上最近共享笔记和已有 TM，会话记忆简报也会带上关联任务的 TM/共享笔记。
 - 项目记忆（W）：会话/任务笔记提议产生 `candidate`（记录 `sourceSessionId/sourceTurn/sourceSessionMemoryId`）；`memory.confirm` 后 `active`。`sessionMemoryBrief` 只取 `active` 且范围匹配项目记忆，并带当前会话自己的私有记忆与关联任务 TM/笔记；候选与其他会话私有记忆不注入。`memory.propose` 支持 `source_session_id/source_turn/source_session_memory_id`。
 - 权限：会话/任务私有与协作者规则在动作层按 `sessionId` 校验；没有独立用户账户/角色系统，本地能访问 `hub.sqlite` 或调用 UI HTTP 的人视为管理员。任务协同权限沿用现有 `assertExecutor`，协作者不能提交/改状态。
 
@@ -449,7 +449,7 @@
 ### 12.5 共享笔记自动化、提交兜底与任务记忆汇总
 
 - **笔记模型扩展**：任务共享笔记 `TN-xx` 新增 `source`（`ai` / `collaborator` / `shared-memory` / `submit-fallback` / `user`）、`visibility`（`visible` / `pending` / `confirmed` / `hidden`）、`auto`、`needsConfirmation`、`confirmedAt` / `confirmedBy`、`hiddenAt` / `hiddenBy`、`reviewReason`。旧笔记缺少这些字段时由 `taskNoteVisibility` / `taskNoteSource` 归一化：默认 `visible`，有 `fromSessionMemoryId` 为 `shared-memory`，协作者写入为 `collaborator`，用户写入为 `user`，其余为 `ai`。状态名与 `TASK_NOTE_VISIBILITIES` / `TASK_NOTE_SOURCES` 共享定义，不改数据库 schema。
-- **AI 主动写与提交兜底**：`hub_task add_note` 与 `hub_session task_note` 继续使用同一写入路径；系统提示和工具说明要求执行者/协作者在关键节点用短小节 + 编号写进展、发现、决定或待办，不要只依赖提交结果。`task.submit` 计算可见/已确认笔记：如果一条都没有，就新增一条 `source=submit-fallback`、`visibility=visible`、`auto=true` 的笔记，正文为 `## 结果`（提交摘要，最多 1600 字）+ `## 交接`（改动 / 验证 / 风险 / 下一步，各最多 800 字，缺失项跳过），并写 `note-fallback` 事件。已有可见/已确认笔记时不会重复生成兜底；仅有待确认或不共享笔记时仍会生成兜底，确保任务记忆有可交接内容。
+- **AI 主动写与提交兜底**：`hub_task add_note` 与 `hub_session task_note` 使用同一写入路径；执行者在关键节点用短小节 + 编号写进展、发现、决定或待办，不要只依赖提交结果。`task.submit` 计算可见/已确认笔记：如果一条都没有，就新增一条 `source=submit-fallback`、`visibility=visible`、`auto=true` 的笔记，正文为 `## 结果`（提交摘要，最多 1600 字）+ `## 交接`（改动 / 验证 / 风险 / 下一步，各最多 800 字，缺失项跳过），并写 `note-fallback` 事件。已有可见/已确认笔记时不会重复生成兜底；仅有待确认或不共享笔记时仍会生成兜底，确保任务记忆有可交接内容。
 - **审核状态与可见性**：
   1. 普通共享（`add_note` / `task_note` / `share_memory` 未带 `needs_confirmation`）默认 `visible`，立即对所有有任务访问权的协作者可见。
   2. 带 `needs_confirmation=true` 时写为 `pending`：作者会话、任务执行者与用户可见，其他协作者不可见，也不能进入任务记忆；等待执行者或用户用 `hub_task confirm_note`（或界面「确认共享」）转为 `confirmed`。`reject_note` 可把待确认或已可见/已确认笔记转为 `hidden`（不共享），并保留 `reviewReason`、`hiddenAt`、`hiddenBy`。只有任务执行者或用户可审核，协作者（包括作者）不能自行确认；验证失败为 `task/note-review-forbidden`。
@@ -492,7 +492,7 @@
 - **问题与目标**：A、B、C 协同处理任务时，B 可能需要等 A 的某个开发进度，A 随后可能等 B 和 C 的进度；这个进度不一定是任务节点。等待必须是“登记后结束本轮、会话空闲”，不能轮询或阻塞工具调用；空闲等待不产生 token。进度到达后只需唤醒一次，并让会话从原处继续，而不是重复已完成的工作。
 - **数据模型**：任务新增 `collaborationSignals`（进度点：`SG-xx`、`key`、`title`、`description`、`ownerSessionId`、`createdBy`、`status: pending|reached`、`reachedAt/By/ByLabel/Note` 等）和 `collaborationWaits`（等待：`WT-xx`、`sessionId`、`mode: all|any`、`conditions`、`status: waiting|satisfied|woken|cancelled`、`resumeHint`、`satisfiedAt/wokenAt/cancelledAt`、`wakeAttempts/wakeError/wakeRequestId/wakeVia` 等）。进度点是任务内的协作里程碑，不是任务节点；不新增 SQLite 表，旧任务缺字段时按空数组读取。`createTask` 初始化两个数组，`compactTask` 原样返回。
 - **新增 `hub_task` 动作**：`define_progress`（`task_id`、`progress_key`，可选 `progress_title` / `progress_description` / `owner_session_id`；可复用并补全 wait 自动创建的 pending 进度点）；`signal_progress`（`task_id`、`progress_key`，可选 `progress_note`；可自动创建进度点）；`wait_for`（`task_id`、`signals` 进度键数组、`wait_mode: all|any`、`resume_hint`；缺省进度点自动建 pending）；`cancel_wait`（`task_id`、`wait_id`、`reason`）；`retry_wake`（`task_id`、`wait_id`）。键在写入时 trim 并转小写，匹配大小写不敏感。
-- **权限边界**：只有任务执行者、已接受协作者或用户可定义/标记/等待；等待只能由当前会话为自身登记，不能通过 `session_id` 代他人登记；只有执行者、该进度点的归属会话或用户可标记到达（协作者需先 `define_progress` 认领归属）；只有等待者本人、执行者或用户可取消或重试唤醒。待回复邀请、待协同、已退出、外部会话均没有等待/标记权限。等待与进度点不能提交结果、不能推进节点、不能改变任务状态；只有执行中（`assigned` / `in_progress` / `blocked`）的任务允许登记和处理，待验收或已归档任务拒绝。
+- **权限边界（按 T-60 修订）**：执行者/用户可定义和标记；协作者只有在用户授予 `mark_progress` 后才可标记已存在且归属本会话的进度点。执行者或协作者只能为自己登记等待；协作者只能等待已经存在的进度点。只有等待者本人、执行者或用户可取消或重试自己的对应等待。待回复邀请、待协同、已退出、外部会话不能登记新等待或标记进度。等待与进度点不能提交结果、不能推进节点、不能改变任务状态；待验收或归档后不能新建等待或进度点。
 - **等待语义**：登记时若条件已满足，直接返回 `satisfiedImmediately: true`，不创建等待、不自我唤醒；同一任务同一会话只保留一条 active 等待（`waiting` 或尚未成功唤醒的 `satisfied`），重复 `wait_for` 返回已有记录而不是叠加。等待满足后先标 `satisfied`；同一条件组在同一次信号评估中全部/任一到达后，只尝试投递一次。`all` 缺任一条件不唤醒，`any` 在首个条件到达时唤醒，后续条件不再唤醒已 `woken` 的等待。重复 `signal_progress` 返回 `already: true`，不重复触发唤醒。取消后即使进度后来到达也不会唤醒。
 - **唤醒投递**：`deliverCoordinationWake` 先用 `sessionController.resolveAgent(sessionId)` 显式 resolve/resume 普通会话，再调用 `sessionController.prompt({ requestId: crypto.randomUUID(), sessionId, mode: 'queue', content: [{ type: 'text', text }] }, AbortSignal.timeout(30000))`。若 DSH 没有 `prompt` 方法，则回退到已解析 Agent 的 `followup`；若 `prompt` 存在但投递失败，不自动回退 `followup`（避免“prompt 已接受但报错”导致重复开轮），而是保留 `satisfied` + `wakeError`，等待人工 `retry_wake`。`deliverTaskWakes` 按会话把同一次满足的等待分组，每组只发一条消息；当前公开流程每会话每任务只保留一条 active 等待，分组逻辑用于防御重复/旧数据与未来扩展。成功把等待改 `woken`、记录 `wakeAttempts` / `wakeRequestId` / `wakeVia` 并写 `collaboration-wake` 事件；失败保留 `satisfied`、记录 `wakeAttempts` / `wakeError`、写 `collaboration-wake-failed` 事件并返回 warning。
 - **唤醒消息**：只给增量——任务标题与状态、已到达进度点及备注、标记人、等待条件、保存的 `resume_hint`；明确提示“在原会话上下文中只处理这些进度解锁的未完成工作，不重复已完成部分；本次唤醒只发送一次”。不重新注入全部任务上下文，不创建新会话。若催醒后再需等待新进度，应重新 `wait_for`。
@@ -583,7 +583,7 @@
 - **协议与权限边界**：不改变 v0.7.3 的进度点/等待协议、唤醒投递机制与既有权限；`compactTask` 继续返回完整 `collaborationSignals` / `collaborationWaits`。`tests/coordination.test.mjs` 增加 6 项权限用例（总计 59 项）：等待者本人可重试失败唤醒、等待者本人可取消自己的等待、无关协作者不能重试/取消他人等待、已取消等待不能重试。
 - **状态与计数 helper**：`COLLAB_WAIT_STATUS` 标签更新为等待中 / 待投递 / 已投递唤醒 / 已取消；`collabWaitStatusInfo` 将 `satisfied + wakeError` 标为「投递失败」（红色）、`satisfied` 无错误标为「待投递」、`woken` 标为「已投递唤醒」（紫色）。`collabWaitCounts` 分别统计 waiting / pending / failed / woken / cancelled / total；`collabProgressStats` 统计进度点 total / reached / pending；失败与已取消绝不进入 `woken` 计数。未知状态显示「未知」，不按等待中伪造。
 - **头部协作摘要**：`TaskDetail` 仅在 `progressStats.total > 0 || waitCounts.total > 0` 时渲染 `.wh-collab-summary`（位于 `wh-meta-strip` 与节点轨道之间）：进度点摘要为 `进度点 N · 已到达 M`，等待摘要为完整的五类计数。摘要按钮调用 `focusTaskSection('wh-task-progress' | 'wh-task-waits')` 滚动并聚焦目标区块；普通任务不渲染摘要、进度块或等待块。
-- **进度点区块**：进度块仅在 `progressSignals.length > 0` 时渲染（id `wh-task-progress`），标题说明更新为“可选跨会话前置条件；到达后唤醒等待者，不改变任务状态”；头部显示总数与已到达数。每张卡片显示状态徽标、短标题、进度点标识徽标、归属会话标题（缺失显示“未指定”）、完整条件；已到达时显示到达凭据（`reachedNote`，缺失显示“到达依据未记录”）、到达信息（到达人/会话标题、时间、说明）；未到达显示“到达信息：尚未到达”；始终显示当前等待者（活跃 waiting/satisfied 等待的等待者会话标题，无则“暂无等待者”）。缺失 `description` 时亦显示“到达依据未记录”。仅在任务活动（assigned / in_progress / blocked）且未到达时显示「标记到达（用户）」和“仅进度点归属会话、执行者或用户可标记到达”提示；到达后只读。
+- **进度点区块**：进度块仅在 `progressSignals.length > 0` 时渲染（id `wh-task-progress`），标题说明更新为“可选跨会话前置条件；到达后唤醒等待者，不改变任务状态”；头部显示总数与已到达数。每张卡片显示状态徽标、短标题、进度点标识徽标、归属会话标题（缺失显示“未指定”）、完整条件；已到达时显示到达凭据（`reachedNote`，缺失显示“到达依据未记录”）、到达信息（到达人/会话标题、时间、说明）；未到达显示“到达信息：尚未到达”；始终显示当前等待者（活跃 waiting/satisfied 等待的等待者会话标题，无则“暂无等待者”）。缺失 `description` 时亦显示“到达依据未记录”。仅在任务活动（assigned / in_progress / blocked）且未到达时显示「标记到达（用户）」和执行者/用户及已获授权归属会话的标记权限提示（见 T-60）；到达后只读。
 - **等待区块**：等待块仅在 `progressWaits.length > 0` 时渲染（id `wh-task-waits`），头部显示五类计数；权限说明写明标记到达、重试/取消、已投递/已取消边界。每张等待卡片显示状态徽标、等待者会话标题（缺失“未命名会话”）、等待记录编号、模式（任一到达/全部到达，缺失“模式未记录”）、条件（进度点短标题 + 已到达/未到达；缺失条件标题时显示“条件未记录”）、登记时间与登记人、条件满足时间、投递时间/最近尝试/尚未投递、尝试次数、继续提示以及对应状态说明。等待中允许取消；待投递/投递失败允许「重试唤醒」与「取消等待」；已投递唤醒/已取消不显示重试，已取消文案说明不再投递且不能重试；所有时间/字段缺失显示“未记录/尚未满足/尚未投递”等，不编造。
 - **刷新与会话侧栏**：`PROGRESS_SYNC_ACTIONS`（define_progress / signal_progress / wait_for / retry_wake / cancel_wait）在用户操作后追加 `refreshWorkspace()`，使任务卡与摘要计数即时更新。会话右侧等待卡片为 `satisfied` 等待增加「重试唤醒」按钮，保留「取消等待」；失败/待投递说明文字改为“投递失败/待投递”，并注明等待者本人、执行者或用户可操作。
 - **验收样本与测试**：新建独立验收样本任务 T-54「T-49 验收样本：协作进度点与等待状态」（不关联 R-07、不属于交付范围，验收后可取消或归档）：含 3 个进度点（已到达 1、未到达 2）与 5 条等待（等待中/待投递/投递失败/已投递唤醒/已取消各 1）；等待者为离线样本会话，重试会保持失败并增加尝试次数，取消可立即生效。`tests/client.test.mjs` 109 项通过，新增计数、状态标签、摘要定位、进度卡字段、等待卡字段/操作条件、会话侧栏重试/取消等断言；`tests/coordination.test.mjs` 59 项通过；全量 13 套件 571 项通过。
@@ -628,7 +628,7 @@
 
 - **问题现象**：T-53 联合复核时，第二评审会话收到 INV-04 邀请通知后停在待回复并向用户询问是否接受，需要用户在右侧任务卡片手动点击「接受协同」，协同流程无法自动继续。
 - **修复内容**：`notifyTaskInvite` 发给被邀请会话的通知末尾追加「自行判断并回复」说明：收到通知后先根据任务标题、目标摘要、邀请原因与自身职责分析是否应参与本任务，无需等待用户在界面点击「接受协同」或再次确认；被邀请会话可自主选择接受（`hub_task action=accept_invite task_id=... invite_id=...`）或拒绝（`hub_task action=decline_invite ... reason="原因"` 并说明理由），并把决定直接落实为工具调用、继续或结束，不要只询问用户是否接受。`host/index.js` 系统提示与 `host/tools.js` 的 `COLLABORATION_GUIDE`（随 `hub_task`/`hub_session` 工具说明注入）同步明确：应自行分析并决定接受或拒绝，而非默认一律接受，也不等待人工点击。
-- **权限边界不变**：接受协同仍只是当前任务的只读协作授权：接受前只可见任务标题、目标摘要与邀请原因；接受后成为协作者，可读共享笔记/任务记忆并补充共享笔记，不能提交结果或修改任务状态，也不代表用户验收。用户手动接受/拒绝按钮、撤回/退出/移出、审计事件与 C4 隔离规则全部保留；不自动替退出会话接受，也不自动接受不相关会话（由被邀请会话依据通知自行接受或拒绝）。
+- **权限边界**：接受协同仍只授予当前任务的阅读和协作身份。不再将“可补充共享笔记”视为接受邀请的权限（见 T-60）。接受前只可见任务标题、目标摘要与邀请原因；接受后可读共享笔记和任务记忆，不代表用户验收。用户手动接受/拒绝按钮、撤回/退出/移出、审计事件与 C4 隔离规则全部保留；不自动替退出会话接受，也不自动接受不相关会话（由被邀请会话依据通知自行接受或拒绝）。
 - **验证**：`tests/collab.test.mjs` 53 项通过（新增通知与系统提示/工具说明“自行分析并选择接受或拒绝、无需人工点击”断言）；全量 13 套件 632 项通过（acceptance 56、v4 89、archive 27、v05 31、v06 26、v07 12、collab 53、notes 42、coordination 59、inbox 41、dispatch 36、client 138、t46 22）。注意：Host 侧提示文本修改需重载插件/重启 DSH 后生效；运行中的旧邀请（如 INV-04）由旧通知发出，重载后应撤回并重新邀请以携带新说明。
 
 ### 12.22 R-07 联合复核修订（T-53，待复审）
@@ -770,12 +770,12 @@ T-42/TN-24 暴露的流程问题：任务处于进行中，但没有下一步、
 T-44 按 TN-21 A1–A4 实现协同流程容错，不新增权限系统，不改历史数据，普通任务默认流程不变。
 
 - **A1 交付授权（`task.set_delivery` / `hub_task set_delivery`）**：
-  - 任务默认 `delivery.mode = read_only`（只读，在会话回复），紧凑任务与完整 UI 状态输出 `delivery`：`mode/modeLabel`、`allowedActions`、`allowedActionLabels`、`canPostReport/canMarkProgress`、`grantedBy/grantedAt/isExplicit`。只读时详情显示“任务内未归集：协作者需在会话回复”。
+  - 任务默认 `delivery.mode = read_only`（只读，在会话回复），紧凑任务与完整 UI 状态输出 `delivery`：`mode/modeLabel`、`allowedActions`、`allowedActionLabels`、`canPostReport/canMarkProgress`、`grantedBy/grantedAt/isExplicit`。只读时详情显示“当前不允许写入：协作者需在会话回复”，并区分“此前已归集，可回查”与“任务内未归集”。
   - 只有用户（无 Agent 会话）可设置 `task_delivery`，并明确选择 `allowed_actions` 子集（`post_report` 向本任务贴报告、`mark_progress` 标记指定进度点）；未选动作或非法动作报错。执行者/协作者调用 `task_delivery` 被 `task/delivery-needs-user` 拒绝，不能替用户扩大授权；执行者或用户可设回 `read_only`。每次授权写 `delivery-policy` 关键事件。
   - 详情「协同与共享笔记」新增交付方式行与「允许任务内交付…」弹窗（`DeliveryDialog`，两个动作复选）及「改为只读」按钮。
 - **A2 回传与唤醒（`task.deliver_report` / `deliver_report`）**：
-  - 已接受协作者须在 `task_delivery` 且 `post_report` 已授权时回传；只读或未授权返回 `task/delivery-not-authorized`，不写任何数据。若同时提供 `progress_key`，还需已授权 `mark_progress`，否则在保存前报 `task/progress-mark-not-authorized`，不留部分报告。
-  - 授权回传先通过 `appendTaskNoteRecord` 保存为可见共享笔记（来源 `collaborator-report`「协作者回传」），刷新任务记忆；然后若提供 `progress_key` 才标记该进度点（必要时创建）、按现有 `wait_for` 条件满足等待并调用 `deliverTaskWakes` 投递一次唤醒；同一进度已到达时不重复标记/唤醒，返回回执。未指定进度点或没有有效等待只返回 `receipt`，不自动开启会话。
+  - 已接受协作者须在 `task_delivery` 且 `post_report` 已授权时回传；只读或未授权返回 `task/delivery-not-authorized`，不写任何数据。若同时提供 `progress_key`，还需已授权 `mark_progress` 且目标已存在并归属本会话；在保存前拒绝不合格请求，不留部分报告。
+  - 授权回传保存为可见共享笔记（来源 `collaborator-report`「协作者回传」），刷新任务记忆；若提供合规 `progress_key`，则标记进度、匹配仍有效的等待。未指定进度点或没有有效等待只返回 `receipt`，不自动开启会话。协作者不能在回传时隐式创建进度点。
   - 人工转录：执行者或用户调用 `deliver_report` 必须填 `reported_session_id`（可选 `reported_from_label`）；笔记来源为 `manual-transcription`「人工转录」，同时记录 `reportedFromSessionId/reportedFromLabel/transcribedByLabel`。即使任务为只读，人工转录仍允许（由用户/执行者主动记录来源），与协作者偷偷写入不同。
 - **A3 共识与验收分离（`task.set_consensus`、`task.review_consensus`）**：
   - 任务存储 `consensus: { required, draft: {draftId, draftVersion, draftLabel, createdAt, createdBy}, reviews: [...] }`。普通任务默认 `required:false`，`submit` 不变。执行者或用户可用 `set_consensus` 开启/取消要求；开启时如无当前稿自动建版本 1，`new_draft:true`（详情「发布新稿…」）递增版本并生成 `T-xx-Dn`，旧稿复核记录留在数组历史中，但 `taskConsensusInfo` 只统计当前稿，新稿不继承旧稿同意。
@@ -809,3 +809,19 @@ T-44 按 TN-21 A1–A4 实现协同流程容错，不新增权限系统，不改
 - **要点粒度**：每个 `1.` 或 `1.1` 只写一句短要点，不能用分号/多句把多件事塞进同一编号项；否则界面按句分行会把续句变成无编号散行（T-44 TN-59 截图中出现的问题）。normalizeSharedNoteFormat 现在把多句/分号编号项拆为第一句主题 + 后续 `1.1`、`1.2`（括号、行内代码内的分号不拆），T-44/T-45/T-58 的笔记已再次整理。
 - **提示与文档**：系统提示、`TASK_NOTE_GUIDE`、`add_note` 参数说明、任务详情输入提示统一改为参考 T-47/T-49/T-50 的「H2 分组 + 单层要点或 1.x 细项」规范，并要求每个编号项只写一句短要点，不再要求 `###`。README/DETAIL 已更新。
 - **验证**：`tests/t58.test.mjs` 8 项（含多句/分号要点拆分为各自编号、括号内分号保留；T-49 嵌套保留、T-47 兜底保留、旧 H3/总标题转为 H2 分组、幂等、纯文本保留、摘要标签、七种来源登记）；`notes.test.mjs` 44 项（兜底恢复原格式、系统提示、reformat_notes 成功与越权拒绝）；`client.test.mjs` 160 项（显示整理、参考样式保留、纯文本与幂等）。全量 16 套件 **758 项通过**；CRLF 导出客户端 160 项通过；`node --check`、`git diff --check` 通过。
+
+### 12.31 统一协作授权（R-08 / T-60）
+
+| 入口 | 执行者 / 用户 | 已接受协作者 |
+| --- | --- | --- |
+| `task.add_note` / `hub_session task_note` | 以调用者身份补充 | 不允许，包括标为待确认 |
+| `session.share_memory` | 仅共享该任务当前执行会话的笔记；用户从会话面板操作时记为用户 | 不允许直接共享，私记仍归自己的会话 |
+| `task.deliver_report` | 必须注明 `reported_session_id`；保留来源和转录人 | 仅凭用户确认的 `post_report` 回传，以当前真实会话署名 |
+| `task.signal_progress` / 回传附 `progress_key` | 保留标记进度能力 | 须有用户授予的 `mark_progress`，且进度点已存在并归属本会话；随报告还须 `post_report` |
+| `task.define_progress` | 定义进度点或指定归属 | 不允许用创建进度点来取得标记权限 |
+| 邀请、读取、复核与等待 | 保留原流程 | 可接受或拒绝邀请，加入后可阅读和在要求共识时登记意见；仅能为自己登记既有进度点的等待 |
+
+- 完整用户授权才生效；默认只读。`set_delivery` 只接受 `read_only` 或 `task_delivery`；后者需要非空 `allowed_actions` 数组，只能含 `post_report` 和/或 `mark_progress`。`read_only` 不得同时附带授予动作。`review_consensus` 仅接受 `agree` 或 `changes_requested`；非法写入不会改动既有记录或审计。
+- 任务内交付不允许协作者提交、验收或接管、改派所协作的任务。既有共享笔记、旧授权记录与审计保留，不做批量迁移。切回只读立即撤销后续写入；已归集的报告仍可回查。
+- Host 用 `assertTaskCollaborationWrite(c, task, action, { progressKey, progressTitle })` 统一判定。回传在工作区锁内先用 `post_report` 获取真实角色，再对规范化后的进度键执行 `mark_progress` 并使用返回的进度点；协作者不得借标记改变进度点标题。两项校验通过后才能写入。T-60 不改回传持久化与唤醒顺序或复核稿件绑定。
+- 本地策略断言用隔离 SQLite 数据与虚拟会话身份验证允许及拒绝；新增用例不投递唤醒。真实运行插件未安装或重载，界面文字与接线由客户端测试核对。

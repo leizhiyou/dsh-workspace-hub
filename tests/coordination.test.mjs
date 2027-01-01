@@ -159,6 +159,7 @@ const briefText = briefWithWait.brief || '';
 check('the waiting session memory brief shows the wait, condition state and resume hint', briefText.includes('本会话登记的协作等待') && briefText.includes(waitB1.wait.id) && briefText.includes('接口契约已确认') && briefText.includes('未到达') && briefText.includes('不要重做已完成的契约确认'), briefText);
 
 // ---------------------------------------------------------------- ownership, single wake, duplicate signal
+await call('task.set_delivery', { task_id: taskId, delivery_mode: 'task_delivery', allowed_actions: ['mark_progress'] });
 await expectError('a collaborator cannot mark a progress point owned by the executor', () => call('task.signal_progress', { task_id: taskId, progress_key: 'api-ready', progress_note: '越权标记' }, agentB), 'task/progress-forbidden');
 const defineUnknownForWait = await call('task.wait_for', {
   task_id: taskId,
@@ -241,13 +242,13 @@ check('when prompt fails the progress still reaches and the signal returns the f
 }
 
 // ---------------------------------------------------------------- cancel wait and permissions
+const signalAfterCancel = await call('task.define_progress', { task_id: taskId, progress_key: 'never-arrives', progress_title: '迟到进度', owner_session_id: 'session-coord-a' }, agentA);
 const waitCancel = await call('task.wait_for', { task_id: taskId, signals: ['never-arrives'], resume_hint: '等待一个不会到达的进度。' }, agentC);
 await expectError('a collaborator cannot cancel another session wait', () => call('task.cancel_wait', { task_id: taskId, wait_id: waitCancel.wait.id, reason: '越权取消' }, agentB), 'task/wait-forbidden');
 const cancelledByUser = await call('task.cancel_wait', { task_id: taskId, wait_id: waitCancel.wait.id, reason: '人工解除卡住的等待' });
 check('the user can cancel a waiting wait and record the reason', cancelledByUser.wait.status === 'cancelled' && cancelledByUser.wait.cancelReason.includes('人工解除') && cancelledByUser.wait.cancelledAt, cancelledByUser.wait);
 const cancelAgain = await call('task.cancel_wait', { task_id: taskId, wait_id: waitCancel.wait.id }, agentC);
 check('cancelling an already cancelled wait is idempotent', cancelAgain.already === true);
-const signalAfterCancel = await call('task.define_progress', { task_id: taskId, progress_key: 'never-arrives', progress_title: '迟到进度', owner_session_id: 'session-coord-a' }, agentA);
 const reachedAfterCancel = await call('task.signal_progress', { task_id: taskId, progress_key: 'never-arrives', progress_note: '取消后才到达' }, agentA);
 check('a cancelled wait never wakes even if the progress later arrives', reachedAfterCancel.wakes.length === 0 && promptCalls.length === 4 && signalAfterCancel.signal.id && waitOf((await taskState(taskId)).task, waitCancel.wait.id)?.status === 'cancelled', { reachedAfterCancel, count: promptCalls.length });
 await expectError('a woken wait cannot be cancelled', () => call('task.cancel_wait', { task_id: taskId, wait_id: waitB1.wait.id }, agentB), 'task/wait-already-woken');
@@ -294,6 +295,7 @@ await call('task.signal_progress', { task_id: taskId, progress_key: 'waiter-retr
     retriedByWaiter.woken === true && retriedByWaiter.wait.status === 'woken' && retriedByWaiter.wait.wakeAttempts === 2 && !retriedByWaiter.wait.wakeError,
     retriedByWaiter.wait);
 }
+await call('task.define_progress', { task_id: taskId, progress_key: 'waiter-cancel-origin' }, agentA);
 const waitSelfCancel = await call('task.wait_for', {
   task_id: taskId,
   signals: ['waiter-cancel-origin'],

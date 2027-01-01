@@ -258,18 +258,16 @@ const s2Private = await call(W1, 'session.add_memory', { content: 'S2 私有笔�
 check('second session private note is separate and invisible to first', s2Private.memory?.sessionId === s2 && s2Private.memory.id !== privateNoteId);
 const addCollab = await call(W1, 'task.add_collaborator', { task_id: aTask.task.id, session_id: s2 }, agent1);
 check('executor can add a collaborator, stored on the task', addCollab.task?.collaborators?.some((c) => c.sessionId === s2));
-const collabNote = await call(W1, 'task.add_note', { task_id: aTask.task.id, content: '协作者补充：增加重试边界用例。' }, agent2);
-check('collaborator can append a shared task note', collabNote.note?.authorRole === 'collaborator' && collabNote.note?.authorSessionId === s2);
+await call(W1, 'task.set_delivery', { task_id: aTask.task.id, delivery_mode: 'task_delivery', allowed_actions: ['post_report'] });
+const collabNote = await call(W1, 'task.deliver_report', { task_id: aTask.task.id, report: '协作者补充：增加重试边界用例。' }, agent2);
+check('a collaborator with permission can file a report as a shared task note', collabNote.note?.authorRole === 'collaborator' && collabNote.note?.authorSessionId === s2 && collabNote.note?.source === 'collaborator-report');
 await expectError('collaborator cannot submit task result', () => call(W1, 'task.submit', { id: aTask.task.id, result_summary: '越权提交' }, agent2), 'task/not-executor');
 const ownerBrief = await call(W1, 'session.turn', { messages: [{ id: 'u3', text: '整理一下进展。' }], turn: 3 }, agent1);
 check('owner brief includes task shared notes and task memory context', ownerBrief.brief.includes('协作者补充') && ownerBrief.brief.includes(aTask.task.id), ownerBrief.brief.slice(0, 400));
 const s1Unshared = await call(W1, 'session.add_memory', { content: 'S1 未共享的私有判断：待观察', kind: 'question' }, agent1);
 const s2Brief = await call(W1, 'session.turn', { messages: [{ id: 'us2-2', text: '我这边还需要做什么？' }], turn: 2 }, agent2);
 check('collaborator brief includes shared task notes but not S1 unshared private memory', s2Brief.brief.includes('协作者补充') && !s2Brief.brief.includes('S1 未共享的私有判断'));
-await expectError('fork-like non-executor cannot share another session note', async () => {
-  const collabShare = await call(W1, 'session.add_memory', { content: 'S2 想共享的私有笔记', task_id: aTask.task.id }, agent2);
-  await call(W1, 'session.share_memory', { id: collabShare.memory.id, task_id: aTask.task.id }, agent2);
-  // collaborator is allowed to share OWN note into the task; the negative case is an unrelated session:
+await expectError('an unrelated session cannot share its private note to the task', async () => {
   const unrelated = fakeAgent('session-v4-unrelated');
   await call(W1, 'session.turn', { messages: [{ id: 'unrel', text: '不相关会话' }], turn: 1 }, unrelated);
   const note = await call(W1, 'session.add_memory', { content: '不相关会话的私有笔记', task_id: aTask.task.id }, unrelated);

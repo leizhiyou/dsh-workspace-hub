@@ -351,7 +351,7 @@ check('progress point cards show owner, full condition, evidence, arrival detail
   && /'到达凭据：' \+ \(reachedNote \|\| '未记录'\)/.test(source)
   && /'到达信息：' \+ reachedByLabel \+ ' · ' \+ reachedAtText/.test(source) && /'到达信息：尚未到达'/.test(source)
   && /'归属：' \+ ownerName/.test(source) && /'等待者：' \+ progressWaitersText/.test(source)
-  && /'仅进度点归属会话、执行者或用户可标记到达'/.test(source)
+  && source.includes('协作者还需用户授权，且只能标记归属自己的进度点')
   && /progressActive && signal && !reached/.test(source));
 check('wait cards show conditions, mode, times, attempts, resume hint, failure/cancel/woken semantics and scoped actions',
   /'模式：' \+ modeLabel/.test(source) && /'条件：' \+ progressConditionsText\(wait\)/.test(source)
@@ -364,7 +364,7 @@ check('wait cards show conditions, mode, times, attempts, resume hint, failure/c
   && /satisfied \? h\('button', \{ type: 'button', className: 'wh-btn xs' \+ \(failed \? ' primary' : ''\), disabled: busy, onClick: \(\) => act\('task\.retry_wake'/.test(source)
   && /!task\.archivedAt && \(woken \|\| cancelled\)/.test(source)
   && /'重试唤醒'/.test(source) && /'已投递唤醒后不能重试或取消。'/.test(source) && /'已取消，不能重试。'/.test(source)
-  && /'操作权限：标记到达仅限进度点归属会话、执行者或用户；重试唤醒与取消等待限等待者本人、执行者或用户；已投递唤醒或已取消不能重试。'/.test(source));
+  && source.includes('重试唤醒与取消等待限等待者本人、执行者或用户；已投递唤醒或已取消不能重试。'));
 check('session panel renders a waiting card with retry and cancel actions for the waiting session', /const waitsForMe = collaborationWaitsForSession\(state, sessionId\)/.test(source)
   && /'本会话正在等待（'/.test(source) && /'取消等待'/.test(source) && /'重试唤醒'/.test(source) && /'投递失败：'/.test(source)
   && /等待者本人、执行者或用户可重试唤醒或取消等待/.test(source) && /waitForMe/.test(source) === false);
@@ -986,8 +986,8 @@ const t44Checks = [
   source.includes("function DeliveryDialog({ task, act, onClose })")
     && source.includes("act('task.set_delivery', { id: task.id, delivery_mode: 'task_delivery', allowed_actions: allowed }")
     && source.includes('允许任务内交付')
-    && source.includes('任务内未归集：协作者需在会话回复')
-    && source.includes('只有你（用户）可以明确允许任务内交付'),
+    && source.includes('当前不允许写入：协作者需在会话回复')
+    && source.includes('只有你（用户）可以选择下列动作'),
   source.includes("'collaborator-report': '协作者回传'")
     && source.includes("'manual-transcription': '人工转录'"),
   source.includes("h('b', {}, '双方确认')")
@@ -1001,6 +1001,15 @@ const t44Checks = [
 ];
 check('T-44 delivery authorization dialog exposes only explicit user-granted report/progress actions', t44Checks[0]);
 check('T-44 note source labels cover collaborator reports and manual transcription', t44Checks[1]);
+check('T-60 authorization dialog does not preselect new permissions and explains that combined delivery needs both',
+  source.includes("React.useState(initial.includes('post_report'))") && source.includes("React.useState(initial.includes('mark_progress'))")
+  && source.includes('随报告一起标记时还需要“向本任务贴报告”权限'));
+check('T-60 revoked authorization retains the filed-report indicator rather than implying all reports were unfiled',
+  source.includes("['collaborator-report', 'manual-transcription'].includes(taskNoteSource(note))")
+  && source.includes("hasFiledReport ? '此前已归集，可回查' : '任务内未归集'"));
+check('T-60 session panel keeps private memory sharing scoped to the active executor role and a non-archived task',
+  source.includes("!task.archivedAt && role === 'executor' && !m.sharedToTaskId")
+  && source.includes('协作者不能直接共享私有笔记'));
 check('T-44 consensus UI shows current draft state, draft rotation and user-facing boundaries', t44Checks[2]);
 check('T-44 review detail exposes executor self-withdraw with clear consequences', t44Checks[3]);
 

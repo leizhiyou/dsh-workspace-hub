@@ -473,6 +473,13 @@ export function installSharedActions(HubService) {
       return result.agent;
     },
 
+    sessionRoleInTask(task, sessionId) {
+      if (!task || !sessionId) return null;
+      if (task.executor?.sessionId === sessionId) return 'executor';
+      if (Array.isArray(task.collaborators) && task.collaborators.some((item) => item?.sessionId === sessionId)) return 'collaborator';
+      return null;
+    },
+
     assertExecutor(c, task, what = '这个操作') {
       if (!c.agent) return;
       if (!task.executor?.sessionId) {
@@ -480,6 +487,58 @@ export function installSharedActions(HubService) {
       }
       if (task.executor.sessionId !== c.agent.id) {
         throw new HubError(`任务 ${task.id} 的执行者是 ${task.executor.label || task.executor.sessionId}；当前会话不是执行者，不能${what}。`, 'task/not-executor', 403);
+      }
+    },
+
+    assertTaskAssignmentAllowed(c, task) {
+      if (this.sessionRoleInTask(task, c.agent?.id) === 'collaborator') {
+        throw new HubError('协作者不能接取或改派正在协作的任务；交付授权不会授予执行权。', 'task/assignment-forbidden', 403);
+      }
+    },
+
+    // Run against locked, current task state before writing notes, signals or wake records.
+    // The actor comes from the Host context, never from the payload's source/owner fields.
+    assertTaskCollaborationWrite(c, task, action, { progressKey, progressTitle } = {}) {
+      const role = c.agent ? this.sessionRoleInTask(task, c.agent.id) : (c.actor?.kind === 'user' ? 'user' : null);
+      const managesTask = role === 'executor' || role === 'user';
+      switch (action) {
+        case 'add_note':
+        case 'share_memory':
+          if (!managesTask) {
+            throw new HubError('只有执行者或用户可以补充共享笔记或共享执行会话的私有记忆。协作者请在会话回复，或在获准贴报告后用 deliver_report 回传。', 'task/note-forbidden', 403);
+          }
+          return { role };
+        case 'post_report':
+          if (!managesTask) {
+            if (role !== 'collaborator') throw new HubError('只有已接受的协作者可以回传报告；人工转录限执行者或用户。', 'task/report-forbidden', 403);
+            if (!this.taskDeliveryInfo(task).canPostReport) {
+              throw new HubError('本次报告未归集：用户尚未授权“向本任务贴报告”；请在会话回复。', 'task/delivery-not-authorized', 403);
+            }
+          }
+          return { role };
+        case 'define_progress':
+          if (!managesTask) throw new HubError('只有执行者或用户可以定义协作进度点和指定归属会话。', 'task/progress-forbidden', 403);
+          return { role };
+        case 'mark_progress': {
+          const signal = Array.isArray(task.collaborationSignals)
+            ? task.collaborationSignals.find((item) => item?.key === progressKey)
+            : undefined;
+          if (!managesTask) {
+            if (role !== 'collaborator') throw new HubError('只有执行者、已接受协作者或用户可以标记进度到达。', 'task/progress-forbidden', 403);
+            if (!this.taskDeliveryInfo(task).canMarkProgress) {
+              throw new HubError('用户未授权“标记指定进度点”；未保存进度或附带的报告。', 'task/progress-mark-not-authorized', 403);
+            }
+            if (!signal || signal.ownerSessionId !== c.agent.id) {
+              throw new HubError('协作者只能标记已存在且归属当前会话的进度点；请由执行者或用户定义并指定归属。', 'task/progress-forbidden', 403);
+            }
+            if (progressTitle && progressTitle !== signal.title) {
+              throw new HubError('标记进度的授权不允许协作者修改进度点标题。', 'task/progress-forbidden', 403);
+            }
+          }
+          return { role, signal };
+        }
+        default:
+          throw new Error(`Unknown collaboration write action: ${action}`);
       }
     },
 

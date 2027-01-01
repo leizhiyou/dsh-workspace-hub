@@ -3545,8 +3545,8 @@ window.__ModuleLoader__.load({
     function DeliveryDialog({ task, act, onClose }) {
       const current = task.delivery || {};
       const initial = asArray(current.allowedActions);
-      const [postReport, setPostReport] = React.useState(initial.length ? initial.includes('post_report') : true);
-      const [markProgress, setMarkProgress] = React.useState(initial.length ? initial.includes('mark_progress') : true);
+      const [postReport, setPostReport] = React.useState(initial.includes('post_report'));
+      const [markProgress, setMarkProgress] = React.useState(initial.includes('mark_progress'));
       const [working, setWorking] = React.useState(false);
       const [error, setError] = React.useState('');
       const workingRef = React.useRef(false);
@@ -3578,14 +3578,14 @@ window.__ModuleLoader__.load({
           h('button', { key: 'ok', type: 'button', className: 'wh-btn primary', onClick: submit, disabled: working }, working ? '保存中…' : '保存授权'),
         ],
       },
-        h('div', { className: 'wh-dialog-text' }, '默认只读：协作者只能在会话回复。只有你（用户）可以明确允许任务内交付，而且授权只覆盖下面勾选的具体动作；执行者或协作者不能替你扩大授权。'),
+        h('div', { className: 'wh-dialog-text' }, '接受协同不授予写入权限。只有你（用户）可以选择下列动作；授权不包含直接添加共享笔记、共享私记、提交结果或改派任务。'),
         h('label', { className: 'wh-checkline' },
           h('input', { type: 'checkbox', checked: postReport, 'data-autofocus': true, onChange: (e) => setPostReport(e.target.checked) }),
           h('span', {}, '向本任务贴报告：允许已接受协作者用 deliver_report 把报告保存为任务共享笔记（仍不能提交结果或改变任务状态）'),
         ),
         h('label', { className: 'wh-checkline' },
           h('input', { type: 'checkbox', checked: markProgress, onChange: (e) => setMarkProgress(e.target.checked) }),
-          h('span', {}, '标记指定进度点：允许协作者在回传报告时标记指定 progress_key，并按仍有效的等待条件最多投递一次唤醒；没有等待只返回回执'),
+          h('span', {}, '标记指定进度点：允许协作者直接标记已存在且归属自己的进度点。随报告一起标记时还需要“向本任务贴报告”权限。'),
         ),
         error ? h('div', { className: 'wh-form-err' }, error) : null,
       );
@@ -4812,6 +4812,7 @@ window.__ModuleLoader__.load({
       const flow = taskFlowInfo(task);
       const flowVisible = !!flow && taskFlowActiveForHint(task);
       const delivery = task.delivery || { mode: 'read_only', modeLabel: '只读（在会话回复）', allowedActions: [], allowedActionLabels: [], isExplicit: false };
+      const hasFiledReport = taskNotes.some((note) => ['collaborator-report', 'manual-transcription'].includes(taskNoteSource(note)));
       const consensus = task.consensus || { required: false, draft: null, reviews: [], latestReviews: [], state: 'not_required', stateLabel: '普通流程（无需双方确认）', ready: true };
       const dispatchMode = state.dispatchMode || 'suggest';
       const dispatchModeLabel = DISPATCH_MODE_LABELS[dispatchMode] || dispatchMode;
@@ -4963,7 +4964,7 @@ window.__ModuleLoader__.load({
                 progressActive && signal && !reached
                   ? h('div', { className: 'wh-collab-row-actions' },
                       h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => act('task.signal_progress', { task_id: task.id, progress_key: signal.key }, '已标记进度到达') }, '标记到达（用户）'),
-                      h('span', { className: 'wh-collab-perm-hint' }, '仅进度点归属会话、执行者或用户可标记到达'),
+                      h('span', { className: 'wh-collab-perm-hint' }, '执行者和用户可标记；协作者还需用户授权，且只能标记归属自己的进度点。'),
                     )
                   : h('div', { className: 'wh-collab-row-meta wh-collab-perm-hint' }, reached ? '已到达，只读。' : '仅活动任务可标记到达。'),
               );
@@ -4978,7 +4979,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'wh-wait-counts' }, '等待中 ' + waitCounts.waiting + ' · 待投递 ' + waitCounts.pending + ' · 投递失败 ' + waitCounts.failed + ' · 已投递唤醒 ' + waitCounts.woken + ' · 已取消 ' + waitCounts.cancelled),
               h('span', { style: { marginLeft: 'auto' } }, '空闲等待不消耗 token；不自动超时，卡住时由人工标记到达、重试或取消'),
             ),
-            h('div', { className: 'wh-form-note wh-collab-perm-note' }, '操作权限：标记到达仅限进度点归属会话、执行者或用户；重试唤醒与取消等待限等待者本人、执行者或用户；已投递唤醒或已取消不能重试。'),
+            h('div', { className: 'wh-form-note wh-collab-perm-note' }, '重试唤醒与取消等待限等待者本人、执行者或用户；已投递唤醒或已取消不能重试。'),
             h('div', { className: 'wh-collab-list' }, visibleProgressWaits.slice(0, 12).map((wait, index) => {
               const info = collabWaitStatusInfo(wait);
               const waiting = wait.status === 'waiting';
@@ -5053,7 +5054,7 @@ window.__ModuleLoader__.load({
       const collabSection = h('section', { key: 'collab', id: 'wh-task-notes', tabIndex: -1, className: 'wh-sec wh-collab-sec' },
         h('div', { className: 'wh-sec-head' },
           h('h3', { className: 'wh-sec-title' }, '协同与共享笔记'),
-          h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '一个执行者 · 被邀请方接受后才可见共享内容 · 协作者只能补笔记'),
+          h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '接受协同后可读共享内容 · 任务内交付须由用户另行授权'),
         ),
         h('div', { className: 'wh-delivery-box' },
           h('div', { className: 'wh-delivery-row' },
@@ -5061,7 +5062,10 @@ window.__ModuleLoader__.load({
             h('span', {}, delivery.modeLabel),
             delivery.mode === 'task_delivery'
               ? h('span', { className: 'wh-muted' }, '已允许：' + asArray(delivery.allowedActionLabels).join('、'))
-              : h('span', { className: 'wh-muted' }, '任务内未归集：协作者需在会话回复'),
+              : h('span', { className: 'wh-muted' }, '当前不允许写入：协作者需在会话回复'),
+            !delivery.canPostReport
+              ? h('span', { className: 'wh-muted' }, hasFiledReport ? '此前已归集，可回查' : '任务内未归集')
+              : null,
             delivery.isExplicit && delivery.grantedAt
               ? h('span', { className: 'wh-muted', style: { fontSize: '10px' } }, (delivery.grantedBy && delivery.grantedBy.label ? delivery.grantedBy.label + ' · ' : '') + fmtDateTime(delivery.grantedAt))
               : null,
@@ -5185,7 +5189,7 @@ window.__ModuleLoader__.load({
           : h('div', { className: 'wh-form-note', style: { marginTop: '8px' } }, '当前没有可新邀请的会话；待回复邀请与协作者已列在上方，不会重复出现。'),
         h('div', { className: 'wh-collab-notes' },
           taskNotes.length === 0
-            ? h('div', { className: 'wh-form-note' }, '暂无任务共享笔记。执行者或协作者可在关键节点主动写入（进展 / 发现 / 决定 / 待办），也可以在这里以用户身份补充。可见 / 已确认的笔记会汇入任务记忆；提交时若没有可见笔记，会自动生成“结果与交接”兜底。')
+            ? h('div', { className: 'wh-form-note' }, '暂无任务共享笔记。执行者或用户可直接补充；协作者获准贴报告后须用 deliver_report 回传。可见或已确认的笔记会汇入任务记忆；提交时若没有可见笔记，会自动生成“结果与交接”兜底。')
             : taskNotes.map((n) => {
                 const visibility = taskNoteVisibility(n);
                 const visInfo = TASK_NOTE_VIS[visibility] || TASK_NOTE_VIS.visible;
@@ -10887,7 +10891,10 @@ window.__ModuleLoader__.load({
       const v4MemoryCards = v4MemoriesShown.map((m) => {
         const task = m.targetTaskId ? idx.taskMap.get(m.targetTaskId) : null;
         const role = m.targetTaskId ? taskRoleFor(m.targetTaskId) : null;
-        const canShare = !!(m.targetTaskId && role && !m.sharedToTaskId);
+        const canShare = !!(task && !task.archivedAt && role === 'executor' && !m.sharedToTaskId);
+        const shareRestriction = m.targetTaskId && !m.sharedToTaskId && !canShare
+          ? (task?.archivedAt ? '任务已归档，不能新增共享' : role === 'collaborator' ? '协作者不能直接共享私有笔记' : '只读引用 / Fork 不能共享')
+          : '';
         const proposal = sessionMemoryProposalState(m, state);
         return h(SessionMemoryCard, {
           key: m.id,
@@ -10907,7 +10914,7 @@ window.__ModuleLoader__.load({
             proposal
               ? h('button', { key: 'view-memory', type: 'button', className: 'wh-btn xs', disabled: busy, title: '在记忆页查看项目记忆当前状态', onClick: () => jumpMemory(proposal.id) }, '查看项目记忆')
               : h('button', { key: 'propose', type: 'button', className: 'wh-btn xs', disabled: busy, title: '先打开可编辑的候选确认页', onClick: () => openProposeSessionNote(m) }, '提议为项目记忆'),
-            (m.targetTaskId && !role && !m.sharedToTaskId) ? h('span', { key: 'readonly', className: 'wh-v4-em' }, '只读引用 / Fork 不能共享') : null,
+            shareRestriction ? h('span', { key: 'readonly', className: 'wh-v4-em' }, shareRestriction) : null,
           ],
         });
       });
@@ -10940,7 +10947,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'wh-btn xs', disabled: busy || !workspaceId, onClick: openPrivateModal }, '＋ 私有笔记'),
           v4Record && !v4Record.ignored ? h('button', { type: 'button', className: 'wh-btn xs ghost', disabled: busy, onClick: ignoreThisSession }, '不跟踪') : null,
         ),
-        h('div', { className: 'wh-v4-note' }, h('b', {}, '边界：'), '同一会话可关联多个任务；只有一个当前执行者，协作者可补共享笔记但不能提交结果。Fork 继承私有记忆可写副本与只读任务关联，不继承执行权。'),
+        h('div', { className: 'wh-v4-note' }, h('b', {}, '边界：'), '协作者可阅读任务共享内容；在任务内回传报告、标记进度须由用户另行授权。Fork 继承私有记忆可写副本与只读任务关联，不继承执行权。'),
       );
       const v4MemoryNode = h('div', { className: 'wh-v4-block' },
         h('div', { className: 'wh-v4-head', style: { marginTop: '10px' } },

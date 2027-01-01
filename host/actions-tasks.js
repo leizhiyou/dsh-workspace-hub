@@ -367,6 +367,7 @@ export function installTaskActions(HubService) {
       const state = c.state;
       const p = c.payload;
       const task = this.requireTask(state, p.id || p.task_id);
+      this.assertTaskAssignmentAllowed(c, task);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
       if (!['unclaimed', 'assigned', 'failed'].includes(task.status)) {
         throw new HubError(`只有待认领、已分派或失败的任务可以加入队列；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
@@ -795,6 +796,7 @@ export function installTaskActions(HubService) {
       const state = c.state;
       const p = c.payload;
       const task = this.requireTask(state, p.id);
+      this.assertTaskAssignmentAllowed(c, task);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
       const sessionId = c.agent?.id || clean(p.session_id) || c.sessionId;
       if (!sessionId) throw new HubError('认领任务需要会话身份（session_id）', 'task/session-required', 400);
@@ -886,6 +888,7 @@ export function installTaskActions(HubService) {
       const state = c.state;
       const p = c.payload;
       const task = this.requireTask(state, p.id);
+      this.assertTaskAssignmentAllowed(c, task);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
       if (['done', 'cancelled'].includes(task.status)) {
         throw new HubError(`任务已处于「${TASK_STATUS_LABELS[task.status]}」；请先重新打开或重试。`, 'task/invalid-state', 400);
@@ -955,6 +958,7 @@ export function installTaskActions(HubService) {
       const state = c.state;
       const p = c.payload;
       const task = this.requireTask(state, p.id);
+      this.assertTaskAssignmentAllowed(c, task);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
       if (task.status !== 'unclaimed' && task.status !== 'assigned') {
         throw new HubError(`只有待认领或已分派的任务可以新建独立会话派发；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
@@ -1065,6 +1069,7 @@ export function installTaskActions(HubService) {
       const state = c.state;
       const p = c.payload;
       const task = this.requireTask(state, p.id);
+      this.assertTaskAssignmentAllowed(c, task);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
       if (task.status !== 'unclaimed' && task.status !== 'assigned') {
         throw new HubError(`只有待认领或已分派的任务可以派给子代理；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
@@ -1139,6 +1144,7 @@ export function installTaskActions(HubService) {
       const state = c.state;
       const p = c.payload;
       const task = this.requireTask(state, p.id);
+      this.assertTaskAssignmentAllowed(c, task);
       const host = this.requireTask(state, p.host_task_id);
       if (task.id === host.id) throw new HubError('任务不能并入自己', 'task/attach-self', 400);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
@@ -1195,6 +1201,7 @@ export function installTaskActions(HubService) {
     async releaseTask(c) {
       const state = c.state;
       const task = this.requireTask(state, c.payload.id);
+      this.assertTaskAssignmentAllowed(c, task);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
       if (task.status !== 'assigned') {
         throw new HubError(`只有已分派·待接取的任务可以退回认领池；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
@@ -1327,22 +1334,25 @@ export function installTaskActions(HubService) {
       const p = c.payload;
       const task = this.requireTask(state, p.task_id || p.id);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复再修改交付授权', 'task/archived', 400);
-      const mode = clean(p.delivery_mode || p.mode).toLowerCase();
-      if (!TASK_DELIVERY_MODES[mode]) throw new HubError('交付方式只能是 read_only（只读，在会话回复）或 task_delivery（任务内交付）', 'task/delivery-invalid', 400);
-      if (mode === 'task_delivery' && c.agent) {
+      const mode = has(p, 'delivery_mode') ? p.delivery_mode : p.mode;
+      if (typeof mode !== 'string' || !has(TASK_DELIVERY_MODES, mode) || (has(p, 'mode') && p.mode !== mode)) {
+        throw new HubError('交付方式只能是 read_only（只读，在会话回复）或 task_delivery（任务内交付）', 'task/delivery-invalid', 400);
+      }
+      const isUser = !c.agent && c.actor?.kind === 'user';
+      if (mode === 'task_delivery' && !isUser) {
         throw new HubError('只有用户可明确允许任务内交付；执行者或协作者不能替用户扩大授权。', 'task/delivery-needs-user', 403);
       }
-      if (mode === 'read_only') this.assertExecutor(c, task, '设置只读交付');
-      let allowedActions = [];
-      if (mode === 'task_delivery') {
-        const rawActions = Array.isArray(p.allowed_actions)
-          ? p.allowed_actions
-          : (typeof p.allowed_actions === 'string' ? p.allowed_actions.split(/[\s,，;；]+/) : []);
-        allowedActions = [...new Set(rawActions.map((a) => clean(a)).filter(Boolean))];
-        if (allowedActions.length === 0) throw new HubError('任务内交付需要明确选择允许的具体动作：post_report（向本任务贴报告）、mark_progress（标记指定进度点）', 'task/delivery-actions-required', 400);
-        const invalid = allowedActions.filter((a) => !TASK_DELIVERY_ACTIONS[a]);
-        if (invalid.length) throw new HubError(`未知的交付动作：${invalid.join('、')}；可选：${Object.keys(TASK_DELIVERY_ACTIONS).join(' / ')}`, 'task/delivery-action-invalid', 400);
+      if (mode === 'read_only') {
+        if (!isUser && !c.agent?.id) throw new HubError('只有执行者或用户可以设为只读交付。', 'task/delivery-forbidden', 403);
+        this.assertExecutor(c, task, '设置只读交付');
       }
+      const rawActions = has(p, 'allowed_actions') ? p.allowed_actions : [];
+      if (!Array.isArray(rawActions) || [...rawActions].some((action) => typeof action !== 'string' || !has(TASK_DELIVERY_ACTIONS, action))) {
+        throw new HubError('允许动作必须是仅包含 post_report、mark_progress 的数组。', 'task/delivery-action-invalid', 400);
+      }
+      if (mode === 'read_only' && rawActions.length > 0) throw new HubError('只读交付不得同时授予动作。', 'task/delivery-action-invalid', 400);
+      if (mode === 'task_delivery' && rawActions.length === 0) throw new HubError('任务内交付需要明确选择 post_report 或 mark_progress。', 'task/delivery-actions-required', 400);
+      const allowedActions = [...new Set(rawActions)];
       const now = nowIso();
       task.delivery = {
         mode,
@@ -1377,30 +1387,27 @@ export function installTaskActions(HubService) {
       const content = clean(p.report ?? p.content);
       if (!content) throw new HubError('回传报告内容不能为空（report）', 'task/report-required', 400);
       if (content.length > 8000) throw new HubError('回传报告过长（最多 8000 字）', 'task/report-too-long', 400);
+      const { role } = this.assertTaskCollaborationWrite(c, task, 'post_report');
       const agentId = c.agent?.id || null;
-      let role = agentId ? this.sessionRoleInTask(task, agentId) : 'user';
       const reportedSessionId = clean(p.reported_session_id);
-      const isManual = !agentId || Boolean(reportedSessionId) || role === 'executor';
-      const progressKey = (p.progress_key || '').trim();
-      const delivery = this.taskDeliveryInfo(task);
-      if (!isManual) {
-        if (role !== 'collaborator') throw new HubError('只有该任务的协作者可以回传复核报告', 'task/report-forbidden', 403);
-        if (delivery.mode !== 'task_delivery' || !delivery.canPostReport) {
-          throw new HubError('任务内未归集：当前为只读交付，协作者应在会话回复；需要用户明确允许“向本任务贴报告”后才可回传。', 'task/delivery-not-authorized', 403);
-        }
-        if (progressKey && !delivery.canMarkProgress) {
-          throw new HubError('用户未授权“标记指定进度点”；报告不能被保存，也不能触发唤醒。', 'task/progress-mark-not-authorized', 403);
-        }
-      } else {
-        if (agentId) {
-          if (role !== 'executor') throw new HubError('只有执行者或用户可以人工转录协作者报告', 'task/report-forbidden', 403);
-          if (!reportedSessionId) throw new HubError('人工转录必须填写来源会话（reported_session_id）并注明转录人', 'task/report-source-required', 400);
-        } else if (!reportedSessionId) {
-          throw new HubError('人工转录必须填写来源会话（reported_session_id）并注明转录人', 'task/report-source-required', 400);
-        }
+      const isManual = role !== 'collaborator';
+      if (isManual && !reportedSessionId) {
+        throw new HubError('人工转录必须填写来源会话（reported_session_id）并注明转录人', 'task/report-source-required', 400);
       }
-      if (progressKey && !['assigned', 'in_progress', 'blocked'].includes(task.status)) {
-        throw new HubError('只有进行中的协同任务可以标记进度点；待验收或终态任务不登记进度。', 'task/progress-inactive', 400);
+      if (!isManual && (reportedSessionId || clean(p.reported_from_label))) {
+        throw new HubError('只有执行者或用户可以人工转录协作者报告。协作者回传会记录当前会话为来源。', 'task/report-forbidden', 403);
+      }
+      if (p.progress_key !== undefined && typeof p.progress_key !== 'string') {
+        throw new HubError('进度点标识（progress_key）必须是字符串。', 'task/progress-key-required', 400);
+      }
+      const progressKey = this.progressKeyOf(p.progress_key);
+      const progressTitle = clean(p.progress_title || p.title).slice(0, 120);
+      let signal;
+      if (progressKey) {
+        if (!['assigned', 'in_progress', 'blocked'].includes(task.status)) {
+          throw new HubError('只有进行中的协同任务可以标记进度点；待验收或终态任务不登记进度。', 'task/progress-inactive', 400);
+        }
+        ({ signal } = this.assertTaskCollaborationWrite(c, task, 'mark_progress', { progressKey, progressTitle }));
       }
       const now = nowIso();
       const actor = c.actor || c.agent || { kind: 'user', label: '你' };
@@ -1411,7 +1418,7 @@ export function installTaskActions(HubService) {
         note = this.appendTaskNoteRecord(state, {
           task,
           authorSessionId: agentId || null,
-          authorRole: agentId ? 'executor' : 'user',
+          authorRole: role,
           content,
           actor,
           source: 'manual-transcription',
@@ -1439,9 +1446,6 @@ export function installTaskActions(HubService) {
       let satisfied = [];
       if (progressKey) {
         this.ensureTaskProgressLists(task);
-        const key = this.progressKeyOf(progressKey);
-        if (!key) throw new HubError('进度点标识无效', 'task/progress-key-required', 400);
-        let signal = task.collaborationSignals.find((item) => item.key === key);
         if (signal && signal.status === 'reached') {
           progressAlreadyReached = true;
         } else {
@@ -1449,10 +1453,10 @@ export function installTaskActions(HubService) {
             signal = {
               id: store.nextId(state, 'SG'),
               taskId: task.id,
-              key,
-              title: clean(p.progress_title || p.title).slice(0, 120) || key,
+              key: progressKey,
+              title: progressTitle || progressKey,
               description: clean(p.progress_description || p.description).slice(0, 1000),
-              ownerSessionId: isManual ? null : agentId,
+              ownerSessionId: null,
               createdBy: agentId || 'user',
               createdByLabel: actor.label || '',
               status: 'pending',
@@ -1511,7 +1515,7 @@ export function installTaskActions(HubService) {
           action: 'progress-reached',
           level: 'key',
           label: '任务 · 进度到达',
-          title: `${task.id} 进度点「${task.collaborationSignals.find((s) => s.key === progressKey).title}」已到达`,
+          title: `${task.id} 进度点「${signal.title}」已到达`,
           description: `${isManual ? '人工转录报告' : '协作者回传报告'} ${note.id}${progressKey ? `；标记：${progressKey}` : ''}${satisfied.length ? `；满足等待 ${satisfied.map((w) => w.id).join('、')}` : '；当前没有等待，不需要唤醒'}`,
           taskId: task.id,
           sessionId: agentId || undefined,
@@ -1580,8 +1584,8 @@ export function installTaskActions(HubService) {
       const info = this.taskConsensusInfo(task);
       if (!info.required) throw new HubError('任务未要求双方确认，无需登记共识复核。', 'task/consensus-not-required', 400);
       if (!info.draft) throw new HubError('尚未建立当前稿，无法登记复核意见。', 'task/consensus-no-draft', 400);
-      const decision = clean(p.decision).toLowerCase();
-      if (!CONSENSUS_DECISIONS[decision]) throw new HubError('复核结论只能是 agree（同意）或 changes_requested（要求修改）', 'task/consensus-decision-invalid', 400);
+      const decision = p.decision;
+      if (typeof decision !== 'string' || !has(CONSENSUS_DECISIONS, decision)) throw new HubError('复核结论只能是 agree（同意）或 changes_requested（要求修改）', 'task/consensus-decision-invalid', 400);
       const comment = clean(p.comment || p.note).slice(0, 2000);
       if (decision === 'changes_requested' && !comment) throw new HubError('要求修改需要填写意见（comment）', 'task/consensus-comment-required', 400);
       const now = nowIso();
@@ -2057,6 +2061,7 @@ export function installTaskActions(HubService) {
       const state = c.state;
       const p = c.payload;
       const task = this.requireTask(state, p.id);
+      this.assertTaskAssignmentAllowed(c, task);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复再重新打开', 'task/archived', 400);
       if (!['done', 'cancelled', 'failed'].includes(task.status)) {
         throw new HubError(`任务当前是「${TASK_STATUS_LABELS[task.status]}」，不需要重新打开。`, 'task/invalid-state', 400);
@@ -2204,6 +2209,7 @@ export function installTaskActions(HubService) {
     async retryTask(c) {
       const state = c.state;
       const task = this.requireTask(state, c.payload.id);
+      this.assertTaskAssignmentAllowed(c, task);
       if (task.status !== 'failed') throw new HubError('只有失败的任务可以重试', 'task/invalid-state', 400);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
       const now = nowIso();

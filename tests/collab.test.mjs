@@ -159,7 +159,7 @@ check('system prompt explains invitation visibility, autonomous accept-or-declin
   && promptSource.includes('无需等待用户在界面点击') && promptSource.includes('accept_invite') && promptSource.includes('decline_invite')
   && promptSource.includes('任务级只读协作授权') && promptSource.includes('不代表用户验收')
   && promptSource.includes('不要只向用户询问是否接受')
-  && promptSource.includes('协同权限') && promptSource.includes('不能提交结果'));
+  && promptSource.includes('协同权限') && promptSource.includes('不授予任务内交付、提交、验收或改派权限'));
 
 // ---------------------------------------------------------------- invite with executor: no leak before accept
 const invite1 = await call('task.invite_collaborator', { task_id: t1, session_id: 'session-collab-s2', reason: '需要一起核对导出日志与测试边界' }, agent1);
@@ -175,6 +175,7 @@ check('invitation notification lets the invitee session analyze and choose accep
   && inviteNotice.includes('自主选择：接受') && inviteNotice.includes('或拒绝')
   && inviteNotice.includes('无需等待用户在界面点击')
   && inviteNotice.includes('任务级只读协作授权') && inviteNotice.includes('不代表用户验收')
+  && inviteNotice.includes('任务内回传报告和标记进度需要用户另行明确授权')
   && inviteNotice.includes('不会修改代码、提交结果或改变任务状态')
   && inviteNotice.includes(`hub_task action=accept_invite task_id=${t1} invite_id=${inv1.id}`)
   && inviteNotice.includes(`hub_task action=decline_invite task_id=${t1} invite_id=${inv1.id} reason="原因"`)
@@ -215,7 +216,7 @@ const candAfterInvite = await call('task.collaboration_candidates', { task_id: t
 check('a pending invitee is shown as invited, not as an available duplicate', candAfterInvite.candidates.find((c) => c.sessionId === 'session-collab-s2')?.status === 'invited' && candAfterInvite.candidates.find((c) => c.sessionId === 'session-collab-s2')?.inviteId === inv1.id, candAfterInvite.candidates);
 await expectError('another session cannot accept an invitation addressed elsewhere', () => call('task.accept_invite', { task_id: t1, invite_id: inv1.id }, agent3), 'task/invite-forbidden');
 
-// ---------------------------------------------------------------- accept: read shared content, add notes, cannot submit
+// ---------------------------------------------------------------- accept: read shared content; notes and submission are separate permissions
 const accepted = await call('task.accept_invite', { task_id: t1, invite_id: inv1.id }, agent2);
 check('the invitee can accept and becomes a collaborator with invite provenance', accepted.invite?.status === 'accepted' && accepted.task?.collaborators?.some((c) => c.sessionId === 'session-collab-s2' && c.mode === 'invite' && c.inviteId === inv1.id), accepted);
 const acceptedTaskView = await service.board(agent2, { view: 'task', id: t1 });
@@ -223,8 +224,8 @@ const acceptedTaskMemoryView = await service.board(agent2, { view: 'memory', id:
 check('after accepting, the collaborator regains the full task view and task memory', acceptedTaskView.restricted !== true && JSON.stringify(acceptedTaskView).includes('SECRET-NOTE-T1') && JSON.stringify(acceptedTaskMemoryView).includes('SECRET-TASK-MEMORY-T1'), { acceptedTaskView, acceptedTaskMemoryView });
 const acceptedBrief = await call('session.turn', { messages: [{ id: 'm-s2-accepted', text: '接受后我该做什么？' }], turn: 3 }, agent2);
 check('after accepting, the collaborator can see shared notes and task memory', acceptedBrief.brief.includes('SECRET-NOTE-T1') && acceptedBrief.brief.includes('SECRET-TASK-MEMORY-T1') && !acceptedBrief.brief.includes('待回复的协同邀请'), acceptedBrief.brief);
-const collabNote = await call('task.add_note', { task_id: t1, content: '协作者补充：测试边界已核对。' }, agent2);
-check('an accepted collaborator can add a shared note', collabNote.note?.authorRole === 'collaborator' && collabNote.note?.authorSessionId === 'session-collab-s2', collabNote);
+await expectError('accepting an invitation alone does not grant note writing',
+  () => call('task.add_note', { task_id: t1, content: '测试边界已核对。' }, agent2), 'task/note-forbidden');
 await expectError('a collaborator still cannot submit the task result', () => call('task.submit', { id: t1, result_summary: '越权提交' }, agent2), 'task/not-executor');
 const candAfterAccept = await call('task.collaboration_candidates', { task_id: t1 }, agent1);
 check('an accepted collaborator is no longer a candidate', !candAfterAccept.candidates.some((c) => c.sessionId === 'session-collab-s2'));

@@ -1075,10 +1075,13 @@ export class HubService {
 
   taskDeliveryInfo(task) {
     const raw = task.delivery && typeof task.delivery === 'object' ? task.delivery : null;
-    const mode = raw && raw.mode === 'task_delivery' ? 'task_delivery' : 'read_only';
-    const allowedActions = mode === 'task_delivery' && raw && Array.isArray(raw.allowedActions)
-      ? [...new Set(raw.allowedActions)].filter((a) => TASK_DELIVERY_ACTIONS[a])
-      : [];
+    // Only a complete user grant is effective. Invalid historical data remains stored as-is.
+    const actions = Array.isArray(raw?.allowedActions) ? [...new Set(raw.allowedActions)] : [];
+    const hasUserGrant = raw?.mode === 'task_delivery' && raw.grantedBy?.sessionId === null
+      && typeof raw.grantedAt === 'string' && Boolean(raw.grantedAt)
+      && actions.length > 0 && actions.every((action) => typeof action === 'string' && has(TASK_DELIVERY_ACTIONS, action));
+    const mode = hasUserGrant ? 'task_delivery' : 'read_only';
+    const allowedActions = hasUserGrant ? actions : [];
     return {
       mode,
       modeLabel: TASK_DELIVERY_MODES[mode] || mode,
@@ -1111,7 +1114,7 @@ export class HubService {
         draftId: r.draftId,
         draftVersion: r.draftVersion,
         decision: r.decision,
-        decisionLabel: CONSENSUS_DECISIONS[r.decision] || r.decision,
+        decisionLabel: has(CONSENSUS_DECISIONS, r.decision) ? CONSENSUS_DECISIONS[r.decision] : r.decision,
         comment: r.comment || '',
         reviewerSessionId: r.reviewerSessionId || null,
         reviewerLabel: r.reviewerLabel || '',

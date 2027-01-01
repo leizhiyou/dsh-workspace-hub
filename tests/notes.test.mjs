@@ -95,6 +95,16 @@ const addCollaborators = async (taskId) => {
   await call('task.add_collaborator', { task_id: taskId, session_id: 'session-notes-s2' }, agent1);
   await call('task.add_collaborator', { task_id: taskId, session_id: 'session-notes-s3' }, agent1);
 };
+const grantReport = (taskId) => call('task.set_delivery', { task_id: taskId, delivery_mode: 'task_delivery', allowed_actions: ['post_report'] });
+// Model historical reviewer notes without exposing a new way to write them.
+const legacyCollaboratorNote = async (taskId, content, needsConfirmation = false) => {
+  const { note } = await call('task.add_note', { task_id: taskId, content, needs_confirmation: needsConfirmation }, agent1);
+  const legacy = await store.loadState(W.id);
+  const row = legacy.taskNotes.find((item) => item.id === note.id);
+  Object.assign(row, { source: 'collaborator', authorRole: 'collaborator', authorSessionId: agent2.id, authorLabel: '原协作者' });
+  await store.saveState(legacy);
+  return row;
+};
 const submit = (taskId) => call('task.submit', {
   id: taskId,
   result_summary: '完成任务并验证了主流程。补充了交接说明。',
@@ -108,13 +118,15 @@ const submit = (taskId) => call('task.submit', {
 const t1 = await makeTask('共享笔记元数据与审核');
 await addCollaborators(t1);
 const aiNote = (await call('task.add_note', { task_id: t1, content: '## 进展\n1. 执行者写了一条进展。' }, agent1)).note;
-const collabNote = (await call('task.add_note', { task_id: t1, content: '## 发现\n1. 协作者补充了一条发现。' }, agent2)).note;
-const pendingNote = (await call('task.add_note', { task_id: t1, content: 'SECRET-PENDING-T1：这条待确认笔记不应给其他协作者。', needs_confirmation: true }, agent2)).note;
+await grantReport(t1);
+const collabNote = (await call('task.deliver_report', { task_id: t1, report: '## 发现\n1. 协作者回传了一条发现。' }, agent2)).note;
+const pendingNote = await legacyCollaboratorNote(t1, 'SECRET-PENDING-T1：这条待确认笔记不应给其他协作者。', true);
+await call('task.set_delivery', { task_id: t1, delivery_mode: 'read_only' });
 const userNote = (await call('task.add_note', { task_id: t1, content: '用户补充：公开可见的用户笔记。' })).note;
-check('executor and collaborator notes default to visible with AI/collaborator sources', aiNote.visibility === 'visible' && aiNote.source === 'ai' && aiNote.authorRole === 'executor' && aiNote.auto === false
-  && collabNote.visibility === 'visible' && collabNote.source === 'collaborator' && collabNote.authorRole === 'collaborator');
+check('executor and authorized collaborator reports remain visible with their respective sources after revocation', aiNote.visibility === 'visible' && aiNote.source === 'ai' && aiNote.authorRole === 'executor' && aiNote.auto === false
+  && collabNote.visibility === 'visible' && collabNote.source === 'collaborator-report' && collabNote.authorRole === 'collaborator');
 check('a user-written note records the user source', userNote.visibility === 'visible' && userNote.source === 'user' && userNote.authorRole === 'user');
-check('needs_confirmation marks the shared note pending instead of exposing it', pendingNote.visibility === 'pending' && pendingNote.needsConfirmation === true && pendingNote.source === 'collaborator', pendingNote);
+check('a historical collaborator note marked pending retains its original review metadata', pendingNote.visibility === 'pending' && pendingNote.needsConfirmation === true && pendingNote.source === 'collaborator', pendingNote);
 const execBrief = await briefFor('session-notes-s1');
 const authorBrief = await briefFor('session-notes-s2');
 const otherCollabBrief = await briefFor('session-notes-s3');
@@ -203,8 +215,9 @@ check('note review and fallback events are audited', current.events.some((e) => 
 // ---------------------------------------------------------------- visible note at submit: no fallback, pending excluded
 const t3 = await makeTask('已有可见笔记不生成兜底');
 await addCollaborators(t3);
-const visible3 = (await call('task.add_note', { task_id: t3, content: '## 进展\n1. 这条协作者进展可见并进入任务记忆。' }, agent2)).note;
-const pending3 = (await call('task.add_note', { task_id: t3, content: 'SECRET-PENDING-T3：这条不进入任务记忆。', needs_confirmation: true }, agent2)).note;
+await grantReport(t3);
+const visible3 = (await call('task.deliver_report', { task_id: t3, report: '## 进展\n1. 这条协作者进展可见并进入任务记忆。' }, agent2)).note;
+const pending3 = (await call('task.add_note', { task_id: t3, content: 'SECRET-PENDING-T3：这条不进入任务记忆。', needs_confirmation: true }, agent1)).note;
 await submit(t3);
 current = await store.loadState(W.id);
 const t3Notes = current.taskNotes.filter((n) => n.taskId === t3);
@@ -215,8 +228,8 @@ check('task memory includes the visible and confirmed notes and excludes pending
 // ---------------------------------------------------------------- private memory share stays opt-in and preserves the original
 const t4 = await makeTask('私有记忆按需共享');
 await addCollaborators(t4);
-const privateNote = (await call('session.add_memory', { content: 'PRIVATE-SECRET-4：仅本会话私有的判断。', title: '私有判断', kind: 'finding' }, agent2)).memory;
-const sharedPrivate = await call('session.share_memory', { id: privateNote.id, task_id: t4, needs_confirmation: true }, agent2);
+const privateNote = (await call('session.add_memory', { content: 'PRIVATE-SECRET-4：仅本会话私有的判断。', title: '私有判断', kind: 'finding' }, agent1)).memory;
+const sharedPrivate = await call('session.share_memory', { id: privateNote.id, task_id: t4, needs_confirmation: true }, agent1);
 current = await store.loadState(W.id);
 const sharedNote = current.taskNotes.find((n) => n.id === sharedPrivate.note?.id);
 const original = current.sessionMemories.find((m) => m.id === privateNote.id);
@@ -231,11 +244,12 @@ check('the user can confirm a pending shared private note, with confirmedBy=user
 const otherAfter = await briefFor('session-notes-s3');
 current = await store.loadState(W.id);
 check('after user confirmation a collaborator can see the shared private content while the original private memory is unchanged', otherAfter.includes('PRIVATE-SECRET-4') && current.sessionMemories.find((m) => m.id === privateNote.id)?.content === privateNote.content);
-const privateNote2 = (await call('session.add_memory', { content: 'PRIVATE-VISIBLE-5：默认可显式共享的私有判断。', title: '默认可共享判断', kind: 'decision' }, agent2)).memory;
-const sharedDefault = await call('session.share_memory', { id: privateNote2.id, task_id: t4 }, agent2);
+const privateNote2 = (await call('session.add_memory', { content: 'PRIVATE-VISIBLE-5：默认可显式共享的私有判断。', title: '默认可共享判断', kind: 'decision' }, agent1)).memory;
+const sharedDefault = await call('session.share_memory', { id: privateNote2.id, task_id: t4 }, agent1);
 check('explicit sharing without the review flag defaults to visible and still preserves the original', sharedDefault.note?.visibility === 'visible' && sharedDefault.note?.source === 'shared-memory' && (await briefFor('session-notes-s3')).includes('PRIVATE-VISIBLE-5'));
+const privateToReviewer = (await call('session.add_memory', { content: '仅协作者会话自己的备注。', task_id: t4 }, agent2)).memory;
 current = await store.loadState(W.id);
-check('no private memory was automatically shared just because it belongs to a collaborator', current.sessionMemories.filter((m) => m.sessionId === 'session-notes-s2' && m.sharedToTaskId).length === 2 && current.sessionMemories.filter((m) => m.sessionId === 'session-notes-s2').length === 2);
+check('no private memory was automatically shared just because it belongs to a collaborator', !current.sessionMemories.find((m) => m.id === privateToReviewer.id)?.sharedToTaskId && !current.taskNotes.some((n) => n.fromSessionMemoryId === privateToReviewer.id));
 
 // ---------------------------------------------------------------- tool + prompt guidance
 registerTools({ tools: ctx.tools, systemPrompt: { section: () => () => {} } }, service);
@@ -248,24 +262,24 @@ check('shared-note tools expose confirm_note/reject_note and needs_confirmation'
   && Boolean(hubSession.parameters.properties.needs_confirmation));
 const promptSource = fs.readFileSync(path.join(process.cwd(), 'host', 'index.js'), 'utf8');
 check('system prompt asks for T-47/T-49/T-50 style H2 groups with numbered topics and 1.x details, and explains review',
-  promptSource.includes('共享笔记：执行者、已接受协作者与用户应在关键节点主动写结构化共享笔记')
+  promptSource.includes('共享笔记：执行者与用户应在关键节点主动写结构化共享笔记')
   && promptSource.includes('共享笔记统一格式（七种来源同一规范，参考 T-47/T-49/T-50 的笔记）')
   && promptSource.includes('needs_confirmation=true') && promptSource.includes('协作笔记') && promptSource.includes('项目记忆候选仍需用户确认'));
 
 // ---------------------------------------------------------------- T-47 note-level event filtering
 const t5 = await makeTask('共享笔记事件的按笔记权限过滤');
 await addCollaborators(t5);
-const visible5 = await call('task.add_note', { task_id: t5, content: '## 可见\n1. T47-VISIBLE-OK 这条对协作者可见。' }, agent2);
-const pending5 = await call('task.add_note', { task_id: t5, content: '## 待确认\n1. T47-PENDING-SECRET 这条不应出现在其他协作者的事件正文里。', needs_confirmation: true }, agent2);
-const hiddenDraft5 = await call('task.add_note', { task_id: t5, content: '## 不共享\n1. T47-HIDDEN-SECRET 这条撤回后不应出现在其他协作者的事件正文里。' }, agent2);
-const hidden5 = await call('task.reject_note', { task_id: t5, note_id: hiddenDraft5.note.id, reason: '撤回共享' }, agent1);
+await call('task.add_note', { task_id: t5, content: '## 可见\n1. T47-VISIBLE-OK 这条对协作者可见。' }, agent1);
+const pending5 = await legacyCollaboratorNote(t5, '## 待确认\n1. T47-PENDING-SECRET 这条不应出现在其他协作者的事件正文里。', true);
+const hiddenDraft5 = await legacyCollaboratorNote(t5, '## 不共享\n1. T47-HIDDEN-SECRET 这条撤回后不应出现在其他协作者的事件正文里。');
+const hidden5 = await call('task.reject_note', { task_id: t5, note_id: hiddenDraft5.id, reason: '撤回共享' }, agent1);
 await submit(t5);
 const collaboratorEvents = await service.board(agent3, { view: 'task', id: t5 });
 const collaboratorEventsJson = JSON.stringify(collaboratorEvents.events || []);
 check('T-47 accepted collaborator sees visible note content but not pending/hidden note content in task events',
   collaboratorEventsJson.includes('T47-VISIBLE-OK') && !collaboratorEventsJson.includes('T47-PENDING-SECRET') && !collaboratorEventsJson.includes('T47-HIDDEN-SECRET'), collaboratorEvents.events);
 check('T-47 redacted note events still show type/status/time fields instead of silently disappearing',
-  (collaboratorEvents.events || []).some((e) => e.action === 'note-added' && e.noteId === pending5.note.id && /正文对当前会话不可见/.test(e.description || '')), collaboratorEvents.events);
+  (collaboratorEvents.events || []).some((e) => e.action === 'note-added' && e.noteId === pending5.id && /正文对当前会话不可见/.test(e.description || '')), collaboratorEvents.events);
 const authorEvents = await service.board(agent2, { view: 'task', id: t5 });
 const authorEventsJson = JSON.stringify(authorEvents.events || []);
 check('T-47 the note author and executor retain visibility of their pending/hidden notes and events',

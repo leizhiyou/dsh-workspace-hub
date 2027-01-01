@@ -128,6 +128,7 @@ const delivered1 = await call('task.deliver_report', { task_id: t1, report: '## 
 const grantBoth = await call('task.set_delivery', { task_id: t1, delivery_mode: 'task_delivery', allowed_actions: ['post_report', 'mark_progress'] });
 check('the user can extend the delivery policy to specific report and progress actions',
   grantBoth.delivery.canPostReport === true && grantBoth.delivery.canMarkProgress === true);
+await call('task.define_progress', { task_id: t1, progress_key: 'review-ready', progress_title: '协同复核完成', owner_session_id: agentB.id }, agentA);
 const waitD = await call('task.wait_for', { task_id: t1, signals: ['review-ready'], resume_hint: '读取复核报告并继续修改' }, agentD);
 const delivered2 = await call('task.deliver_report', {
   task_id: t1,

@@ -291,13 +291,6 @@ export function installSessionActions(HubService) {
       return changed;
     },
 
-    sessionRoleInTask(task, sessionId) {
-      if (!task || !sessionId) return null;
-      if (task.executor?.sessionId === sessionId) return 'executor';
-      if (Array.isArray(task.collaborators) && task.collaborators.some((x) => x.sessionId === sessionId)) return 'collaborator';
-      return null;
-    },
-
     actorSessionId(c, p = {}, opts = {}) {
       if (c.agent?.id) {
         if (opts.allowUserOnly) throw new HubError('该操作需要你在界面中明确执行', 'session/user-only', 403);
@@ -412,13 +405,18 @@ export function installSessionActions(HubService) {
               lines.push(`  共享笔记 ${note.id}（${who}，${TASK_NOTE_SOURCES[source] || source}，${label}）：${truncate(note.content, 400)}`);
             }
           }
-          if (link?.relation === 'executing' && !task.archivedAt && !ENDED_TASK_STATUS.has(task.status)) {
+          if (role === 'executor' && !task.archivedAt && !ENDED_TASK_STATUS.has(task.status)) {
             lines.push('  你是该任务执行者：完成后调用 hub_task action=submit 提交结果；可用 hub_task action=add_note 补充共享笔记。');
+          } else if (role === 'collaborator' && !task.archivedAt && !ENDED_TASK_STATUS.has(task.status)) {
+            const delivery = this.taskDeliveryInfo(task);
+            lines.push(delivery.mode === 'task_delivery'
+              ? `  你是协作者：用户仅授权${delivery.allowedActionLabels.join('、')}；不允许直接补笔记或共享私有记忆。`
+              : '  你是只读协作者：请在会话回复，不能把报告、笔记或进度写入任务；仍可登记符合要求的复核意见。');
           }
         }
       }
       if (projectMemories.length > 0 || tasks.length > 0) {
-        lines.push('使用方式：需要更多项目记忆时用 hub_memory search；把选中的会话私有笔记共享到任务、或提议为项目记忆候选；不要直接把其他会话的私有记忆当作事实。');
+        lines.push('使用方式：需要更多项目记忆时用 hub_memory search；可提议自己的会话私有笔记为项目记忆候选，只有执行者可把自己的笔记共享到任务；不要直接把其他会话的私有记忆当作事实。');
       }
       return lines.join('\n');
     },
@@ -1184,13 +1182,15 @@ export function installSessionActions(HubService) {
       if (note.archivedAt) throw new HubError('会话记忆已归档，不能共享', 'session-memory/archived', 400);
       const task = this.requireTask(state, p.task_id || note.targetTaskId);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
-      const role = this.sessionRoleInTask(task, sid);
-      if (!role) throw new HubError('只有该任务的执行者或协作者可以把会话笔记共享到任务', 'task/note-forbidden', 403);
+      const { role } = this.assertTaskCollaborationWrite(c, task, 'share_memory');
+      if (this.sessionRoleInTask(task, sid) !== 'executor') {
+        throw new HubError('只能直接共享本任务当前执行会话的私有记忆；如需记录协作者报告，请由执行者或用户注明来源后人工转录。', 'task/note-forbidden', 403);
+      }
       if (note.sharedToTaskId) {
         return { memory: { ...note }, already: true, taskId: task.id };
       }
       const taskNote = this.appendTaskNoteRecord(state, {
-        task, authorSessionId: sid, authorRole: role, content: note.content, fromSessionMemoryId: note.id, actor: c.actor || c.agent,
+        task, authorSessionId: c.agent?.id || null, authorRole: role, content: note.content, fromSessionMemoryId: note.id, actor: c.actor || c.agent,
         needsConfirmation: p.needs_confirmation === true || p.needsConfirmation === true,
       });
       note.sharedToTaskId = task.id;
@@ -1260,17 +1260,14 @@ export function installSessionActions(HubService) {
       const content = clean(p.content);
       if (!content) throw new HubError('共享笔记内容不能为空', 'task-note/content-required', 400);
       if (content.length > 8000) throw new HubError('共享笔记内容过长（最多 8000 字）', 'task-note/too-long', 400);
-      let sid = c.agent?.id || clean(p.session_id) || '';
-      let role = 'user';
+      const { role } = this.assertTaskCollaborationWrite(c, task, 'add_note');
+      const sid = c.agent?.id || null;
+      if (clean(p.session_id) && p.session_id !== sid) {
+        throw new HubError('共享笔记必须使用当前身份；转录其他会话的报告请使用 deliver_report 并注明来源。', 'task/note-forbidden', 403);
+      }
       if (sid) {
-        if (c.agent) await this.sessionInWorkspace(c, sid);
-        role = this.sessionRoleInTask(task, sid);
-        if (!role) throw new HubError('只有该任务的执行者或协作者可以补充共享笔记', 'task/note-forbidden', 403);
+        await this.sessionInWorkspace(c, sid);
         this.ensureSessionRecord(state, sid, { workspaceId: c.ws.id, source: 'task' });
-      } else if (c.agent?.id) {
-        sid = c.agent.id;
-        role = this.sessionRoleInTask(task, sid);
-        if (!role) throw new HubError('只有该任务的执行者或协作者可以补充共享笔记', 'task/note-forbidden', 403);
       }
       const note = this.appendTaskNoteRecord(state, {
         task, authorSessionId: sid || null, authorRole: role, content, actor: c.actor || c.agent,
@@ -1403,7 +1400,7 @@ export function installSessionActions(HubService) {
       this.queueNotify(
         c,
         invite.sessionId,
-        `[任务中心] 协同邀请 ${invite.id}：${task.id}「${task.title}」\n邀请方：${invite.invitedByLabel || '用户'}\n邀请原因：${invite.reason || '未填写'}\n任务目标摘要：${summary}\n当前状态：待回复。接受前你只能看到摘要，看不到共享笔记和任务记忆正文。\n接受：hub_task action=accept_invite task_id=${task.id} invite_id=${invite.id}；拒绝：hub_task action=decline_invite task_id=${task.id} invite_id=${invite.id} reason="原因"。接受后你成为协作者：可读共享笔记/任务记忆并补充共享笔记，但不能提交结果或修改任务状态。【自行判断并回复】收到本通知后，请先根据任务标题、目标摘要、邀请原因与自身职责分析是否应参与本任务，无需等待用户在界面点击「接受协同」或再次确认。你可以自主选择：接受——直接调用 hub_task action=accept_invite task_id=${task.id} invite_id=${invite.id}（接受只是任务级只读协作授权，不代表用户验收，不会修改代码、提交结果或改变任务状态），随后读取共享笔记/任务记忆并按邀请原因继续协作；或拒绝——调用 hub_task action=decline_invite task_id=${task.id} invite_id=${invite.id} reason="原因" 并说明理由。请把决定直接落实为上述工具调用并继续或结束，不要只询问用户是否接受。`,
+        `[任务中心] 协同邀请 ${invite.id}：${task.id}「${task.title}」\n邀请方：${invite.invitedByLabel || '用户'}\n邀请原因：${invite.reason || '未填写'}\n任务目标摘要：${summary}\n当前状态：待回复。接受前你只能看到摘要，看不到共享笔记和任务记忆正文。\n接受：hub_task action=accept_invite task_id=${task.id} invite_id=${invite.id}；拒绝：hub_task action=decline_invite task_id=${task.id} invite_id=${invite.id} reason="原因"。接受后可读取共享笔记/任务记忆，并可按要求登记复核意见；任务内回传报告和标记进度需要用户另行明确授权。【自行判断并回复】收到本通知后，请先根据任务标题、目标摘要、邀请原因与自身职责分析是否应参与本任务，无需等待用户在界面点击「接受协同」或再次确认。你可以自主选择：接受——直接调用 hub_task action=accept_invite task_id=${task.id} invite_id=${invite.id}（接受只是任务级只读协作授权，不代表用户验收，不会修改代码、提交结果或改变任务状态），随后读取共享笔记/任务记忆并按邀请原因继续协作；或拒绝——调用 hub_task action=decline_invite task_id=${task.id} invite_id=${invite.id} reason="原因" 并说明理由。请把决定直接落实为上述工具调用并继续或结束，不要只询问用户是否接受。`,
       );
     },
 
@@ -1767,12 +1764,12 @@ export function installSessionActions(HubService) {
         level: 'key',
         label: '任务 · 接受协同',
         title: `会话 ${shortSession(invite.sessionId)} 接受 ${task.id} 的协同邀请`,
-        description: `邀请 ${invite.id}；原因：${invite.reason}；现在可读共享笔记/任务记忆并补充共享笔记，但不能提交结果`,
+        description: `邀请 ${invite.id}；原因：${invite.reason}；可读共享笔记/任务记忆；接受邀请不授予任务内交付权限`,
         taskId: task.id,
         sessionId: invite.sessionId,
         requirementId: task.requirementId || undefined,
       });
-      const notice = `[任务中心] 会话 ${shortSession(invite.sessionId)} 已接受 ${task.id}「${task.title}」的协同邀请。现在可查看该任务的共享笔记与任务记忆，并可补充共享笔记；协作者不能提交结果或修改任务状态。`;
+      const notice = `[任务中心] 会话 ${shortSession(invite.sessionId)} 已接受 ${task.id}「${task.title}」的协同邀请。现在可查看该任务的共享笔记与任务记忆；接受邀请不授予任务内交付权限，不代表用户验收。`;
       this.queueNotify(c, task.executor?.sessionId, notice);
       if (task.sourceSessionId) this.queueNotify(c, task.sourceSessionId, notice);
       return { task: this.compactTask(state, task), invite: { ...invite }, brief: this.sessionMemoryBrief(state, invite.sessionId) };
@@ -1920,7 +1917,7 @@ export function installSessionActions(HubService) {
         level: 'key',
         label: '任务 · 直接加入协同',
         title: `会话 ${shortSession(sessionId)} 直接加入 ${task.id} 协作`,
-        description: `来源：${pending ? '待回复邀请直接加入' : '执行者/用户直接加入'}；可补充任务共享笔记；不可提交结果`,
+        description: `来源：${pending ? '待回复邀请直接加入' : '执行者/用户直接加入'}；可读取任务共享材料；加入不授予任务内交付权限`,
         taskId: task.id,
         sessionId,
         requirementId: task.requirementId || undefined,
@@ -1981,17 +1978,6 @@ export function installSessionActions(HubService) {
       if (!['assigned', 'in_progress', 'blocked'].includes(task.status)) {
         throw new HubError(`任务当前是「${TASK_STATUS_LABELS[task.status] || task.status}」，只有执行中的任务可以登记或处理协作进度`, 'task/progress-not-active', 400);
       }
-    },
-
-    assertTaskProgressParticipant(c, task, sessionId) {
-      if (!c.agent) {
-        if (c.actor?.kind !== 'user') throw new HubError('只有任务执行者、已接受协作者或用户可以操作协作进度', 'task/progress-forbidden', 403);
-        return 'user';
-      }
-      if (!sessionId || c.agent.id !== sessionId) throw new HubError('只能以当前会话身份操作协作进度', 'task/progress-forbidden', 403);
-      const role = this.sessionRoleInTask(task, sessionId);
-      if (!role) throw new HubError('只有任务执行者或已接受协作者可以操作协作进度', 'task/progress-forbidden', 403);
-      return role;
     },
 
     actorLabelForProgress(c, sessionId) {
@@ -2118,25 +2104,18 @@ export function installSessionActions(HubService) {
       const p = c.payload;
       const task = this.requireTask(state, p.task_id || p.id);
       this.assertTaskProgressActive(task);
-      this.ensureTaskProgressLists(task);
+      this.assertTaskCollaborationWrite(c, task, 'define_progress');
       const key = this.progressKeyOf(p.progress_key || p.key || p.signal);
       if (!key) throw new HubError('需要进度点标识（progress_key），例如 api-contract-ready', 'task/progress-key-required', 400);
-      const sid = c.agent?.id || clean(p.session_id) || '';
-      this.assertTaskProgressParticipant(c, task, sid);
+      const sid = c.agent?.id || '';
       const title = (clean(p.progress_title || p.title) || key).slice(0, 120);
       const description = clean(p.progress_description || p.description).slice(0, 1000);
-      let ownerId = clean(p.owner_session_id);
-      if (ownerId) {
-        if (c.agent && ownerId !== c.agent.id && task.executor?.sessionId !== c.agent.id) {
-          throw new HubError('只有执行者或用户可以指定其他会话负责该进度点', 'task/progress-forbidden', 403);
-        }
-        if (ownerId !== c.agent?.id) await this.sessionInWorkspace(c, ownerId);
-      }
+      const ownerId = clean(p.owner_session_id);
+      if (ownerId && ownerId !== sid) await this.sessionInWorkspace(c, ownerId);
+      this.ensureTaskProgressLists(task);
       const now = nowIso();
       let signal = task.collaborationSignals.find((item) => item.key === key);
       if (signal) {
-        const canManage = !c.agent || task.executor?.sessionId === c.agent.id || signal.ownerSessionId === c.agent.id || !signal.ownerSessionId;
-        if (!canManage) throw new HubError('只有执行者、进度点归属会话或用户可以修改这个进度点', 'task/progress-forbidden', 403);
         if (clean(p.progress_title || p.title)) signal.title = title;
         if (description) signal.description = description;
         if (ownerId && !signal.ownerSessionId) signal.ownerSessionId = ownerId;
@@ -2185,21 +2164,21 @@ export function installSessionActions(HubService) {
       const p = c.payload;
       const task = this.requireTask(state, p.task_id || p.id);
       this.assertTaskProgressActive(task);
-      this.ensureTaskProgressLists(task);
       const key = this.progressKeyOf(p.progress_key || p.key || p.signal);
       if (!key) throw new HubError('需要进度点标识（progress_key）', 'task/progress-key-required', 400);
-      if (c.agent) this.assertTaskProgressParticipant(c, task, c.agent.id);
-      else if (c.actor?.kind !== 'user') throw new HubError('只有任务执行者、已接受协作者或用户可以标记进度到达', 'task/progress-forbidden', 403);
+      const title = clean(p.progress_title || p.title).slice(0, 120);
+      const grant = this.assertTaskCollaborationWrite(c, task, 'mark_progress', { progressKey: key, progressTitle: title });
+      let { signal } = grant;
+      this.ensureTaskProgressLists(task);
       const note = clean(p.note || p.progress_note).slice(0, 2000);
       const now = nowIso();
-      let signal = task.collaborationSignals.find((item) => item.key === key);
       if (!signal) {
         const ownerId = c.agent?.id || clean(p.owner_session_id) || null;
         signal = {
           id: store.nextId(state, 'SG'),
           taskId: task.id,
           key,
-          title: (clean(p.progress_title || p.title) || key).slice(0, 120),
+          title: title || key,
           description: clean(p.progress_description || p.description).slice(0, 1000),
           ownerSessionId: ownerId,
           createdBy: c.agent?.id || 'user',
@@ -2214,12 +2193,10 @@ export function installSessionActions(HubService) {
         };
         task.collaborationSignals.push(signal);
       }
-      const canSignal = !c.agent || task.executor?.sessionId === c.agent.id || signal.ownerSessionId === c.agent.id;
-      if (!canSignal) throw new HubError('只有执行者、该进度点的归属会话或用户可以标记到达；协作者请先用 define_progress 认领这个进度点', 'task/progress-forbidden', 403);
       if (signal.status === 'reached') {
         return { task: this.compactTask(state, task), signal: { ...signal }, already: true, wakes: [] };
       }
-      if (clean(p.progress_title || p.title)) signal.title = (clean(p.progress_title || p.title)).slice(0, 120);
+      if (title && grant.role !== 'collaborator') signal.title = title;
       signal.status = 'reached';
       signal.reachedAt = now;
       signal.reachedBy = c.agent?.id || 'user';
@@ -2262,14 +2239,19 @@ export function installSessionActions(HubService) {
       const p = c.payload;
       const task = this.requireTask(state, p.task_id || p.id);
       this.assertTaskProgressActive(task);
-      this.ensureTaskProgressLists(task);
       if (!c.agent) throw new HubError('等待进度只能由任务执行者或已接受协作者会话登记', 'task/wait-forbidden', 403);
       const sid = c.agent.id;
       if (clean(p.session_id) && clean(p.session_id) !== sid) throw new HubError('只能为当前会话登记等待', 'task/wait-forbidden', 403);
-      if (!this.sessionRoleInTask(task, sid)) throw new HubError('只有任务执行者或已接受协作者可以登记等待', 'task/wait-forbidden', 403);
+      const role = this.sessionRoleInTask(task, sid);
+      if (!role) throw new HubError('只有任务执行者或已接受协作者可以登记等待', 'task/wait-forbidden', 403);
       const raw = Array.isArray(p.signals) ? p.signals : (typeof p.signals === 'string' ? p.signals.split(/[\s,，;；]+/) : []);
       const keys = [...new Set(raw.map((value) => this.progressKeyOf(value)).filter(Boolean))].slice(0, 20);
       if (keys.length === 0) throw new HubError('需要至少一个等待的进度点（signals 数组）', 'task/wait-signals-required', 400);
+      const signals = Array.isArray(task.collaborationSignals) ? task.collaborationSignals : [];
+      if (role === 'collaborator' && keys.some((key) => !signals.some((signal) => signal?.key === key))) {
+        throw new HubError('协作者只能等待已有进度点；请先由执行者或用户定义进度点。', 'task/wait-unknown-progress', 400);
+      }
+      this.ensureTaskProgressLists(task);
       const mode = clean(p.wait_mode).toLowerCase() === 'any' ? 'any' : 'all';
       const resumeHint = clean(p.resume_hint || p.resumeHint || '').slice(0, 1000) || '请根据已到达的进度继续之前未完成的工作。';
       const existing = task.collaborationWaits.find((wait) => wait.sessionId === sid && ['waiting', 'satisfied'].includes(wait.status));
