@@ -774,6 +774,20 @@ export function installSessionActions(HubService) {
         }
       }
       const wasArchived = Boolean(rec.archivedAt);
+      // A bridge restore that was pre-checked outside the workspace lock can
+      // arrive after a read-side reconciliation already restored the entry.
+      // Inside the lock it is a no-op: keep updatedAt, snapshots and audit
+      // events untouched so a restore is recorded exactly once.
+      if (!archived && fromHost && !wasArchived) {
+        return {
+          session: { ...rec },
+          snapshot: rec.archiveSnapshot || null,
+          snapshotCreated: false,
+          hostSynced,
+          hostKnown,
+          already: true,
+        };
+      }
       let snapshotCreated = false;
       if (archived) {
         rec.archivedAt = rec.archivedAt || nowIso();

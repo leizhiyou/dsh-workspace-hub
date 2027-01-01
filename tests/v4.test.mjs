@@ -857,6 +857,78 @@ if (typeof unarchivingHandler === 'function') {
     !overlapARec.archivedAt && !overlapBRec.archivedAt
     && overlapRestoredA.length === 1 && overlapRestoredB.length === 1,
     { restoredA: overlapRestoredA.length, restoredB: overlapRestoredB.length });
+
+  // Timed bridge callback + read reconciliation + B's slow Hub restore.
+  // A's pre-restore event schedules the real 60ms reconciliation timer while
+  // the host still lists A as archived. B then takes the workspace lock; A is
+  // removed from the host list and the UI refresh queues behind B. When the
+  // timer fires, the bridge sees the stale Hub state and queues its restore
+  // behind the refresh; releasing B must still leave A with exactly one
+  // restored event (no second bridge-written audit entry).
+  const bridgeA = 'session-overlap-bridge-a-c4';
+  const bridgeB = 'session-overlap-bridge-b-c4';
+  const bridgeAgentA = fakeAgent(bridgeA);
+  const bridgeAgentB = fakeAgent(bridgeB);
+  await call(W1, 'session.turn', { messages: [{ id: 'u-bridge-a', text: '计时桥接 A' }], turn: 1 }, bridgeAgentA);
+  await call(W1, 'session.turn', { messages: [{ id: 'u-bridge-b', text: '计时桥接 B' }], turn: 1 }, bridgeAgentB);
+  await call(W1, 'session.set_archived', { session_id: bridgeA, archived: true });
+  await call(W1, 'session.set_archived', { session_id: bridgeB, archived: true });
+  let releaseBridgeB;
+  const bridgeGate = new Promise((resolve) => { releaseBridgeB = resolve; });
+  ctx.workspaceRegistry.unarchiveSession = async (id) => {
+    if (id === bridgeB) {
+      await bridgeGate;
+      const idx = W1.archivedSessionIds.indexOf(id);
+      if (idx >= 0) W1.archivedSessionIds.splice(idx, 1);
+      return { archivedSessionIds: [...W1.archivedSessionIds] };
+    }
+    return originalUnarchiveSession(id);
+  };
+  const bridgeBInit = await store.loadState(W1.id);
+  const bridgeAInit = bridgeBInit.sessionRecords.find((rec) => rec.id === bridgeA);
+  const bridgeBInitRec = bridgeBInit.sessionRecords.find((rec) => rec.id === bridgeB);
+  const bridgeBInitEventsBefore = bridgeBInit.events.filter((ev) => ev.type === 'session' && ev.action === 'restored' && ev.sessionId === bridgeB).length;
+  const bridgeRestorePromise = call(W1, 'session.restore', { session_id: bridgeB });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Schedule the real pre-restore handler while the host still lists A as archived.
+  unarchivingHandler({ sessionId: bridgeA });
+  const bridgeAIndex = W1.archivedSessionIds.indexOf(bridgeA);
+  if (bridgeAIndex >= 0) W1.archivedSessionIds.splice(bridgeAIndex, 1);
+  // Queue the read-side reconciliation behind B, then let the 60ms timer fire.
+  const bridgeRefreshPromise = service.getFullState(W1.id);
+  await new Promise((resolve) => setTimeout(resolve, 110));
+  releaseBridgeB();
+  await Promise.all([bridgeRestorePromise, bridgeRefreshPromise]);
+  // Allow the bridge action already queued behind the refresh to finish.
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  ctx.workspaceRegistry.unarchiveSession = originalUnarchiveSession;
+  state = await store.loadState(W1.id);
+  let bridgeARec = state.sessionRecords.find((rec) => rec.id === bridgeA);
+  let bridgeBRec = state.sessionRecords.find((rec) => rec.id === bridgeB);
+  let bridgeRestoredA = state.events.filter((ev) => ev.type === 'session' && ev.action === 'restored' && ev.sessionId === bridgeA);
+  let bridgeRestoredB = state.events.filter((ev) => ev.type === 'session' && ev.action === 'restored' && ev.sessionId === bridgeB);
+  const bridgeAEventId = bridgeRestoredA[0]?.id;
+  const bridgeBEventId = bridgeRestoredB[0]?.id;
+  check('T-53: a timed bridge restore queued behind a refresh and B restore writes only one restored event for each session',
+    !bridgeARec.archivedAt && !bridgeBRec.archivedAt
+    && bridgeARec.archiveSnapshot?.id === bridgeAInit.archiveSnapshot?.id
+    && bridgeBRec.archiveSnapshot?.id === bridgeBInitRec.archiveSnapshot?.id
+    && bridgeRestoredA.length === 1 && bridgeRestoredB.length === 1
+    && bridgeBInitEventsBefore === 0,
+    { a: bridgeARec.archivedAt, b: bridgeBRec.archivedAt, restoredA: bridgeRestoredA.length, restoredB: bridgeRestoredB.length });
+  await service.getFullState(W1.id);
+  state = await store.loadState(W1.id);
+  bridgeARec = state.sessionRecords.find((rec) => rec.id === bridgeA);
+  bridgeBRec = state.sessionRecords.find((rec) => rec.id === bridgeB);
+  bridgeRestoredA = state.events.filter((ev) => ev.type === 'session' && ev.action === 'restored' && ev.sessionId === bridgeA);
+  bridgeRestoredB = state.events.filter((ev) => ev.type === 'session' && ev.action === 'restored' && ev.sessionId === bridgeB);
+  check('T-53: after a timed bridge overlap the restored event IDs stay stable and snapshots remain unchanged',
+    !bridgeARec.archivedAt && !bridgeBRec.archivedAt
+    && bridgeRestoredA.length === 1 && bridgeRestoredB.length === 1
+    && bridgeRestoredA[0]?.id === bridgeAEventId && bridgeRestoredB[0]?.id === bridgeBEventId
+    && bridgeARec.archiveSnapshot?.id === bridgeAInit.archiveSnapshot?.id
+    && bridgeBRec.archiveSnapshot?.id === bridgeBInitRec.archiveSnapshot?.id,
+    { eventA: bridgeAEventId, eventB: bridgeBEventId, restoredA: bridgeRestoredA.length, restoredB: bridgeRestoredB.length });
 }
 const c4Task = await call(W1, 'task.create', { title: 'C4 归档只读任务' }, agent1);
 await call(W1, 'task.claim', { id: c4Task.task.id }, agent1);
