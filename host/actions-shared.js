@@ -310,7 +310,7 @@ export function installSharedActions(HubService) {
     buildFallbackSharedNoteContent(result) {
       const r = result || {};
       const summaryItems = splitReadableItems(clipTextKeepLines(r.summary, 1600));
-      const lines = ['## 提交结果与交接', '', '### 结果'];
+      const lines = ['## 结果'];
       if (summaryItems.length > 0) {
         lines.push(...summaryItems.map((item, index) => `${index + 1}. ${item}`));
       } else {
@@ -319,15 +319,17 @@ export function installSharedActions(HubService) {
       const groups = [
         ['改动', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.changes, 800)), '改动')],
         ['验证', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.tests, 800)), '验证')],
-        ['风险与限制', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.risks, 800)), '风险')],
+        ['风险', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.risks, 800)), '风险')],
         ['下一步', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.nextSteps, 800)), '下一步')],
       ].filter(([, items]) => items.length > 0);
+      lines.push('', '## 交接');
       if (groups.length === 0) {
-        lines.push('', '### 交接', '1. 无额外交接说明；请查看任务结果。');
+        lines.push('1. 无额外交接说明；请查看任务结果。');
       } else {
-        groups.forEach(([label, items]) => {
-          lines.push('', `### ${label}`);
-          items.forEach((item, index) => lines.push(`${index + 1}. ${item}`));
+        groups.forEach(([label, items], index) => {
+          const top = index + 1;
+          lines.push(`${top}. ${label}`);
+          items.forEach((item, sub) => lines.push(`   ${top}.${sub + 1} ${item}`));
         });
       }
       return lines.join('\n');

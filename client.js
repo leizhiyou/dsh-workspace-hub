@@ -2352,54 +2352,68 @@ window.__ModuleLoader__.load({
     function normalizeSharedNoteFormat(input) {
       const raw = String(input == null ? '' : input).replace(/\r\n?/g, '\n').trim();
       if (!raw) return '';
-      const lines = raw.split('\n').map((line) => line.replace(/[ \t]+$/g, ''));
-      const structured = lines.some((line) => /^#{1,6}\s+/.test(line.trim()) || /^\s*\d+(?:\.\d+)*[.)、]?\s+/.test(line));
-      if (!structured) return raw;
-      const nextNonEmpty = (index) => {
-        for (let j = index + 1; j < lines.length; j += 1) if (lines[j].trim()) return lines[j];
-        return '';
-      };
-      const out = [];
-      let titleSeen = false;
-      let itemCount = 0;
-      const blank = () => { if (out.length > 0 && out[out.length - 1] !== '') out.push(''); };
-      const heading = (text, level) => { blank(); out.push('#'.repeat(level) + ' ' + text); itemCount = 0; };
-      const point = (text) => { const value = String(text || '').trim(); if (!value) return; itemCount += 1; out.push(itemCount + '. ' + value); };
-      for (let i = 0; i < lines.length; i += 1) {
-        const rawLine = lines[i];
-        const line = rawLine.trim();
-        if (!line) continue;
-        const h = line.match(/^#{1,6}\s+(.*)$/);
-        if (h) {
-          const text = h[1].trim();
+      let lines = raw.split('\n').map((line) => line.replace(/[ \t]+$/g, ''));
+      const hasHeading = lines.some((line) => /^\s*#{1,6}\s+/.test(line));
+      const knownLabels = /^(?:本轮概要|关键点|下一步|结果|改动|验证|风险|风险与限制|遗留|交接|交付要点|验收样本|边界|说明|背景|处理|待确认)$/;
+      if (!hasHeading) {
+        let labelled = false;
+        lines = lines.map((line) => {
+          const label = line.trim();
+          if (knownLabels.test(label)) { labelled = true; return '## ' + label; }
+          return line;
+        });
+        const hasList = lines.some((line) => /^\s*(?:\d+[.)、]?\s+|[-*•·]\s+)/.test(line));
+        if (!labelled && !hasList) return raw;
+        if (!labelled) return raw;
+      }
+      const sections = [];
+      const preamble = [];
+      let current = null;
+      for (const line of lines) {
+        const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
+        if (heading) {
+          const text = heading[1].trim();
           if (!text) continue;
-          if (!titleSeen) { heading(text, 2); titleSeen = true; } else heading(text, 3);
+          current = { heading: text, body: [] };
+          sections.push(current);
           continue;
         }
-        const nested = rawLine.match(/^\s+\d+(?:\.\d+)+\s+(.*)$/);
-        if (nested) { point(nested[1]); continue; }
-        const top = rawLine.match(/^(\d+)[.)、]?\s+(.*)$/);
-        if (top) {
-          const text = top[2].trim();
-          if (nextNonEmpty(i) && /^\s+\d+(?:\.\d+)+\s+/.test(nextNonEmpty(i))) {
-            if (!titleSeen) { heading(text, 2); titleSeen = true; } else heading(text, 3);
-          } else {
-            point(text);
+        if (current) current.body.push(line); else preamble.push(line);
+      }
+      if (sections.length === 0) return raw;
+      const out = [];
+      const pre = preamble.map((l) => l.trim()).filter(Boolean);
+      if (pre.length > 0) out.push(...pre, '');
+      let written = 0;
+      for (const section of sections) {
+        if (!section.body.some((line) => line.trim())) continue;
+        const items = [];
+        let top = null;
+        for (const rawLine of section.body) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          const nested = rawLine.match(/^\s+(?:(\d+(?:\.\d+)+)[.)、]?\s+|[-*•·]\s+)(.*)$/);
+          if (nested) {
+            if (top) top.subs.push(nested[2].trim());
+            else { top = { text: line.replace(/^(?:\d+(?:\.\d+)*[.)、]?\s+|[-*•·]\s+)/, '').trim(), subs: [] }; items.push(top); }
+            continue;
           }
-          continue;
+          const item = rawLine.match(/^\s*(?:(\d+)[.)、]?\s+|[-*•·]\s+)(.*)$/);
+          if (item) { top = { text: item[2].trim(), subs: [] }; items.push(top); continue; }
+          top = { text: line, subs: [] }; items.push(top);
         }
-        const bullet = rawLine.match(/^\s*[-*•·]\s+(.*)$/);
-        if (bullet) { point(bullet[1]); continue; }
-        blank();
-        out.push(line);
+        if (items.length === 0) continue;
+        if (written > 0) out.push('');
+        out.push('## ' + section.heading);
+        items.forEach((it, index) => {
+          const n = index + 1;
+          out.push(n + '. ' + it.text);
+          it.subs.forEach((sub, subIndex) => out.push('   ' + n + '.' + (subIndex + 1) + ' ' + sub));
+        });
+        written += 1;
       }
-      const cleaned = [];
-      for (const line of out) {
-        if (line === '' && (cleaned.length === 0 || cleaned[cleaned.length - 1] === '')) continue;
-        cleaned.push(line);
-      }
-      while (cleaned.length > 0 && cleaned[cleaned.length - 1] === '') cleaned.pop();
-      return cleaned.join('\n');
+      while (out.length > 0 && out[out.length - 1] === '') out.pop();
+      return out.join('\n');
     }
     function sharedNoteTitleOf(note) {
       const content = String((note && note.content) || '');
@@ -5178,7 +5192,7 @@ window.__ModuleLoader__.load({
         task.archivedAt ? null : h('div', { className: 'wh-collab-add' },
           h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: noteDraft, placeholder: '添加任务共享笔记（用户）…', 'aria-label': '添加任务共享笔记', onChange: (e) => setNoteDraft(e.target.value), style: { flex: '1 1 220px' } }),
           h('button', { type: 'button', className: 'wh-btn sm', disabled: busy || !noteDraft.trim(), onClick: addTaskSharedNote }, '添加共享笔记'),
-          h('div', { className: 'wh-form-note', style: { flexBasis: '100%', fontSize: '10px', lineHeight: 1.55 } }, '共享笔记统一格式：一个简短的 `## 标题`，下面放若干 `### 小节`，每节只写单层 `1.`、`2.`、`3.` 要点，一个要点一行；不要用编号小节再挂 1.1、1.2 大纲，也不要整段粘贴或只按句子换行。'),
+          h('div', { className: 'wh-form-note', style: { flexBasis: '100%', fontSize: '10px', lineHeight: 1.55 } }, '共享笔记统一格式（参考 T-47/T-49/T-50）：用若干 `## 短分组标题` 分段，每组内是 1.、2. 平铺要点，或 `1. 主题` 下缩进 `1.1`、`1.2` 细项；不要用 `###` 小节标题，不要写“记录（版本）”总标题再混排多个分组，也不要整段粘贴或只按句子换行。'),
         ),
       );
       sections.push(h('section', { key: 'accept', className: 'wh-sec' },

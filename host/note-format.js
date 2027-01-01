@@ -1,92 +1,93 @@
 /**
- * Canonical shared-note layout used by all seven note sources:
- *   ## short title
- *   ### short section
- *   1. one flat point per line
- *   ...
- * Old nested outlines (for example `1. 交付范围` followed by `   1.1 ...`) are
- * converted into `### 交付范围` plus flat `1.` points. Plain unstructured text
- * is left untouched so arbitrary notes keep their original wording.
+ * Canonical shared-note layout follows the accepted T-47/T-49/T-50 notes:
+ *   ## 短分组标题
+ *   1. 主题（或单个要点）
+ *      1.1 要点
+ *      1.2 要点
+ *   ## 下一个分组
+ *   1. ...
+ * Multiple H2 sections are allowed; there are no H3 sections or document-title
+ * headings. A section may be a flat numbered list or numbered topics with
+ * indented 1.x details. Plain unstructured text is left untouched.
  */
+const KNOWN_SECTION_LABELS = /^(?:本轮概要|关键点|下一步|结果|改动|验证|风险|风险与限制|遗留|交接|交付要点|验收样本|边界|说明|背景|处理|待确认)$/;
+
 export function normalizeSharedNoteFormat(input) {
   const raw = String(input ?? '').replace(/\r\n?/g, '\n').trim();
   if (!raw) return '';
-  const lines = raw.split('\n').map((line) => line.replace(/[ \t]+$/g, ''));
-  const structured = lines.some((line) => /^#{1,6}\s+/.test(line.trim()) || /^\s*\d+(?:\.\d+)*[.)、]?\s+/.test(line));
-  if (!structured) return raw;
-  const nextNonEmpty = (index) => {
-    for (let j = index + 1; j < lines.length; j += 1) {
-      if (lines[j].trim()) return lines[j];
-    }
-    return '';
-  };
-  const out = [];
-  let titleSeen = false;
-  let itemCount = 0;
-  const blank = () => {
-    if (out.length > 0 && out[out.length - 1] !== '') out.push('');
-  };
-  const heading = (text, level) => {
-    blank();
-    out.push(`${'#'.repeat(level)} ${text}`);
-    itemCount = 0;
-  };
-  const point = (text) => {
-    const value = String(text || '').trim();
-    if (!value) return;
-    itemCount += 1;
-    out.push(`${itemCount}. ${value}`);
-  };
-  for (let i = 0; i < lines.length; i += 1) {
-    const rawLine = lines[i];
-    const line = rawLine.trim();
-    if (!line) continue;
-    const headingMatch = line.match(/^#{1,6}\s+(.*)$/);
-    if (headingMatch) {
-      const text = headingMatch[1].trim();
-      if (!text) continue;
-      if (!titleSeen) {
-        heading(text, 2);
-        titleSeen = true;
-      } else {
-        heading(text, 3);
+  let lines = raw.split('\n').map((line) => line.replace(/[ \t]+$/g, ''));
+  const hasHeading = lines.some((line) => /^\s*#{1,6}\s+/.test(line));
+  if (!hasHeading) {
+    let labelled = false;
+    lines = lines.map((line) => {
+      const label = line.trim();
+      if (KNOWN_SECTION_LABELS.test(label)) {
+        labelled = true;
+        return `## ${label}`;
       }
+      return line;
+    });
+    const hasList = lines.some((line) => /^\s*(?:\d+[.)、]?\s+|[-*•·]\s+)/.test(line));
+    if (!labelled && !hasList) return raw;
+    if (!labelled) return raw;
+  }
+  const sections = [];
+  const preamble = [];
+  let current = null;
+  for (const line of lines) {
+    const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
+    if (heading) {
+      const text = heading[1].trim();
+      if (!text) continue;
+      current = { heading: text, body: [] };
+      sections.push(current);
       continue;
     }
-    const nested = rawLine.match(/^\s+\d+(?:\.\d+)+\s+(.*)$/);
-    if (nested) {
-      point(nested[1]);
-      continue;
-    }
-    const top = rawLine.match(/^(\d+)[.)、]?\s+(.*)$/);
-    if (top) {
-      const text = top[2].trim();
-      const next = nextNonEmpty(i);
-      if (next && /^\s+\d+(?:\.\d+)+\s+/.test(next)) {
-        if (!titleSeen) {
-          heading(text, 2);
-          titleSeen = true;
-        } else {
-          heading(text, 3);
+    if (current) current.body.push(line);
+    else preamble.push(line);
+  }
+  if (sections.length === 0) return raw;
+  const out = [];
+  const pre = preamble.map((l) => l.trim()).filter(Boolean);
+  if (pre.length > 0) out.push(...pre, '');
+  let written = 0;
+  for (const section of sections) {
+    const body = section.body;
+    const hasContent = body.some((line) => line.trim());
+    if (!hasContent) continue;
+    const items = [];
+    let top = null;
+    for (const rawLine of body) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const nested = rawLine.match(/^\s+(?:(\d+(?:\.\d+)+)[.)、]?\s+|[-*•·]\s+)(.*)$/);
+      if (nested) {
+        if (top) top.subs.push(nested[2].trim());
+        else {
+          top = { text: line.replace(/^(?:\d+(?:\.\d+)*[.)、]?\s+|[-*•·]\s+)/, '').trim(), subs: [] };
+          items.push(top);
         }
         continue;
       }
-      point(text);
-      continue;
+      const item = rawLine.match(/^\s*(?:(\d+)[.)、]?\s+|[-*•·]\s+)(.*)$/);
+      if (item) {
+        top = { text: item[2].trim(), subs: [] };
+        items.push(top);
+        continue;
+      }
+      top = { text: line, subs: [] };
+      items.push(top);
     }
-    const bullet = rawLine.match(/^\s*[-*•·]\s+(.*)$/);
-    if (bullet) {
-      point(bullet[1]);
-      continue;
-    }
-    blank();
-    out.push(line);
+    if (items.length === 0) continue;
+    if (written > 0) out.push('');
+    out.push(`## ${section.heading}`);
+    items.forEach((it, index) => {
+      const n = index + 1;
+      out.push(`${n}. ${it.text}`);
+      it.subs.forEach((sub, subIndex) => out.push(`   ${n}.${subIndex + 1} ${sub}`));
+    });
+    written += 1;
   }
-  const cleaned = [];
-  for (const line of out) {
-    if (line === '' && (cleaned.length === 0 || cleaned[cleaned.length - 1] === '')) continue;
-    cleaned.push(line);
-  }
-  while (cleaned.length > 0 && cleaned[cleaned.length - 1] === '') cleaned.pop();
-  return cleaned.join('\n');
+  while (out.length > 0 && out[out.length - 1] === '') out.pop();
+  return out.join('\n');
 }

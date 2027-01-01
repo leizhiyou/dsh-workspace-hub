@@ -147,25 +147,21 @@ const t2Notes = current.taskNotes.filter((n) => n.taskId === t2);
 const fallback = t2Notes.find((n) => n.source === 'submit-fallback');
 const tm2 = current.taskMemories.find((m) => m.taskId === t2);
 const expectedFallback = [
-  '## 提交结果与交接',
-  '',
-  '### 结果',
+  '## 结果',
   '1. 完成任务并验证了主流程。',
   '2. 补充了交接说明。',
   '',
-  '### 改动',
-  '1. 修改了导出模块',
-  '2. 补充回滚脚本。',
-  '',
-  '### 验证',
-  '1. tests pass',
-  '2. 手工验证通过。',
-  '',
-  '### 风险与限制',
-  '1. 无已知风险',
-  '',
-  '### 下一步',
-  '1. 上线后观察一次',
+  '## 交接',
+  '1. 改动',
+  '   1.1 修改了导出模块',
+  '   1.2 补充回滚脚本。',
+  '2. 验证',
+  '   2.1 tests pass',
+  '   2.2 手工验证通过。',
+  '3. 风险',
+  '   3.1 无已知风险',
+  '4. 下一步',
+  '   4.1 上线后观察一次',
 ].join('\n');
 check('submitting without a visible shared note creates a structured result-and-handoff fallback note', submitted2.task?.status === 'review' && Boolean(fallback) && fallback.visibility === 'visible' && fallback.auto === true
   && fallback.content === expectedFallback, fallback && fallback.content);
@@ -179,8 +175,8 @@ const nestedHandoff = service.buildFallbackSharedNoteContent({
   risks: '未做手工界面走查。',
   nextSteps: '请复核共享笔记与结果区。',
 });
-check('fallback handoff uses one H3 section per category with flat numbered points',
-  nestedHandoff.includes('## 提交结果与交接\n\n### 结果\n1. 完成界面与权限调整。\n2. 补充回归测试。\n\n### 改动\n1. client.js（结构展示；窄屏返回）\n2. host/service.js（权限过滤）\n3. README.md、docs/DETAIL.md。\n4. 旧数据未改写。\n\n### 验证\n1. 13 个套件通过。\n2. client.test.mjs 新增逐句断言。\n\n### 风险与限制\n1. 未做手工界面走查。\n\n### 下一步\n1. 请复核共享笔记与结果区。'), nestedHandoff);
+check('fallback handoff follows T-47 style: flat result plus numbered categories with 1.x details',
+  nestedHandoff.includes('## 交接\n1. 改动\n   1.1 client.js（结构展示；窄屏返回）\n   1.2 host/service.js（权限过滤）\n   1.3 README.md、docs/DETAIL.md。\n   1.4 旧数据未改写。\n2. 验证\n   2.1 13 个套件通过。\n   2.2 client.test.mjs 新增逐句断言。\n3. 风险\n   3.1 未做手工界面走查。\n4. 下一步\n   4.1 请复核共享笔记与结果区。'), nestedHandoff);
 check('the fallback is logged as an automatic note event', current.events.some((e) => e.action === 'note-fallback' && e.taskId === t2));
 check('task memory uses the confirmed labelled sections with one point per line', tm2.content.startsWith('## 结果\n1. 完成任务并验证了主流程。\n2. 补充了交接说明。')
   && tm2.content.includes('## 改动\n1. 修改了导出模块\n2. 补充回滚脚本。')
@@ -251,9 +247,9 @@ check('shared-note tools expose confirm_note/reject_note and needs_confirmation'
   && Boolean(hubTask.parameters.properties.note_id) && Boolean(hubTask.parameters.properties.needs_confirmation)
   && Boolean(hubSession.parameters.properties.needs_confirmation));
 const promptSource = fs.readFileSync(path.join(process.cwd(), 'host', 'index.js'), 'utf8');
-check('system prompt asks for the canonical shared-note format with one H2 title, H3 sections and flat points, and explains review',
+check('system prompt asks for T-47/T-49/T-50 style H2 groups with numbered topics and 1.x details, and explains review',
   promptSource.includes('共享笔记：执行者、已接受协作者与用户应在关键节点主动写结构化共享笔记')
-  && promptSource.includes('共享笔记统一格式（七种来源同一规范）：一个简短的二级标题（## 标题），下面是若干短小的三级小节（### 小节名），每节只放单层编号要点（1.、2.、3.）')
+  && promptSource.includes('共享笔记统一格式（七种来源同一规范，参考 T-47/T-49/T-50 的笔记）')
   && promptSource.includes('needs_confirmation=true') && promptSource.includes('协作笔记') && promptSource.includes('项目记忆候选仍需用户确认'));
 
 // ---------------------------------------------------------------- T-47 note-level event filtering
@@ -301,14 +297,14 @@ const legacyReformatTask = await makeTask('T-58 旧笔记格式整理');
 const legacyFormattedNote = await call('task.add_note', { task_id: legacyReformatTask, content: '## 旧笔记\n1. 第一点。' }, agent1);
 const legacyRawState = await store.loadState(W.id);
 const legacyRawNote = legacyRawState.taskNotes.find((n) => n.id === legacyFormattedNote.note.id);
-legacyRawNote.content = ['## 旧笔记', '1. 交付范围', '   1.1 第一点。', '   1.2 第二点。', '2. 验证', '   2.1 结果通过。'].join('\n');
+legacyRawNote.content = ['## 旧笔记', '### 交付范围', '1. 第一点。', '2. 第二点。', '### 验证', '1. 结果通过。'].join('\n');
 await store.saveState(legacyRawState);
 const reformatted = await call('task.reformat_notes', { task_id: legacyReformatTask }, agent1);
 const reformattedState = await store.loadState(W.id);
 const reformattedNote = reformattedState.taskNotes.find((n) => n.id === legacyFormattedNote.note.id);
-check('T-58 reformat_notes rewrites existing legacy shared notes to H3 sections + flat points and audits the change',
+check('T-58 reformat_notes rewrites legacy H3-format notes to T-47/T-49/T-50 H2 groups with numbered points and audits the change',
   reformatted.changed.includes(legacyFormattedNote.note.id)
-  && reformattedNote.content === ['## 旧笔记', '', '### 交付范围', '1. 第一点。', '2. 第二点。', '', '### 验证', '1. 结果通过。'].join('\n')
+  && reformattedNote.content === ['## 交付范围', '1. 第一点。', '2. 第二点。', '', '## 验证', '1. 结果通过。'].join('\n')
   && reformattedState.events.some((e) => e.taskId === legacyReformatTask && e.action === 'notes-formatted'),
   reformattedNote.content);
 await expectError('reformat_notes rejects an unrelated session', () => call('task.reformat_notes', { task_id: legacyReformatTask }, agent2), 'task/not-executor');

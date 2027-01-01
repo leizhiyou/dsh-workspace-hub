@@ -368,8 +368,8 @@ check('wait cards show conditions, mode, times, attempts, resume hint, failure/c
 check('session panel renders a waiting card with retry and cancel actions for the waiting session', /const waitsForMe = collaborationWaitsForSession\(state, sessionId\)/.test(source)
   && /'本会话正在等待（'/.test(source) && /'取消等待'/.test(source) && /'重试唤醒'/.test(source) && /'投递失败：'/.test(source)
   && /等待者本人、执行者或用户可重试唤醒或取消等待/.test(source) && /waitForMe/.test(source) === false);
-check('manual shared-note input explains the canonical H2/H3/flat-point format without 1.1 outlines',
-  /'共享笔记统一格式：一个简短的 `## 标题`，下面放若干 `### 小节`，每节只写单层 `1.`、`2.`、`3.` 要点，一个要点一行；不要用编号小节再挂 1\.1、1\.2 大纲，也不要整段粘贴或只按句子换行。'/.test(source));
+check('manual shared-note input explains the T-47/T-49/T-50 style H2 groups with numbered topics and 1.x details',
+  /'共享笔记统一格式（参考 T-47\/T-49\/T-50）：用若干 `## 短分组标题` 分段，每组内是 1\.、2\. 平铺要点，或 `1\. 主题` 下缩进 `1\.1`、`1\.2` 细项；不要用 `###` 小节标题，不要写“记录（版本）”总标题再混排多个分组，也不要整段粘贴或只按句子换行。'/.test(source));
 
 check('inbox message kind labels distinguish milestones, coordinator reports and requirement completion', test.INBOX_MESSAGE_KIND_LABEL['requirement-milestone'] === '任务里程碑'
   && test.INBOX_MESSAGE_KIND_LABEL['requirement-report'] === '协调汇报' && test.INBOX_MESSAGE_KIND_LABEL['requirement-complete'] === '需求收口'
@@ -1002,12 +1002,15 @@ check('T-44 note source labels cover collaborator reports and manual transcripti
 check('T-44 consensus UI shows current draft state, draft rotation and user-facing boundaries', t44Checks[2]);
 check('T-44 review detail exposes executor self-withdraw with clear consequences', t44Checks[3]);
 
-const legacyNestedNote = ['## T-44 实现记录（版本 765799b）', '1. 交付范围', '   1.1 交付授权。', '   1.2 回传与唤醒。', '2. 验证', '   2.1 744 项通过。', '', '## 提交用户验收', '1. 请核对。'].join('\n');
+const legacyNestedNote = ['## T-44 实现记录（版本 765799b）', '### 交付范围', '1. 交付授权。', '2. 回传与唤醒。', '### 验证', '1. 744 项通过。', '### 提交用户验收', '1. 请核对。'].join('\n');
 const normalizedLegacyNote = test.normalizeSharedNoteFormat(legacyNestedNote);
-check('T-58 client display normalizer converts legacy 1.1 outlines into H3 sections with flat 1. points',
+check('T-58 client display normalizer converts document-title H3 format into T-47/T-49/T-50 H2 groups with numbered points',
   typeof test.normalizeSharedNoteFormat === 'function'
-  && normalizedLegacyNote === ['## T-44 实现记录（版本 765799b）', '', '### 交付范围', '1. 交付授权。', '2. 回传与唤醒。', '', '### 验证', '1. 744 项通过。', '', '### 提交用户验收', '1. 请核对。'].join('\n'),
+  && normalizedLegacyNote === ['## 交付范围', '1. 交付授权。', '2. 回传与唤醒。', '', '## 验证', '1. 744 项通过。', '', '## 提交用户验收', '1. 请核对。'].join('\n'),
   normalizedLegacyNote);
+const referenceStyleNote = ['## 交付要点', '1. 确认层与去向', '   1.1 先打开确认层。', '   1.2 取消不改状态。', '2. 归档与恢复', '   2.1 恢复后仍是候选。', '', '## 验证', '1. 全量测试通过。'].join('\n');
+check('T-58 client normalizer preserves reference T-47/T-49/T-50 style notes unchanged',
+  test.normalizeSharedNoteFormat(referenceStyleNote) === referenceStyleNote, test.normalizeSharedNoteFormat(referenceStyleNote));
 check('T-58 existing shared notes are normalized at display time while raw stored content stays untouched',
   source.includes('h(MemoryStructuredText, { text: normalizeSharedNoteFormat(n.content), collapsible: true, sentenceReading: true })'));
 check('T-58 client normalizer leaves plain unstructured notes unchanged and is idempotent on canonical notes',

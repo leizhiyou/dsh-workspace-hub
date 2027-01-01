@@ -8,44 +8,53 @@ function check(name, condition, extra) {
   else { failed += 1; console.log('FAIL', name, extra === undefined ? '' : JSON.stringify(extra)); }
 }
 
-const nested = [
-  '## T-45 实现记录（版本 775019b）',
-  '1. 交付范围',
-  '   1.1 新增 set_next_step。',
-  '   1.2 权限校验。',
-  '2. UI',
-  '   2.1 详情卡片。',
-  '   2.2 列表摘要。',
+const referenceNested = [
+  '## 交付要点',
+  '1. 确认层与去向',
+  '   1.1 「确认生效」先打开确认层。',
+  '   1.2 取消不改状态，确认后才生效。',
+  '2. 归档与恢复',
+  '   2.1 恢复后仍是待确认候选。',
   '',
-  '## 提交用户验收',
-  '1. 请核对。',
-  '2. 已知边界。',
+  '## 验证',
+  '1. 全量测试通过。',
 ].join('\n');
-const canonical = normalizeSharedNoteFormat(nested);
-check('nested numbered outlines are normalized to one H2 title, H3 sections and flat 1. points',
-  canonical === [
-    '## T-45 实现记录（版本 775019b）',
-    '',
-    '### 交付范围',
-    '1. 新增 set_next_step。',
-    '2. 权限校验。',
-    '',
-    '### UI',
-    '1. 详情卡片。',
-    '2. 列表摘要。',
-    '',
-    '### 提交用户验收',
-    '1. 请核对。',
-    '2. 已知边界。',
-  ].join('\n'), canonical);
-check('normalization is idempotent for canonical notes', normalizeSharedNoteFormat(canonical) === canonical);
+check('reference T-49/T-50 style with H2 groups, numbered topics and 1.x details stays canonical',
+  normalizeSharedNoteFormat(referenceNested) === referenceNested, normalizeSharedNoteFormat(referenceNested));
+const referenceFallback = [
+  '## 结果',
+  '1. 完成任务并验证主流程。',
+  '2. 补充交接说明。',
+  '',
+  '## 交接',
+  '1. 改动',
+  '   1.1 修改了导出模块。',
+  '   1.2 补充回滚脚本。',
+  '2. 验证',
+  '   2.1 tests pass。',
+  '3. 下一步',
+  '   3.1 上线后观察一次。',
+].join('\n');
+check('reference T-47 style flat result plus nested handoff is preserved',
+  normalizeSharedNoteFormat(referenceFallback) === referenceFallback, normalizeSharedNoteFormat(referenceFallback));
+const currentH3Format = [
+  '## T-45 实现记录（版本 775019b）',
+  '',
+  '### 交付范围',
+  '1. 新增 set_next_step。',
+  '2. 任务详情展示推进卡片。',
+  '',
+  '### 验证',
+  '1. 全量测试通过。',
+].join('\n');
+check('a document-title H2 followed by H3 sections is converted to H2 content groups; empty title is dropped',
+  normalizeSharedNoteFormat(currentH3Format) === ['## 交付范围', '1. 新增 set_next_step。', '2. 任务详情展示推进卡片。', '', '## 验证', '1. 全量测试通过。'].join('\n'),
+  normalizeSharedNoteFormat(currentH3Format));
+check('normalization is idempotent for canonical notes', normalizeSharedNoteFormat(referenceNested) === referenceNested && normalizeSharedNoteFormat(normalizeSharedNoteFormat(currentH3Format)) === normalizeSharedNoteFormat(currentH3Format));
 check('plain unstructured note text is left unchanged', normalizeSharedNoteFormat('一段没有标题和编号的说明。\n第二句。') === '一段没有标题和编号的说明。\n第二句。');
-const memoryStyle = '## 本轮概要\n1. 结果已提交。\n\n## 关键点\n1. 回归通过。\n2. 文档已更新。\n\n## 下一步\n1. 等待验收。';
-const normalizedMemory = normalizeSharedNoteFormat(memoryStyle);
-check('shared-memory style multiple H2 headings become one title plus H3 sections',
-  normalizedMemory.startsWith('## 本轮概要\n1. 结果已提交。\n\n### 关键点\n1. 回归通过。\n2. 文档已更新。\n\n### 下一步\n1. 等待验收。'), normalizedMemory);
-const bulletStyle = '## 发布说明\n- 第一项\n- 第二项\n  * 子项';
-check('bullet points under a heading become flat numbered points', normalizeSharedNoteFormat(bulletStyle) === '## 发布说明\n1. 第一项\n2. 第二项\n3. 子项', normalizeSharedNoteFormat(bulletStyle));
+const memoryStyle = '本轮概要\n1. 结果已提交。\n\n关键点\n1. 回归通过。\n2. 文档已更新。\n\n下一步\n1. 等待验收。';
+check('shared-memory label lines become H2 groups with numbered points',
+  normalizeSharedNoteFormat(memoryStyle) === '## 本轮概要\n1. 结果已提交。\n\n## 关键点\n1. 回归通过。\n2. 文档已更新。\n\n## 下一步\n1. 等待验收。', normalizeSharedNoteFormat(memoryStyle));
 check('all seven shared-note sources are registered',
   Object.keys(TASK_NOTE_SOURCES).join(',') === 'ai,collaborator,shared-memory,submit-fallback,user,collaborator-report,manual-transcription',
   Object.keys(TASK_NOTE_SOURCES));
