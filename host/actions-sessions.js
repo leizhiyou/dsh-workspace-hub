@@ -1210,7 +1210,7 @@ export function installSessionActions(HubService) {
       return { memory: { ...note }, note: { ...taskNote }, brief: this.sessionMemoryBrief(state, sid) };
     },
 
-    appendTaskNoteRecord(state, { task, authorSessionId, authorRole, content, fromSessionMemoryId = null, actor, source = null, visibility = null, needsConfirmation = false, auto = false }) {
+    appendTaskNoteRecord(state, { task, authorSessionId, authorRole, content, fromSessionMemoryId = null, actor, source = null, visibility = null, needsConfirmation = false, auto = false, reportedFromSessionId = null, reportedFromLabel = null, transcribedByLabel = null, reportDraftId = null, reportDraftVersion = null }) {
       const now = nowIso();
       let resolvedSource = clean(source);
       if (!TASK_NOTE_SOURCES[resolvedSource]) {
@@ -1239,6 +1239,9 @@ export function installSessionActions(HubService) {
         hiddenAt: null,
         hiddenBy: null,
         reviewReason: '',
+        ...(reportedFromSessionId ? { reportedFromSessionId, reportedFromLabel: reportedFromLabel || null } : {}),
+        ...(transcribedByLabel ? { transcribedByLabel } : {}),
+        ...(reportDraftId ? { reportDraftId, reportDraftVersion: reportDraftVersion || null } : {}),
         createdAt: now,
         updatedAt: now,
       };

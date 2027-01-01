@@ -980,5 +980,27 @@ check('T-45 next-step dialog explains that the hint is non-blocking and never ch
   source.includes('不会改派、不改变任务状态、不会唤醒会话或自动推进任务')
   && source.includes('等待协作者（协同复核/回传）') && source.includes('等待外部条件或人员'));
 
+const t44Checks = [
+  source.includes("function DeliveryDialog({ task, act, onClose })")
+    && source.includes("act('task.set_delivery', { id: task.id, delivery_mode: 'task_delivery', allowed_actions: allowed }")
+    && source.includes('允许任务内交付')
+    && source.includes('任务内未归集：协作者需在会话回复')
+    && source.includes('只有你（用户）可以明确允许任务内交付'),
+  source.includes("'collaborator-report': '协作者回传'")
+    && source.includes("'manual-transcription': '人工转录'"),
+  source.includes("h('b', {}, '双方确认')")
+    && source.includes('当前稿已获已接受协作者同意；可提交用户验收。')
+    && source.includes("act('task.set_consensus', { id: task.id, required: !consensus.required }")
+    && source.includes("act('task.set_consensus', { id: task.id, required: true, new_draft: true, draft_label: reason || undefined }")
+    && source.includes('新稿不继承旧稿同意，用户不能代替协作者确认'),
+  source.includes("addAction('撤回提交…', () => setDlg({ type: 'withdraw' }))")
+    && source.includes("act('task.withdraw_submission', { id: task.id, reason: reason || '' }")
+    && source.includes('撤回后任务回到进行中，保留上一稿内容与提交历史，清空本次人工验收勾选'),
+];
+check('T-44 delivery authorization dialog exposes only explicit user-granted report/progress actions', t44Checks[0]);
+check('T-44 note source labels cover collaborator reports and manual transcription', t44Checks[1]);
+check('T-44 consensus UI shows current draft state, draft rotation and user-facing boundaries', t44Checks[2]);
+check('T-44 review detail exposes executor self-withdraw with clear consequences', t44Checks[3]);
+
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);

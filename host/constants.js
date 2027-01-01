@@ -153,6 +153,21 @@ export const TASK_NOTE_SOURCES = {
   'shared-memory': '共享私有记忆',
   'submit-fallback': '提交兜底',
   user: '用户补充',
+  'collaborator-report': '协作者回传',
+  'manual-transcription': '人工转录',
+};
+
+export const TASK_DELIVERY_MODES = {
+  read_only: '只读（在会话回复）',
+  task_delivery: '任务内交付',
+};
+export const TASK_DELIVERY_ACTIONS = {
+  post_report: '向本任务贴报告',
+  mark_progress: '标记指定进度点',
+};
+export const CONSENSUS_DECISIONS = {
+  agree: '同意',
+  changes_requested: '要求修改',
 };
 
 export function taskNoteVisibility(note) {

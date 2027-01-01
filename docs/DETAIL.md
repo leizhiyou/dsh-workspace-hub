@@ -764,3 +764,29 @@ T-42/TN-24 暴露的流程问题：任务处于进行中，但没有下一步、
 - **验证**：
   - 新增 `tests/t45.test.mjs` 24 项：hub_task 字段暴露；认领后缺下一步立即可能停滞；执行者记录下一步/负责人/无等待对象后转为进行中；持久化与审计事件；完整 UI 状态 `getFullState` 携带 `progress/nextStep`；协作者、无关会话被拒绝；空参数与非法等待对象校验；等待用户/协作等待/外部等待；取消等待回退人工等待；清空下一步；移除协作者后 5 小时无推进转为可能停滞，状态/执行者/下一步不变且无唤醒；重新记录后恢复；阻塞/解除阻塞/提交自动下一步与提交清空旧字段；旧任务缺字段回退；用户可更新；归档后拒绝更新。
   - `tests/client.test.mjs` 新增 4 项：状态色调与下一步/等待/空闲时间文案、列表/看板/详情渲染与弹窗接线、弹窗非阻塞说明。全量 14 个套件 **705 项通过**（acceptance 56、v4 121、archive 27、v05 31、v06 26、v07 15、collab 53、notes 42、coordination 59、inbox 41、dispatch 36、client 152、t46 22、t45 24）；`node --check` 与 `git diff --check` 通过。未在真实任务上写入测试数据（仅创建 T-57 验收样本用于用户实机核对），真实界面由用户按 T-45 验收步骤核对。
+
+### 12.29 协同交付授权、回传唤醒、共识状态与执行者自撤回（R-08 / T-44）
+
+T-44 按 TN-21 A1–A4 实现协同流程容错，不新增权限系统，不改历史数据，普通任务默认流程不变。
+
+- **A1 交付授权（`task.set_delivery` / `hub_task set_delivery`）**：
+  - 任务默认 `delivery.mode = read_only`（只读，在会话回复），紧凑任务与完整 UI 状态输出 `delivery`：`mode/modeLabel`、`allowedActions`、`allowedActionLabels`、`canPostReport/canMarkProgress`、`grantedBy/grantedAt/isExplicit`。只读时详情显示“任务内未归集：协作者需在会话回复”。
+  - 只有用户（无 Agent 会话）可设置 `task_delivery`，并明确选择 `allowed_actions` 子集（`post_report` 向本任务贴报告、`mark_progress` 标记指定进度点）；未选动作或非法动作报错。执行者/协作者调用 `task_delivery` 被 `task/delivery-needs-user` 拒绝，不能替用户扩大授权；执行者或用户可设回 `read_only`。每次授权写 `delivery-policy` 关键事件。
+  - 详情「协同与共享笔记」新增交付方式行与「允许任务内交付…」弹窗（`DeliveryDialog`，两个动作复选）及「改为只读」按钮。
+- **A2 回传与唤醒（`task.deliver_report` / `deliver_report`）**：
+  - 已接受协作者须在 `task_delivery` 且 `post_report` 已授权时回传；只读或未授权返回 `task/delivery-not-authorized`，不写任何数据。若同时提供 `progress_key`，还需已授权 `mark_progress`，否则在保存前报 `task/progress-mark-not-authorized`，不留部分报告。
+  - 授权回传先通过 `appendTaskNoteRecord` 保存为可见共享笔记（来源 `collaborator-report`「协作者回传」），刷新任务记忆；然后若提供 `progress_key` 才标记该进度点（必要时创建）、按现有 `wait_for` 条件满足等待并调用 `deliverTaskWakes` 投递一次唤醒；同一进度已到达时不重复标记/唤醒，返回回执。未指定进度点或没有有效等待只返回 `receipt`，不自动开启会话。
+  - 人工转录：执行者或用户调用 `deliver_report` 必须填 `reported_session_id`（可选 `reported_from_label`）；笔记来源为 `manual-transcription`「人工转录」，同时记录 `reportedFromSessionId/reportedFromLabel/transcribedByLabel`。即使任务为只读，人工转录仍允许（由用户/执行者主动记录来源），与协作者偷偷写入不同。
+- **A3 共识与验收分离（`task.set_consensus`、`task.review_consensus`）**：
+  - 任务存储 `consensus: { required, draft: {draftId, draftVersion, draftLabel, createdAt, createdBy}, reviews: [...] }`。普通任务默认 `required:false`，`submit` 不变。执行者或用户可用 `set_consensus` 开启/取消要求；开启时如无当前稿自动建版本 1，`new_draft:true`（详情「发布新稿…」）递增版本并生成 `T-xx-Dn`，旧稿复核记录留在数组历史中，但 `taskConsensusInfo` 只统计当前稿，新稿不继承旧稿同意。
+  - 只有已接受协作者会话可 `review_consensus`：`decision=agree` 或 `changes_requested`（必须 `comment`）；记录绑定 `draftId/draftVersion/reviewerSessionId/reviewerLabel/createdAt`。同一审阅人对同稿以最新意见为准；要求修改只写事件并通知执行者，不改变任务状态。非协作者、未要求双方确认或尚无稿件均拒绝。
+  - 派生的 `consensus` 包含 `required/draft/reviews/latestReviews/agreedCount/changesRequestedCount/ready/state/stateLabel/blocker`；仅当存在当前稿、至少一名仍为协作者的审阅人最新意见为同意且无人要求修改时 `ready=true`。`submitTask` 在写结果前检查 `required && !ready` 并以 `task/consensus-required`（409）拦截，提示当前稿与阻断原因。UI 在协同区展示当前稿、状态、复核意见与阻断说明，提供「要求双方确认 / 取消双方确认」「发布新稿…」；并明确提示用户不能代替协作者确认。
+- **A4 执行者自撤回（`task.withdraw_submission` / `withdraw_submission`）**：
+  - 仅当前执行者或用户（`assertExecutor`）可在 `status === 'review'` 时调用；协作者被拒绝。动作将任务回 `in_progress`、`submittedAt=null`、`completedAt=null`、`blocked=null`，保留 `task.result`（上一稿）与提交历史，调用 `clearAcceptanceTicks` 清空本次人工勾选、`returnNodes` 回退节点，刷新推进时间并写 `withdrawn` 关键审计事件（含原稿版本）。
+  - 若任务要求双方确认，撤回时自动 `rotateConsensusDraft` 发布新稿（如“撤回后修改稿” `T-xx-Dn`），旧稿同意不继承；重提必须先让协作者复核新稿。普通任务无此步骤。
+  - 协作者不能 `return`：`returnTask` 对非执行者 Agent 报 `task/return-forbidden`，提示使用 `review_consensus` 的 `changes_requested` 请求修改并提醒；验收 `acceptTask` 对任何 Agent 报 `task/accept-user-only`，只允许用户。所有动作经 `handleAction` 的工作区串行锁，验收与撤回并发时先获得锁者成功、后到者因状态不符失败。
+  - 详情待验收操作栏新增「撤回提交…」弹窗（原因可选），提交调用 `withdraw_submission`，说明保留上一稿/清空勾选/新稿不继承等后果。
+- **工具、提示与状态**：`tools.js` 新增 `COLLAB_FLOW_GUIDE` 与 `delivery_mode/allowed_actions/required/new_draft/draft_label/decision/comment/report/reported_session_id/reported_from_label` 参数；系统提示新增 A1–A4 规则。`appendTaskNoteRecord` 可记录来源与转录人；`service.js` 新增 `taskDeliveryInfo`、`taskConsensusInfo`，供 `compactTask`、`getFullState`、`board` 统一使用。
+- **验证与边界**：
+  - 新增 `tests/t44.test.mjs` **35 项**覆盖 A1–A4 全部路径（见 README T-44 节）；`tests/client.test.mjs` 新增 4 项弹窗/标签/共识/撤回接线检查（156 项）。全量 **15 个套件 744 项通过**；`node --check` 与 `git diff --check` 通过。
+  - 未在真实 DSH 窗口实际点击 T-44 新增的交付授权弹窗、发布新稿弹窗、撤回提交弹窗；这些由客户端接线检查与 Host 测试覆盖，需用户按 T-44 验收步骤核对。验收样本 T-57 仍保留用户操作后的进行中状态，是否取消归档由用户决定。

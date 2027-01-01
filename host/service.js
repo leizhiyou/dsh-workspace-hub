@@ -11,6 +11,9 @@ import {
   TASK_STALL_AFTER_MS,
   TASK_NEXT_WAITING_FOR,
   TASK_NEXT_WAITING_FOR_LABELS,
+  TASK_DELIVERY_MODES,
+  TASK_DELIVERY_ACTIONS,
+  CONSENSUS_DECISIONS,
   TASK_ACTIVE_STATUSES,
   TASK_CLOSED_STATUSES,
   REQUIREMENT_STATUS_LABELS,
@@ -479,6 +482,11 @@ export class HubService {
 	case 'task.block': return this.blockTask(c);
 	case 'task.unblock': return this.unblockTask(c);
 	case 'task.set_next_step': return this.setTaskNextStep(c);
+	case 'task.set_delivery': return this.setTaskDelivery(c);
+	case 'task.deliver_report': return this.deliverTaskReport(c);
+	case 'task.set_consensus': return this.setTaskConsensus(c);
+	case 'task.review_consensus': return this.reviewTaskConsensus(c);
+	case 'task.withdraw_submission': return this.withdrawSubmission(c);
 	case 'task.update_node': return this.updateTaskNode(c);
       case 'task.submit': return this.submitTask(c);
       case 'task.add_evidence': return this.addTaskEvidence(c);
@@ -778,6 +786,8 @@ export class HubService {
       ...task,
       progress: this.taskProgressInfo(state, task, nowMs),
       nextStep: task.nextStep ? { ...task.nextStep } : null,
+      delivery: this.taskDeliveryInfo(task),
+      consensus: this.taskConsensusInfo(task),
     }));
     return {
       ok: true,
@@ -1062,6 +1072,96 @@ export class HubService {
     };
   }
 
+  taskDeliveryInfo(task) {
+    const raw = task.delivery && typeof task.delivery === 'object' ? task.delivery : null;
+    const mode = raw && raw.mode === 'task_delivery' ? 'task_delivery' : 'read_only';
+    const allowedActions = mode === 'task_delivery' && raw && Array.isArray(raw.allowedActions)
+      ? [...new Set(raw.allowedActions)].filter((a) => TASK_DELIVERY_ACTIONS[a])
+      : [];
+    return {
+      mode,
+      modeLabel: TASK_DELIVERY_MODES[mode] || mode,
+      allowedActions,
+      allowedActionLabels: allowedActions.map((a) => TASK_DELIVERY_ACTIONS[a]),
+      canPostReport: allowedActions.includes('post_report'),
+      canMarkProgress: allowedActions.includes('mark_progress'),
+      grantedBy: raw && raw.grantedBy ? { ...raw.grantedBy } : null,
+      grantedAt: (raw && raw.grantedAt) || null,
+      isExplicit: Boolean(raw),
+    };
+  }
+
+  taskConsensusInfo(task) {
+    const raw = task.consensus && typeof task.consensus === 'object' ? task.consensus : null;
+    const required = Boolean(raw && raw.required === true);
+    const draftRaw = raw && raw.draft && raw.draft.draftVersion ? raw.draft : null;
+    const draft = draftRaw ? {
+      id: draftRaw.draftId,
+      version: Number(draftRaw.draftVersion),
+      label: draftRaw.draftLabel || `第 ${draftRaw.draftVersion} 稿`,
+      createdAt: draftRaw.createdAt || null,
+      createdBy: draftRaw.createdBy || null,
+    } : null;
+    const collaboratorIds = new Set((task.collaborators || []).map((c) => c && c.sessionId).filter(Boolean));
+    const reviews = (raw && Array.isArray(raw.reviews) ? raw.reviews : [])
+      .filter((r) => r && draft && r.draftId === draft.id && r.draftVersion === draft.version)
+      .map((r) => ({
+        id: r.id,
+        draftId: r.draftId,
+        draftVersion: r.draftVersion,
+        decision: r.decision,
+        decisionLabel: CONSENSUS_DECISIONS[r.decision] || r.decision,
+        comment: r.comment || '',
+        reviewerSessionId: r.reviewerSessionId || null,
+        reviewerLabel: r.reviewerLabel || '',
+        createdAt: r.createdAt || null,
+        reviewerStillCollaborator: collaboratorIds.has(r.reviewerSessionId),
+      }));
+    const latestByReviewer = new Map();
+    for (const review of reviews) {
+      if (!review.reviewerStillCollaborator) continue;
+      const prev = latestByReviewer.get(review.reviewerSessionId);
+      if (!prev || String(review.createdAt || '') >= String(prev.createdAt || '')) latestByReviewer.set(review.reviewerSessionId, review);
+    }
+    const latestReviews = [...latestByReviewer.values()];
+    const agreed = latestReviews.filter((r) => r.decision === 'agree');
+    const changes = latestReviews.filter((r) => r.decision === 'changes_requested');
+    const ready = !required || Boolean(draft && agreed.length > 0 && changes.length === 0);
+    let state = 'not_required';
+    let stateLabel = '普通流程（无需双方确认）';
+    let blocker = '';
+    if (required) {
+      if (!draft) {
+        state = 'no_draft';
+        stateLabel = '待建立稿件';
+        blocker = '已要求双方确认，但尚未建立当前稿。';
+      } else if (changes.length > 0) {
+        state = 'changes_requested';
+        stateLabel = '当前稿有待处理修改意见';
+        blocker = `当前稿 ${draft.label}（${draft.id}）被要求修改，请处理后发布新稿并重新确认。`;
+      } else if (agreed.length > 0) {
+        state = 'agreed';
+        stateLabel = '当前稿已获协作者同意';
+      } else {
+        state = 'pending';
+        stateLabel = '当前稿待协作者复核';
+        blocker = `当前稿 ${draft.label}（${draft.id}）尚未获得已接受协作者的同意，不能提交用户验收。`;
+      }
+    }
+    return {
+      required,
+      draft,
+      reviews,
+      latestReviews,
+      agreedCount: agreed.length,
+      changesRequestedCount: changes.length,
+      ready,
+      state,
+      stateLabel,
+      blocker,
+    };
+  }
+
   compactTask(state, task) {
     const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
     const current = task.nodes.find((n) => n.status === 'active') || task.nodes.find((n) => n.status === 'pending');
@@ -1119,6 +1219,8 @@ export class HubService {
       blocked: task.blocked ? { ...task.blocked } : null,
       progress: this.taskProgressInfo(state, task),
       nextStep: task.nextStep ? { ...task.nextStep } : null,
+      delivery: this.taskDeliveryInfo(task),
+      consensus: this.taskConsensusInfo(task),
       failure: task.failure ? { ...task.failure } : null,
       worktree: task.worktree ? { ...task.worktree } : null,
       result: task.result ? { ...task.result } : null,

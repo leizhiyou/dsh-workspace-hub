@@ -222,6 +222,9 @@ window.__ModuleLoader__.load({
       .wh-flow-k { color: var(--wh-muted); }
       .wh-flow-v { color: var(--wh-text2); min-width: 0; overflow-wrap: anywhere; }
       .wh-flow-stall { margin-top: 7px; padding-top: 6px; border-top: 1px dashed color-mix(in srgb, var(--wh-red) 35%, transparent); font-size: 10.5px; line-height: 1.55; color: var(--wh-red-text); }
+      .wh-delivery-box { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--wh-line); border-radius: 9px; background: var(--wh-soft); display: flex; flex-direction: column; gap: 5px; }
+      .wh-delivery-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; line-height: 1.55; color: var(--wh-text2); }
+      .wh-delivery-row b { color: var(--wh-text); font-weight: 600; }
 
       /* ===== detail panes ===== */
       .wh-detail { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -1519,6 +1522,8 @@ window.__ModuleLoader__.load({
       'shared-memory': '共享私有记忆',
       'submit-fallback': '提交兜底',
       user: '用户补充',
+      'collaborator-report': '协作者回传',
+      'manual-transcription': '人工转录',
     };
     function taskNoteVisibility(note) {
       const value = note && note.visibility;
@@ -3438,6 +3443,55 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function DeliveryDialog({ task, act, onClose }) {
+      const current = task.delivery || {};
+      const initial = asArray(current.allowedActions);
+      const [postReport, setPostReport] = React.useState(initial.length ? initial.includes('post_report') : true);
+      const [markProgress, setMarkProgress] = React.useState(initial.length ? initial.includes('mark_progress') : true);
+      const [working, setWorking] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const workingRef = React.useRef(false);
+      const submit = async () => {
+        if (workingRef.current) return;
+        const allowed = [];
+        if (postReport) allowed.push('post_report');
+        if (markProgress) allowed.push('mark_progress');
+        if (!allowed.length) { setError('至少选择一项明确允许的动作；不允许任何动作时请保持只读。'); return; }
+        workingRef.current = true;
+        setWorking(true);
+        setError('');
+        try {
+          const ok = await act('task.set_delivery', { id: task.id, delivery_mode: 'task_delivery', allowed_actions: allowed }, '已允许任务内交付（仅所选动作）');
+          if (ok) onClose();
+        } catch (e) {
+          setError(errText(e));
+        } finally {
+          workingRef.current = false;
+          setWorking(false);
+        }
+      };
+      return h(Dialog, {
+        title: '允许任务内交付 · ' + task.id,
+        onClose,
+        width: 500,
+        footer: [
+          h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: onClose, disabled: working }, '取消'),
+          h('button', { key: 'ok', type: 'button', className: 'wh-btn primary', onClick: submit, disabled: working }, working ? '保存中…' : '保存授权'),
+        ],
+      },
+        h('div', { className: 'wh-dialog-text' }, '默认只读：协作者只能在会话回复。只有你（用户）可以明确允许任务内交付，而且授权只覆盖下面勾选的具体动作；执行者或协作者不能替你扩大授权。'),
+        h('label', { className: 'wh-checkline' },
+          h('input', { type: 'checkbox', checked: postReport, 'data-autofocus': true, onChange: (e) => setPostReport(e.target.checked) }),
+          h('span', {}, '向本任务贴报告：允许已接受协作者用 deliver_report 把报告保存为任务共享笔记（仍不能提交结果或改变任务状态）'),
+        ),
+        h('label', { className: 'wh-checkline' },
+          h('input', { type: 'checkbox', checked: markProgress, onChange: (e) => setMarkProgress(e.target.checked) }),
+          h('span', {}, '标记指定进度点：允许协作者在回传报告时标记指定 progress_key，并按仍有效的等待条件最多投递一次唤醒；没有等待只返回回执'),
+        ),
+        error ? h('div', { className: 'wh-form-err' }, error) : null,
+      );
+    }
+
     // ------------------------------------------------------------------
     // Form modals
     // ------------------------------------------------------------------
@@ -4658,6 +4712,8 @@ window.__ModuleLoader__.load({
       const progressActive = !task.archivedAt && ['assigned', 'in_progress', 'blocked'].includes(task.status);
       const flow = taskFlowInfo(task);
       const flowVisible = !!flow && taskFlowActiveForHint(task);
+      const delivery = task.delivery || { mode: 'read_only', modeLabel: '只读（在会话回复）', allowedActions: [], allowedActionLabels: [], isExplicit: false };
+      const consensus = task.consensus || { required: false, draft: null, reviews: [], latestReviews: [], state: 'not_required', stateLabel: '普通流程（无需双方确认）', ready: true };
       const dispatchMode = state.dispatchMode || 'suggest';
       const dispatchModeLabel = DISPATCH_MODE_LABELS[dispatchMode] || dispatchMode;
       const collabHistory = collaborationInviteHistory(task);
@@ -4899,6 +4955,34 @@ window.__ModuleLoader__.load({
         h('div', { className: 'wh-sec-head' },
           h('h3', { className: 'wh-sec-title' }, '协同与共享笔记'),
           h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '一个执行者 · 被邀请方接受后才可见共享内容 · 协作者只能补笔记'),
+        ),
+        h('div', { className: 'wh-delivery-box' },
+          h('div', { className: 'wh-delivery-row' },
+            h('b', {}, '交付方式'),
+            h('span', {}, delivery.modeLabel),
+            delivery.mode === 'task_delivery'
+              ? h('span', { className: 'wh-muted' }, '已允许：' + asArray(delivery.allowedActionLabels).join('、'))
+              : h('span', { className: 'wh-muted' }, '任务内未归集：协作者需在会话回复'),
+            delivery.isExplicit && delivery.grantedAt
+              ? h('span', { className: 'wh-muted', style: { fontSize: '10px' } }, (delivery.grantedBy && delivery.grantedBy.label ? delivery.grantedBy.label + ' · ' : '') + fmtDateTime(delivery.grantedAt))
+              : null,
+            !task.archivedAt ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => setDlg({ type: 'delivery' }) }, delivery.mode === 'task_delivery' ? '调整授权…' : '允许任务内交付…') : null,
+            delivery.mode === 'task_delivery' && !task.archivedAt ? h('button', { type: 'button', className: 'wh-btn xs ghost', disabled: busy, onClick: () => act('task.set_delivery', { id: task.id, delivery_mode: 'read_only' }, '已改为只读交付') }, '改为只读') : null,
+          ),
+          h('div', { className: 'wh-delivery-row' },
+            h('b', {}, '双方确认'),
+            h(Chip, { tone: consensus.required ? (consensus.ready ? 'good' : 'amber') : undefined }, consensus.required ? consensus.stateLabel : '未要求（普通流程）'),
+            consensus.draft ? h('span', {}, consensus.draft.label + '（' + consensus.draft.id + ' · 版本 ' + consensus.draft.version + '）') : null,
+            !task.archivedAt ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => act('task.set_consensus', { id: task.id, required: !consensus.required }, consensus.required ? '已取消双方确认要求' : '已要求双方确认，当前稿需协作者同意') }, consensus.required ? '取消双方确认' : '要求双方确认') : null,
+            consensus.required && !task.archivedAt ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => setDlg({ type: 'new-draft' }) }, '发布新稿…') : null,
+          ),
+          consensus.required ? h('div', { className: 'wh-muted', style: { fontSize: '10.5px', lineHeight: 1.55 } },
+            consensus.ready ? '当前稿已获已接受协作者同意；可提交用户验收。' : (consensus.blocker || '当前稿尚未获得协作者同意。'),
+            ' 协作者使用 review_consensus 对当前稿登记同意/要求修改；新稿不继承旧稿同意，用户不能代替协作者确认。',
+          ) : null,
+          consensus.reviews && consensus.reviews.length ? h('div', { className: 'wh-muted', style: { fontSize: '10px', lineHeight: 1.55, marginTop: '3px' } },
+            '当前稿复核：' + consensus.reviews.slice(-3).map((r) => r.reviewerLabel + ' · ' + r.decisionLabel + (r.comment ? '（' + r.comment.slice(0, 80) + '）' : '')).join('；'),
+          ) : null,
         ),
         h('div', { className: 'wh-collab-people' },
           h('span', { className: 'wh-collab-person' }, h(Dot, { tone: 'run' }), '执行者', h('b', {}, execSessionId ? sessionNameOf(execSessionId, ex.label) : '暂无')),
@@ -5281,6 +5365,7 @@ window.__ModuleLoader__.load({
         addAction('取消', () => setDlg({ type: 'cancel' }), { danger: true });
       } else if (task.status === 'review') {
         addAction('验收并归集', () => setDlg({ type: 'accept' }), { primary: true });
+        addAction('撤回提交…', () => setDlg({ type: 'withdraw' }));
         addAction('退回修改…', () => setDlg({ type: 'return' }));
         addAction('取消', () => setDlg({ type: 'cancel' }), { danger: true });
       } else if (task.status === 'done') {
@@ -5327,6 +5412,19 @@ window.__ModuleLoader__.load({
           });
         } else if (dlg.type === 'next-step') {
           dialog = h(NextStepDialog, { task, act, onClose: closeDlg });
+        } else if (dlg.type === 'delivery') {
+          dialog = h(DeliveryDialog, { task, act, onClose: closeDlg });
+        } else if (dlg.type === 'new-draft') {
+          dialog = h(ReasonDialog, {
+            title: '发布新稿 · ' + task.id,
+            label: '新稿名称',
+            required: false,
+            placeholder: '例如：合并稿 v2（留空则使用“第 N 稿”）',
+            confirmLabel: '发布新稿',
+            intro: '发布新稿会递增稿件版本；旧稿的同意或修改意见保留为历史，但不会继承到新稿，需要协作者重新复核。',
+            onClose: closeDlg,
+            onSubmit: async ({ reason }) => !!(await act('task.set_consensus', { id: task.id, required: true, new_draft: true, draft_label: reason || undefined }, '已发布新稿，旧稿同意不继承')),
+          });
         } else if (dlg.type === 'assign') {
           dialog = h(AssignModal, { task, sessions, agentStatus, act, onClose: closeDlg, queueMode: !!dlg.queue });
         } else if (dlg.type === 'dispatch-session') {
@@ -5354,6 +5452,17 @@ window.__ModuleLoader__.load({
               h('li', {}, '若仍有未完成的并入任务，需要先完成、转出或取消它们。'),
             ),
           );
+        } else if (dlg.type === 'withdraw') {
+          dialog = h(ReasonDialog, {
+            title: '撤回待验收提交 · ' + task.id,
+            label: '撤回原因（可选）',
+            required: false,
+            placeholder: '例如：补充遗漏的回归测试后再提交',
+            confirmLabel: '撤回提交',
+            intro: '只有当前执行者或用户可以撤回。撤回后任务回到进行中，保留上一稿内容与提交历史，清空本次人工验收勾选；若任务要求双方确认，将自动发布新稿，旧稿同意不继承。',
+            onClose: closeDlg,
+            onSubmit: async ({ reason }) => !!(await act('task.withdraw_submission', { id: task.id, reason: reason || '' }, '已撤回提交，任务回到进行中')),
+          });
         } else if (dlg.type === 'return') {
           dialog = h(ReasonDialog, {
             title: '退回修改 · ' + task.id, label: '退回原因', placeholder: '哪些地方需要修改？', confirmLabel: '退回修改',

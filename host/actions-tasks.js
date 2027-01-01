@@ -9,7 +9,11 @@ import {
   TASK_STALL_AFTER_MS,
   TASK_NEXT_WAITING_FOR,
   TASK_NEXT_WAITING_FOR_LABELS,
+  TASK_DELIVERY_MODES,
+  TASK_DELIVERY_ACTIONS,
+  CONSENSUS_DECISIONS,
   REQUIREMENT_STATUS_LABELS,
+  TASK_NOTE_VISIBILITIES,
   taskNoteVisibility,
   HubError,
   nowIso,
@@ -1264,6 +1268,360 @@ export function installTaskActions(HubService) {
       return { task: this.compactTask(c.state, task) };
     },
 
+    rotateConsensusDraft(task, label, now, actor) {
+      const raw = task.consensus && typeof task.consensus === 'object' ? task.consensus : { required: false, reviews: [] };
+      const previousVersion = raw.draft && Number(raw.draft.draftVersion) ? Number(raw.draft.draftVersion) : 0;
+      const version = previousVersion + 1;
+      const draft = {
+        draftId: `${task.id}-D${version}`,
+        draftVersion: version,
+        draftLabel: clean(label).slice(0, 120) || `第 ${version} 稿`,
+        createdAt: now,
+        createdBy: actor || null,
+      };
+      raw.draft = draft;
+      raw.reviews = Array.isArray(raw.reviews) ? raw.reviews : [];
+      task.consensus = raw;
+      return draft;
+    },
+
+    async setTaskDelivery(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复再修改交付授权', 'task/archived', 400);
+      const mode = clean(p.delivery_mode || p.mode).toLowerCase();
+      if (!TASK_DELIVERY_MODES[mode]) throw new HubError('交付方式只能是 read_only（只读，在会话回复）或 task_delivery（任务内交付）', 'task/delivery-invalid', 400);
+      if (mode === 'task_delivery' && c.agent) {
+        throw new HubError('只有用户可明确允许任务内交付；执行者或协作者不能替用户扩大授权。', 'task/delivery-needs-user', 403);
+      }
+      if (mode === 'read_only') this.assertExecutor(c, task, '设置只读交付');
+      let allowedActions = [];
+      if (mode === 'task_delivery') {
+        const rawActions = Array.isArray(p.allowed_actions)
+          ? p.allowed_actions
+          : (typeof p.allowed_actions === 'string' ? p.allowed_actions.split(/[\s,，;；]+/) : []);
+        allowedActions = [...new Set(rawActions.map((a) => clean(a)).filter(Boolean))];
+        if (allowedActions.length === 0) throw new HubError('任务内交付需要明确选择允许的具体动作：post_report（向本任务贴报告）、mark_progress（标记指定进度点）', 'task/delivery-actions-required', 400);
+        const invalid = allowedActions.filter((a) => !TASK_DELIVERY_ACTIONS[a]);
+        if (invalid.length) throw new HubError(`未知的交付动作：${invalid.join('、')}；可选：${Object.keys(TASK_DELIVERY_ACTIONS).join(' / ')}`, 'task/delivery-action-invalid', 400);
+      }
+      const now = nowIso();
+      task.delivery = {
+        mode,
+        allowedActions,
+        grantedBy: c.agent ? { sessionId: c.agent.id, label: c.actor?.label || '执行者' } : { sessionId: null, label: '你' },
+        grantedAt: now,
+      };
+      task.updatedAt = now;
+      this.log(state, c, {
+        type: 'task',
+        action: 'delivery-policy',
+        level: 'key',
+        label: '任务 · 交付授权',
+        title: `${task.id} 交付方式：${TASK_DELIVERY_MODES[mode]}`,
+        description: mode === 'task_delivery'
+          ? `用户明确允许：${allowedActions.map((a) => TASK_DELIVERY_ACTIONS[a]).join('、')}；授权仅覆盖这些动作，不包含其他写入或状态变更。`
+          : '只读模式：协作者在会话回复；任务内不归集协作者报告，除非用户或执行者人工转录并注明来源。',
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task), delivery: this.taskDeliveryInfo(task) };
+    },
+
+    async deliverTaskReport(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复再回传报告', 'task/archived', 400);
+      if (!['assigned', 'in_progress', 'blocked', 'review'].includes(task.status)) {
+        throw new HubError(`任务当前为「${TASK_STATUS_LABELS[task.status]}」，不能回传复核报告。`, 'task/invalid-state', 400);
+      }
+      const content = clean(p.report ?? p.content);
+      if (!content) throw new HubError('回传报告内容不能为空（report）', 'task/report-required', 400);
+      if (content.length > 8000) throw new HubError('回传报告过长（最多 8000 字）', 'task/report-too-long', 400);
+      const agentId = c.agent?.id || null;
+      let role = agentId ? this.sessionRoleInTask(task, agentId) : 'user';
+      const reportedSessionId = clean(p.reported_session_id);
+      const isManual = !agentId || Boolean(reportedSessionId) || role === 'executor';
+      const progressKey = (p.progress_key || '').trim();
+      const delivery = this.taskDeliveryInfo(task);
+      if (!isManual) {
+        if (role !== 'collaborator') throw new HubError('只有该任务的协作者可以回传复核报告', 'task/report-forbidden', 403);
+        if (delivery.mode !== 'task_delivery' || !delivery.canPostReport) {
+          throw new HubError('任务内未归集：当前为只读交付，协作者应在会话回复；需要用户明确允许“向本任务贴报告”后才可回传。', 'task/delivery-not-authorized', 403);
+        }
+        if (progressKey && !delivery.canMarkProgress) {
+          throw new HubError('用户未授权“标记指定进度点”；报告不能被保存，也不能触发唤醒。', 'task/progress-mark-not-authorized', 403);
+        }
+      } else {
+        if (agentId) {
+          if (role !== 'executor') throw new HubError('只有执行者或用户可以人工转录协作者报告', 'task/report-forbidden', 403);
+          if (!reportedSessionId) throw new HubError('人工转录必须填写来源会话（reported_session_id）并注明转录人', 'task/report-source-required', 400);
+        } else if (!reportedSessionId) {
+          throw new HubError('人工转录必须填写来源会话（reported_session_id）并注明转录人', 'task/report-source-required', 400);
+        }
+      }
+      if (progressKey && !['assigned', 'in_progress', 'blocked'].includes(task.status)) {
+        throw new HubError('只有进行中的协同任务可以标记进度点；待验收或终态任务不登记进度。', 'task/progress-inactive', 400);
+      }
+      const now = nowIso();
+      const actor = c.actor || c.agent || { kind: 'user', label: '你' };
+      let note;
+      if (isManual) {
+        const sourceRec = (state.sessionRecords || []).find((r) => r.id === reportedSessionId);
+        const sourceLabel = clean(p.reported_from_label) || (sourceRec && sourceRec.title) || `会话 ${short(reportedSessionId)}`;
+        note = this.appendTaskNoteRecord(state, {
+          task,
+          authorSessionId: agentId || null,
+          authorRole: agentId ? 'executor' : 'user',
+          content,
+          actor,
+          source: 'manual-transcription',
+          reportedFromSessionId: reportedSessionId,
+          reportedFromLabel: sourceLabel,
+          transcribedByLabel: actor.label || (agentId ? `会话 ${short(agentId)}` : '你'),
+        });
+      } else {
+        note = this.appendTaskNoteRecord(state, {
+          task,
+          authorSessionId: agentId,
+          authorRole: 'collaborator',
+          content,
+          actor,
+          source: 'collaborator-report',
+        });
+      }
+      note.visibility = 'visible';
+      task.updatedAt = now;
+      if (typeof this.refreshTaskMemoryFromNotes === 'function') this.refreshTaskMemoryFromNotes(state, task);
+
+      let progressMarked = false;
+      let progressAlreadyReached = false;
+      let wakes = [];
+      let satisfied = [];
+      if (progressKey) {
+        this.ensureTaskProgressLists(task);
+        const key = this.progressKeyOf(progressKey);
+        if (!key) throw new HubError('进度点标识无效', 'task/progress-key-required', 400);
+        let signal = task.collaborationSignals.find((item) => item.key === key);
+        if (signal && signal.status === 'reached') {
+          progressAlreadyReached = true;
+        } else {
+          if (!signal) {
+            signal = {
+              id: store.nextId(state, 'SG'),
+              taskId: task.id,
+              key,
+              title: clean(p.progress_title || p.title).slice(0, 120) || key,
+              description: clean(p.progress_description || p.description).slice(0, 1000),
+              ownerSessionId: isManual ? null : agentId,
+              createdBy: agentId || 'user',
+              createdByLabel: actor.label || '',
+              status: 'pending',
+              createdAt: now,
+              updatedAt: now,
+              reachedAt: null,
+              reachedBy: null,
+              reachedByLabel: '',
+              reachedNote: '',
+            };
+            task.collaborationSignals.push(signal);
+          }
+          signal.status = 'reached';
+          signal.reachedAt = now;
+          signal.reachedBy = agentId || 'user';
+          signal.reachedByLabel = actor.label || '';
+          signal.reachedNote = clean(p.progress_note || p.note).slice(0, 2000) || `报告已回传 ${note.id}`;
+          signal.updatedAt = now;
+          progressMarked = true;
+          for (const wait of task.collaborationWaits || []) {
+            if (!wait || wait.status !== 'waiting') continue;
+            const conditions = Array.isArray(wait.conditions) ? wait.conditions : [];
+            const states = conditions.map((conditionKey) => task.collaborationSignals.find((item) => item.key === conditionKey)?.status === 'reached');
+            const reached = wait.mode === 'any' ? states.some(Boolean) : states.length > 0 && states.every(Boolean);
+            if (!reached) continue;
+            wait.status = 'satisfied';
+            wait.satisfiedAt = now;
+            wait.updatedAt = now;
+            satisfied.push(wait);
+          }
+          task.lastProgressAt = now;
+          task.updatedAt = now;
+        }
+      }
+      this.log(state, c, {
+        type: 'task',
+        action: 'report-delivered',
+        level: 'key',
+        label: isManual ? '任务 · 人工转录报告' : '任务 · 协作者回传',
+        title: isManual
+          ? `${task.id} 人工转录报告 ${note.id}（来源 ${note.reportedFromLabel}）`
+          : `${task.id} 收到协作者回传 ${note.id}`,
+        description: [
+          isManual ? `来源会话：${note.reportedFromLabel}；转录人：${note.transcribedByLabel}` : `回传会话：${actor.label || agentId}`,
+          progressKey ? `标记进度点：${progressKey}` : '未标记进度点',
+          `已保存为任务共享笔记 ${note.id}`,
+        ].join('；'),
+        taskId: task.id,
+        sessionId: agentId || note.reportedFromSessionId || undefined,
+        noteId: note.id,
+        requirementId: task.requirementId || undefined,
+      });
+      if (progressMarked) {
+        this.log(state, c, {
+          type: 'task',
+          action: 'progress-reached',
+          level: 'key',
+          label: '任务 · 进度到达',
+          title: `${task.id} 进度点「${task.collaborationSignals.find((s) => s.key === progressKey).title}」已到达`,
+          description: `${isManual ? '人工转录报告' : '协作者回传报告'} ${note.id}${progressKey ? `；标记：${progressKey}` : ''}${satisfied.length ? `；满足等待 ${satisfied.map((w) => w.id).join('、')}` : '；当前没有等待，不需要唤醒'}`,
+          taskId: task.id,
+          sessionId: agentId || undefined,
+          requirementId: task.requirementId || undefined,
+        });
+        if (satisfied.length > 0) wakes = await this.deliverTaskWakes(c, task, satisfied);
+      }
+      const message = progressKey
+        ? (wakes.length > 0 ? `报告已保存为任务记录 ${note.id} 并标记进度 ${progressKey}；已按有效等待投递唤醒 ${wakes.length} 次。` : `报告已保存为任务记录 ${note.id} 并标记进度 ${progressKey}；当前没有有效等待，仅返回回执，不自动开启会话。`)
+        : `报告已保存为任务记录 ${note.id}；未指定进度点，仅返回回执，不自动开启会话。`;
+      return { task: this.compactTask(state, task), note: { ...note }, receipt: { noteId: note.id, progressKey: progressKey || null, progressMarked, progressAlreadyReached, waitsSatisfied: satisfied.length, wakes: wakes.length }, wakes, message };
+    },
+
+    async setTaskConsensus(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复再调整双方确认', 'task/archived', 400);
+      this.assertExecutor(c, task, '设置双方确认');
+      const hasAny = has(p, 'required') || has(p, 'new_draft') || has(p, 'draft_label');
+      if (!hasAny) throw new HubError('需要提供 required（是否要求双方确认）、new_draft（是否发布新稿）或 draft_label（稿件名称）', 'task/consensus-empty', 400);
+      const now = nowIso();
+      const raw = task.consensus && typeof task.consensus === 'object' ? task.consensus : { required: false, reviews: [] };
+      raw.reviews = Array.isArray(raw.reviews) ? raw.reviews : [];
+      if (has(p, 'required')) raw.required = asBool(p.required, false);
+      task.consensus = raw;
+      const actor = { sessionId: c.agent?.id || null, label: c.actor?.label || '你' };
+      let createdDraft = null;
+      if (asBool(p.new_draft, false)) {
+        createdDraft = this.rotateConsensusDraft(task, p.draft_label, now, actor);
+      } else if (raw.required && !raw.draft) {
+        createdDraft = this.rotateConsensusDraft(task, p.draft_label || '初稿', now, actor);
+      } else if (has(p, 'draft_label') && raw.draft) {
+        raw.draft.draftLabel = clean(p.draft_label).slice(0, 120) || raw.draft.draftLabel;
+        task.consensus = raw;
+      } else {
+        task.consensus = raw;
+      }
+      task.lastProgressAt = now;
+      task.updatedAt = now;
+      const info = this.taskConsensusInfo(task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'consensus-updated',
+        level: 'key',
+        label: '任务 · 双方确认',
+        title: `${task.id} ${info.required ? '要求双方确认' : '取消双方确认强制'}${createdDraft ? `，发布新稿「${createdDraft.draftLabel}」（${createdDraft.draftId}）` : ''}`,
+        description: info.draft
+          ? `当前稿：${info.draft.label}（${info.draft.id}，版本 ${info.draft.version}）；状态：${info.stateLabel}${createdDraft ? '；新稿不继承此前稿件同意，需重新复核' : ''}`
+          : '当前未建立稿件；普通任务默认不要求双方确认。',
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task), consensus: this.taskConsensusInfo(task), newDraft: createdDraft ? { ...createdDraft } : null };
+    },
+
+    async reviewTaskConsensus(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，不能提交复核意见', 'task/archived', 400);
+      if (!c.agent) throw new HubError('只有已接受的协作者会话可以登记复核意见；用户不能代替协作者确认。', 'task/consensus-reviewer-required', 403);
+      if (this.sessionRoleInTask(task, c.agent.id) !== 'collaborator') {
+        throw new HubError('只有该任务已接受的协作者可以提交复核意见；执行者或无关会话不能代替复核。', 'task/consensus-forbidden', 403);
+      }
+      const info = this.taskConsensusInfo(task);
+      if (!info.required) throw new HubError('任务未要求双方确认，无需登记共识复核。', 'task/consensus-not-required', 400);
+      if (!info.draft) throw new HubError('尚未建立当前稿，无法登记复核意见。', 'task/consensus-no-draft', 400);
+      const decision = clean(p.decision).toLowerCase();
+      if (!CONSENSUS_DECISIONS[decision]) throw new HubError('复核结论只能是 agree（同意）或 changes_requested（要求修改）', 'task/consensus-decision-invalid', 400);
+      const comment = clean(p.comment || p.note).slice(0, 2000);
+      if (decision === 'changes_requested' && !comment) throw new HubError('要求修改需要填写意见（comment）', 'task/consensus-comment-required', 400);
+      const now = nowIso();
+      const raw = task.consensus && typeof task.consensus === 'object' ? task.consensus : { required: true, draft: null, reviews: [] };
+      raw.reviews = Array.isArray(raw.reviews) ? raw.reviews : [];
+      const review = {
+        id: store.nextId(state, 'RV'),
+        draftId: info.draft.id,
+        draftVersion: info.draft.version,
+        decision,
+        comment,
+        reviewerSessionId: c.agent.id,
+        reviewerLabel: c.actor?.label || `会话 ${short(c.agent.id)}`,
+        createdAt: now,
+      };
+      raw.reviews.push(review);
+      task.consensus = raw;
+      task.lastProgressAt = now;
+      task.updatedAt = now;
+      const after = this.taskConsensusInfo(task);
+      this.log(state, c, {
+        type: 'task',
+        action: 'consensus-review',
+        level: 'key',
+        label: '任务 · 共识复核',
+        title: `${task.id} 复核意见：${CONSENSUS_DECISIONS[decision]}（${info.draft.label} ${info.draft.id}）`,
+        description: `确认人：${review.reviewerLabel}；稿件：${info.draft.label}（${info.draft.id}，版本 ${info.draft.version}）${comment ? `；意见：${comment.slice(0, 300)}` : ''}；当前状态：${after.stateLabel}`,
+        taskId: task.id,
+        sessionId: c.agent.id,
+        requirementId: task.requirementId || undefined,
+      });
+      if (decision === 'changes_requested') {
+        const target = task.executor?.sessionId || (task.executor?.kind === 'subagent' ? task.executor.parentSessionId : null);
+        if (target) {
+          this.queueNotify(c, target, `[任务中心] ${task.id}「${task.title}」当前稿 ${info.draft.label}（${info.draft.id}）被协作者要求修改：${comment}。请处理并发布新稿；协作者不能直接改变任务状态。`);
+        }
+      }
+      return { task: this.compactTask(state, task), consensus: after, review: { ...review } };
+    },
+
+    async withdrawSubmission(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      this.assertExecutor(c, task, '撤回待验收提交');
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复再撤回提交', 'task/archived', 400);
+      if (task.status !== 'review') {
+        throw new HubError(`只有待验收的任务可以撤回提交；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
+      }
+      if (!task.result) throw new HubError('任务没有待撤回的提交结果', 'task/no-result', 400);
+      const now = nowIso();
+      const withdrawnVersion = Number(task.result.submissionVersion) || (Array.isArray(task.submissions) ? task.submissions.length + 1 : 1);
+      clearAcceptanceTicks(task);
+      task.status = 'in_progress';
+      task.completedAt = null;
+      task.submittedAt = null;
+      task.blocked = null;
+      task.lastProgressAt = now;
+      task.updatedAt = now;
+      this.returnNodes(task);
+      let newDraft = null;
+      if (task.consensus && task.consensus.required) {
+        newDraft = this.rotateConsensusDraft(task, '撤回后修改稿', now, { sessionId: c.agent?.id || null, label: c.actor?.label || '你' });
+      }
+      this.log(state, c, {
+        type: 'task',
+        action: 'withdrawn',
+        level: 'key',
+        label: '任务 · 撤回提交',
+        title: `${task.id} 执行者撤回待验收提交（原第 ${withdrawnVersion} 稿）`,
+        description: `撤回原因：${clean(p.reason) || '执行者主动撤回'}；上一稿内容与提交快照保留在历史中，本次人工验收勾选已清空，任务回到进行中${newDraft ? `；双方确认稿已转为「${newDraft.draftLabel}」（${newDraft.draftId}），旧稿同意不继承` : ''}。`,
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task), withdrawnVersion, newDraft: newDraft ? { ...newDraft } : null };
+    },
+
     async setTaskNextStep(c) {
       const state = c.state;
       const p = c.payload;
@@ -1366,6 +1724,10 @@ export function installTaskActions(HubService) {
       }
       const summary = clean(p.result_summary ?? p.summary);
       if (!summary) throw new HubError('提交结果需要填写摘要（result_summary）', 'task/result-required', 400);
+      const consensus = this.taskConsensusInfo(task);
+      if (consensus.required && !consensus.ready) {
+        throw new HubError(consensus.blocker || '当前稿尚未获得协作者同意，不能提交用户验收。', 'task/consensus-required', 409);
+      }
       const now = nowIso();
       const priorSubmissions = Array.isArray(task.submissions) ? task.submissions : [];
       let highestSubmissionVersion = priorSubmissions.reduce((max, item) => Math.max(max, Number(item && item.submissionVersion) || 0), 0);
@@ -1573,6 +1935,7 @@ export function installTaskActions(HubService) {
     async acceptTask(c) {
       const state = c.state;
       const task = this.requireTask(state, c.payload.id);
+      if (c.agent) throw new HubError('验收只能由用户执行；执行者或协作者不能代替用户验收。', 'task/accept-user-only', 403);
       if (task.status !== 'review') {
         throw new HubError(`只有待验收的任务可以验收；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
       }
@@ -1621,6 +1984,9 @@ export function installTaskActions(HubService) {
       const state = c.state;
       const p = c.payload;
       const task = this.requireTask(state, p.id);
+      if (c.agent && task.executor?.sessionId !== c.agent.id) {
+        throw new HubError('协作者只能提交“要求修改”的复核意见并提醒，不能直接退回任务或改变状态；请由执行者或用户处理。', 'task/return-forbidden', 403);
+      }
       if (task.status !== 'review') {
         throw new HubError(`只有待验收的任务可以退回修改；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
       }
