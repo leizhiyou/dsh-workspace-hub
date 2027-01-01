@@ -119,7 +119,10 @@ test('zero remaining is one confirmation, legacy versions never bulk, archived a
     const snapshot = api.captureAcceptanceSnapshot(task, workspaceId);
     const dialog = render(api.TaskAcceptanceDialog, { task, workspaceId, snapshot });
     assert.equal(dialog.props.confirmLabel, '确认验收并归集');
-    assert.deepEqual(plain(api.acceptanceRequestOf(snapshot)), { id: task.id, expected_submission_version: task.result.submissionVersion });
+    assert.deepEqual(plain(api.acceptanceRequestOf(snapshot)), {
+      id: task.id, expected_submission_version: task.result.submissionVersion,
+      ...(task.result.submissionVersion === null ? {} : { expected_remaining_step_ids: [] }),
+    });
     if (task.result.submissionVersion === null) assert.match(text(dialog), /不能批量确认.*逐项核对/);
   }
   for (const task of [{ ...review, archivedAt: 'recorded' }, { ...review, consensus: { required: true } },
@@ -166,6 +169,28 @@ test('done shows only a matching explicit user receipt and never derives one fro
   }
   const legacyAcceptedNow = { ...task, result: {}, acceptanceReceipt: { ...receipt, submissionVersion: null } };
   assert.equal(api.currentAcceptanceReceiptOf(legacyAcceptedNow), legacyAcceptedNow.acceptanceReceipt);
+});
+
+test('a committed accept with no view keeps raw history and renders the receipt instead of offering another accept', () => {
+  const { api, render } = client();
+  const submissions = [{ submissionVersion: 2, summary: '完整历史' }];
+  const previous = { workspaceId, state: { tasks: [{ ...review, submissions }, { id: 'another' }] } };
+  const receipt = { source: 'user', actorLabel: '你', at: '2027-01-01T01:00:00.000Z', submissionVersion: 3 };
+  const response = { result: { task: { ...review, status: 'done', acceptanceReceipt: receipt }, warnings: ['清理记录未保存'] } };
+  const data = api.applyWorkspaceActionResponse(previous, response, 'task.accept', workspaceId);
+  assert.equal(data.state.tasks[0].status, 'done');
+  assert.equal(data.state.tasks[0].submissions, submissions);
+  assert.equal(data.state.tasks[1], previous.state.tasks[1]);
+  assert.equal(api.currentAcceptanceReceiptOf(data.state.tasks[0]), receipt);
+  const detail = render(api.TaskDetail, { task: data.state.tasks[0], state: {}, workspaceId, sessions: [], modules: [], agentStatus: {} });
+  const evidence = find(detail, (node) => node.type?.name === 'AutomationEvidenceSection');
+  assert.equal(typeof evidence.props.onAddLate, 'function');
+  assert.equal(find(detail, (node) => node.type === 'button' && text(node) === '验收并归集'), undefined);
+  assert.match(api.taskActionSuccessMessage('task.accept', '已验收并归集', response), /已验收并归集.*清理记录未保存/s);
+  const later = { ...review, result: { submissionVersion: 4 } };
+  const laterState = { workspaceId, state: { tasks: [later] } };
+  assert.equal(api.applyWorkspaceActionResponse(laterState, response, 'task.accept', workspaceId).state.tasks[0], later);
+  assert.equal(api.applyWorkspaceActionResponse(laterState, response, 'task.accept', 'different-workspace'), laterState);
 });
 
 test('blocked or archived detail exposes recovery controls instead of submit or accept', () => {
@@ -297,7 +322,7 @@ test('draft refresh and confirmed revocation address the same displayed versions
   button(render(api.ArtifactRow, savedProps), '撤销访问…').props.onClick();
   assert.equal(requests.length, 1);
   const confirm = find(render(api.ArtifactRow, savedProps), (node) => node.type?.name === 'ConfirmDialog');
-  assert.match(text(confirm), /不会删除已经下载或保存的副本/);
+  assert.match(text(confirm), /所有提交版本.*不会删除已经下载或保存的副本/);
   assert.equal(await confirm.props.onConfirm(), true);
   assert.deepEqual(requests, [
     { workspaceId, action: 'refresh', payload: { taskId: review.id, view: 'draft', artifactId: item.id, draftVersion: 4 } },

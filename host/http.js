@@ -109,7 +109,9 @@ export function installHttpRoute(ctx, service) {
           const action = typeof body.action === 'string' ? body.action : '';
           if (!workspaceId) throw new HubError('缺少 workspaceId', 'http/workspace-required', 400);
           if (!action) throw new HubError('缺少 action', 'http/action-required', 400);
-          if (action === 'task.accept' && !isOwner) throw new HubError('验收只能由工作区认证用户执行。', 'task/accept-user-only', 403);
+          if (!isOwner && ['task.accept', 'task.toggle_acceptance_step'].includes(action)) {
+            throw new HubError('验收只能由工作区认证用户执行。', 'task/accept-user-only', 403);
+          }
           const payload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? body.payload : {};
           const result = await service.handleAction(
             workspaceId,

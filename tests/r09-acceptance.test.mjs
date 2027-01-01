@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
+import vm from 'node:vm';
 
 const root = await mkdtemp(path.join(tmpdir(), 'wh-r09-acceptance-'));
 const workspaceDir = path.join(await realpath(root), 'workspace');
@@ -172,6 +173,36 @@ test('an individual confirmation and a bulk acceptance cannot apply a stale rema
   }
 });
 
+test('a normal confirmation of an empty set fails if any step becomes unchecked before the request', async () => {
+  const task = await fixture();
+  for (const id of ['s1', 's2', 's3']) await step(task, id);
+  const shown = { expected_submission_version: task.result.submissionVersion, expected_remaining_step_ids: [] };
+  await step(task, 's2');
+  await unchanged(call('accept', task.id, shown), { code: 'task/acceptance-remaining-stale' });
+  await step(task, 's2');
+  const { task: done } = await call('accept', task.id, shown);
+  assert.equal(done.status, 'done');
+  assert.ok(done.acceptanceSteps.every((item) => item.done));
+});
+
+test('old individual steps, late evidence, return and withdrawal cannot change a later submission', async () => {
+  const first = await fixture();
+  const stale = { expected_submission_version: first.result.submissionVersion };
+  await call('withdraw_submission', first.id, stale, { agent: runner });
+  const { task: next } = await call('submit', first.id, { result_summary: '另一个隔离提交' }, { agent: runner });
+  for (const [action, extra, context] of [
+    ['toggle_acceptance_step', { step_id: 's1' }, {}], ['add_evidence', { content: '旧补录' }, {}],
+    ['return', { reason: '旧窗口退回' }, {}], ['withdraw_submission', {}, { agent: runner }],
+  ]) await unchanged(call(action, first.id, { ...stale, ...extra }, context), { code: 'task/submission-stale' });
+  const current = { expected_submission_version: next.result.submissionVersion };
+  await unchanged(call('toggle_acceptance_step', next.id, { ...current, step_id: 's1' }, { agent: runner }), { code: 'task/accept-user-only' });
+  await unchanged(call('toggle_acceptance_step', next.id, { ...current, step_id: 's1', expected_step_done: true }), { code: 'task/acceptance-remaining-stale' });
+  await call('accept', next.id, current); // Traditional confirmation leaves unchecked steps alone.
+  const { task: supplemented } = await call('add_evidence', next.id, { ...current, content: '当前版的独立补证' });
+  assert.equal(supplemented.result.lateEvidence.at(-1).content, '当前版的独立补证');
+  assert.ok(supplemented.acceptanceSteps.every((item) => !item.done));
+});
+
 function stubCleanup(task) {
   const assertAcceptedPersisted = async () => {
     const row = await stored(task.id);
@@ -289,4 +320,61 @@ test('if reloading the UI projection fails after a committed acceptance, HTTP st
   assert.equal(response.body.result.task.status, 'done');
   assert.match(response.body.result.warnings.join(' '), /验收已保存.*刷新/);
   assert.equal((await stored(task.id)).status, 'done');
+});
+
+test('Client helpers and the real Hub router share one artifact version and acceptance round trip', async () => {
+  const task = await fixture({ submit: false });
+  const filename = `${task.id}-wire.txt`;
+  const sourcePath = path.join(workspaceDir, filename);
+  await writeFile(sourcePath, 'visible original');
+  let route;
+  installHttpRoute({ webServer: { register(spec) { route = spec; return () => {}; } } }, service);
+  const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal };
+  // Directly call the registered handler with an admitted-owner fixture. No listener,
+  // installed plugin, browser render, or real business data is involved.
+  async function transport(url, options) {
+    const req = Object.assign(Readable.from([Buffer.from(options.body)]), { url, method: options.method, headers: options.headers });
+    const value = {};
+    await route.handler(req, {
+      writeHead(status, headers) { value.status = status; value.headers = headers; },
+      end(content) { value.content = content; },
+    }, peer);
+    return new Response(value.content, { status: value.status, headers: value.headers });
+  }
+  const post = async (suffix, body) => (await transport(route.path + suffix, {
+    method: 'POST', headers: { 'x-workspace-hub': '1', 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })).json();
+  let factory;
+  const clientSource = await readFile(new URL('../client.js', import.meta.url), 'utf8');
+  vm.runInNewContext(clientSource, {
+    window: { __ModuleLoader__: { load(def) { factory = def.factory; } } },
+    fetch: transport, Blob, AbortController, TextDecoder,
+  });
+  const client = factory(() => ({})).__test;
+  const draft = { workspaceId: ws.id, view: 'draft', taskId: task.id };
+  const details = client.artifactRegistrationDetails({ kind: 'file', path: filename, name: '隔离成果', purpose: '验证固定版本' });
+  const registered = await post('/artifacts', { workspaceId: ws.id, action: 'register', payload: { taskId: task.id, ...details } });
+  assert.equal(registered.ok, true);
+  const draftList = await client.fetchArtifactList(draft);
+  assert.equal(draftList.items[0].id, registered.item.id);
+  const extra = client.taskSubmissionExtras({ unverified: '真实桌面', releaseDeclaration: 'not_deployed' }, [
+    { id: draftList.items[0].id, draft_version: draftList.items[0].draftVersion },
+  ]);
+  const view = await post('/action', { workspaceId: ws.id, action: 'task.submit', payload: { id: task.id, result_summary: '同一稿次的验证', ...extra } });
+  const review = view.result.task;
+  const submissionVersion = client.submissionVersionOf(review.result);
+  await writeFile(sourcePath, 'edited source');
+  const saved = { ...draft, view: 'submission', submissionVersion };
+  const list = await client.fetchArtifactList(saved);
+  const bytes = await client.fetchArtifactBytes(saved, list.items[0]);
+  assert.equal(client.artifactPreviewValue(list.items[0], bytes).text, 'visible original');
+  assert.deepEqual(review.result.deliveryDisclosure, { unverified: '真实桌面', releaseDeclaration: 'not_deployed' });
+  const captured = client.captureAcceptanceSnapshot(review, ws.id);
+  const accepted = await post('/action', { workspaceId: ws.id, action: 'task.accept', payload: client.acceptanceRequestOf(captured) });
+  assert.equal(accepted.result.task.status, 'done');
+  assert.equal(client.currentAcceptanceReceiptOf(accepted.result.task).submissionVersion, submissionVersion);
+  assert.ok(accepted.result.task.acceptanceSteps.every((step) => step.done));
+  const revoke = await post('/artifacts', { workspaceId: ws.id, action: 'revoke', payload: client.artifactAddress(saved, list.items[0]) });
+  assert.equal(revoke.revoked, true);
+  await assert.rejects(client.fetchArtifactBytes(saved, list.items[0]), { status: 404 });
 });

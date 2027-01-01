@@ -1981,7 +1981,8 @@ window.__ModuleLoader__.load({
     }
     function taskActionSuccessMessage(action, message, response) {
       if (action !== 'task.accept' && action !== 'task.submit') return message;
-      const warnings = asArray(response?.warnings).filter((warning) => typeof warning === 'string' && warning.trim());
+      const warnings = [...new Set([...asArray(response?.result?.warnings), ...asArray(response?.warnings)]
+        .filter((warning) => typeof warning === 'string' && warning.trim()))];
       return warnings.length ? message + '\n已保存，另有提示：' + warnings.join('；') : message;
     }
     function byUpdatedDesc(a, b) {
@@ -2001,6 +2002,19 @@ window.__ModuleLoader__.load({
         if (key in res) out[key] = res[key];
       }
       return out;
+    }
+    function applyWorkspaceActionResponse(previous, response, action, workspaceId) {
+      if (!previous || (previous.workspaceId && previous.workspaceId !== workspaceId)) return previous;
+      const patch = pickData(response);
+      const accepted = response?.result?.task;
+      if (action === 'task.accept' && !patch.state && accepted?.status === 'done' && Array.isArray(previous.state?.tasks)) {
+        // A committed accept may outlive a separate failed state refresh. Update only
+        // the exact displayed review; never replace a different or already reopened task.
+        const tasks = previous.state.tasks.map((task) => task.id === accepted.id && task.status === 'review' && !task.archivedAt
+          && submissionVersionOf(task.result) === submissionVersionOf(accepted.result) ? { ...task, ...accepted } : task);
+        patch.state = { ...previous.state, tasks };
+      }
+      return { ...previous, ...patch };
     }
     function pickResultId(res, prefix) {
       const r = res && res.result;
@@ -2837,9 +2851,19 @@ window.__ModuleLoader__.load({
     function acceptanceRequestOf(snapshot) {
       const payload = { id: snapshot.taskId, expected_submission_version: snapshot.submissionVersion };
       const ids = snapshot.remainingStepIds;
-      if (snapshot.submissionVersion === null || !ids.length) return payload;
+      if (snapshot.submissionVersion === null) return payload;
+      if (!ids.length) return { ...payload, expected_remaining_step_ids: [] };
       if (ids.some((id) => typeof id !== 'string' || !id.trim()) || new Set(ids).size !== ids.length) return null;
       return { ...payload, bulk_confirm_remaining: true, expected_remaining_step_ids: ids.slice() };
+    }
+
+    function observedSubmission(task, workspaceId) {
+      return { taskId: task.id, workspaceId, submissionVersion: displayedSubmissionVersion(task) };
+    }
+
+    function observedSubmissionMatches(task, workspaceId, dialog) {
+      return !!currentSubmissionOf(task) && !task.archivedAt && task.id === dialog.taskId
+        && workspaceId === dialog.workspaceId && displayedSubmissionVersion(task) === dialog.submissionVersion;
     }
 
     function acceptanceConsensusOf(task) {
@@ -3170,10 +3194,32 @@ window.__ModuleLoader__.load({
       return { source, ...(name.trim() ? { name: name.trim() } : {}), ...(purpose.trim() ? { purpose: purpose.trim() } : {}) };
     }
 
+    const artifactInventoryChanges = new Map();
+    const artifactTaskKey = (scope) => JSON.stringify([scope.workspaceId, scope.taskId]);
+
+    function publishArtifactChange(scope) {
+      const callbacks = artifactInventoryChanges.get(artifactTaskKey(scope));
+      if (!callbacks?.size) return false;
+      for (const callback of callbacks) callback();
+      return true;
+    }
+
     function useArtifactInventory(scope) {
       const [reload, setReload] = React.useState(0);
       const [stored, setStored] = React.useState(null);
+      const taskKey = artifactTaskKey(scope);
       const requestKey = JSON.stringify([scope.workspaceId, scope.taskId, scope.view, scope.submissionVersion, reload]);
+      React.useEffect(() => {
+        if (!scope.workspaceId || !scope.taskId) return undefined;
+        const listeners = artifactInventoryChanges.get(taskKey) || new Set();
+        const callback = () => setReload((n) => n + 1);
+        artifactInventoryChanges.set(taskKey, listeners);
+        listeners.add(callback);
+        return () => {
+          listeners.delete(callback);
+          if (!listeners.size) artifactInventoryChanges.delete(taskKey);
+        };
+      }, [taskKey]);
       React.useEffect(() => {
         if (!scope.workspaceId || !scope.taskId) return undefined;
         const controller = new AbortController();
@@ -3701,7 +3747,7 @@ window.__ModuleLoader__.load({
         first.focus();
       }
     }
-    function Dialog({ title, subtitle, onClose, children, footer, width }) {
+    function Dialog({ title, subtitle, onClose, children, footer, width, focusFallback }) {
       const rootRef = React.useRef(null);
       const closeRef = React.useRef(onClose);
       closeRef.current = onClose;
@@ -3739,7 +3785,8 @@ window.__ModuleLoader__.load({
           clearTimeout(timer);
           document.removeEventListener('keydown', onKey, true);
           try {
-            if (previousFocus && typeof previousFocus.focus === 'function' && document.contains(previousFocus)) previousFocus.focus();
+            if (previousFocus && !previousFocus.disabled && typeof previousFocus.focus === 'function' && document.contains(previousFocus)) previousFocus.focus();
+            else if (focusFallback) document.getElementById(focusFallback)?.focus();
           } catch (e) { /* ignore */ }
         };
       }, []);
@@ -3773,7 +3820,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ConfirmDialog({ title, children, confirmLabel, cancelLabel, danger, confirmDisabled, onConfirm, onClose }) {
+    function ConfirmDialog({ title, children, confirmLabel, cancelLabel, danger, confirmDisabled, onConfirm, onClose, focusFallback }) {
       const [working, setWorking] = React.useState(false);
       const [error, setError] = React.useState('');
       const workingRef = React.useRef(false);
@@ -3797,6 +3844,7 @@ window.__ModuleLoader__.load({
         {
           title,
           onClose,
+          focusFallback,
           width: 480,
           footer: [
             h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: onClose, disabled: working }, cancelLabel || '取消'),
@@ -3807,7 +3855,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function TaskAcceptanceDialog({ task, workspaceId, snapshot, busy, act, onClose }) {
+    function TaskAcceptanceDialog({ task, workspaceId, snapshot, busy, act, onClose, focusFallback }) {
       const matches = acceptanceSnapshotMatches(task, workspaceId, snapshot);
       const [invalidated, setInvalidated] = React.useState(false);
       React.useEffect(() => { if (!matches) setInvalidated(true); }, [matches]);
@@ -3819,7 +3867,7 @@ window.__ModuleLoader__.load({
       return h(ConfirmDialog, {
         title: '验收并归集 · ' + snapshot.taskId,
         confirmLabel: bulk ? '确认剩余 ' + snapshot.remainingStepIds.length + ' 项并验收' : '确认验收并归集',
-        cancelLabel: '返回核对', onClose, confirmDisabled,
+        cancelLabel: '返回核对', onClose, confirmDisabled, focusFallback,
         onConfirm: async () => !confirmDisabled && !!(await act('task.accept', payload, '已验收并归集', (error) => {
           if (error.status === 409) setInvalidated(true);
         })),
@@ -3839,6 +3887,11 @@ window.__ModuleLoader__.load({
           h('li', {}, '如有未完成的并入任务，请先完成、转出或取消。'),
         ) : null,
       );
+    }
+
+    function StaleSubmissionDialog({ taskId, onClose }) {
+      return h(ConfirmDialog, { title: '提交已变化 · ' + taskId, cancelLabel: '返回核对', confirmDisabled: true, onClose },
+        h('p', { className: 'wh-form-err', role: 'status' }, '请返回查看当前提交，再发起这项操作。'));
     }
 
     function formatArtifactSize(bytes) {
@@ -3882,7 +3935,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ArtifactRow({ scope, item, busy, writable, onChanged, selection, onToggle, maxFileBytes }) {
+    function ArtifactRow({ scope, item, busy, writable, refreshDrafts, onChanged, selection, onToggle, maxFileBytes }) {
       const access = useArtifactAction();
       const [preview, setPreview] = React.useState(null);
       const [location, setLocation] = React.useState('');
@@ -3924,7 +3977,7 @@ window.__ModuleLoader__.load({
             if (data.located !== true) throw new Error('未确认定位');
             setLocated(true);
           })) : null,
-          draft && writable ? button('刷新草稿', () => send('refresh', () => onChanged('草稿已刷新，请按新版本核对和选择。'))) : null,
+           draft && (writable || refreshDrafts) ? button('刷新草稿', () => send('refresh', () => onChanged('草稿已刷新，请按新版本核对和选择。'))) : null,
           draft && writable ? button('移除草稿…', () => setConfirmation('remove')) : null,
           !onToggle && capabilities.revoke === true ? button('撤销访问…', () => setConfirmation('revoke')) : null,
         ),
@@ -3941,8 +3994,8 @@ window.__ModuleLoader__.load({
           onConfirm: () => send(confirmation, () => onChanged(confirmation === 'revoke' ? '已撤销后续访问。' : '已移除草稿。')),
         },
           h('p', { className: 'wh-dialog-text' }, '产物：' + name),
-          h('p', { className: 'wh-dialog-text' }, confirmation === 'revoke'
-            ? '撤销后不能再通过本记录访问此产物，不会删除已经下载或保存的副本。'
+           h('p', { className: 'wh-dialog-text' }, confirmation === 'revoke'
+             ? '撤销会停止这个产物草稿及所有提交版本的后续访问，不限当前显示的稿次。不会删除已经下载或保存的副本。'
             : '草稿将从可选产物中移除；已经提交的固定版本不受影响。'),
           access.error ? h('div', { className: 'wh-form-err', role: 'alert' }, access.error) : null,
         ) : null,
@@ -3993,7 +4046,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ArtifactInventoryPanel({ scope, inventory, busy, writable, selection = [], onToggle }) {
+    function ArtifactInventoryPanel({ scope, inventory, busy, writable, refreshDrafts, selection = [], onToggle }) {
       const [notice, setNotice] = React.useState('');
       const draft = scope.view === 'draft';
       const limits = inventory.limits;
@@ -4003,7 +4056,7 @@ window.__ModuleLoader__.load({
         limits?.maxSubmissionBytes > 0 ? '每稿 ' + formatArtifactSize(limits.maxSubmissionBytes) : '',
         limits?.maxWorkspaceBytes > 0 ? '工作区 ' + formatArtifactSize(limits.maxWorkspaceBytes) : '',
       ].filter(Boolean).join(' · ');
-      const onChanged = (text) => { setNotice(text); inventory.reload(); };
+      const onChanged = (text) => { setNotice(text); if (!publishArtifactChange(scope)) inventory.reload(); };
       return h('section', { className: 'wh-artifacts', 'aria-label': draft ? '产物草稿' : '本版产物' },
         h('div', { className: 'wh-sec-head' },
           h('h4', { className: 'wh-sec-title' }, draft ? (onToggle ? '选择本次产物（可选）' : '产物草稿（未提交）') : '本版产物'),
@@ -4019,7 +4072,7 @@ window.__ModuleLoader__.load({
         inventory.ready && !inventory.items.length ? h('div', { className: 'wh-form-note' }, draft ? '暂无已登记的产物草稿。'
           : scope.submissionVersion === null ? '旧版提交没有可核对的产物稿次。' : '本版没有已登记的可访问产物。') : null,
         inventory.items.length ? h('ul', { className: 'wh-artifact-list' }, inventory.items.map((item) => h(ArtifactRow, {
-          key: JSON.stringify([inventory.requestKey, item.id, item.draftVersion]), scope, item, busy, writable, onChanged, selection, onToggle, maxFileBytes: limits?.maxFileBytes,
+          key: JSON.stringify([inventory.requestKey, item.id, item.draftVersion]), scope, item, busy, writable, refreshDrafts, onChanged, selection, onToggle, maxFileBytes: limits?.maxFileBytes,
         }))) : null,
         draft && limitText ? h('div', { className: 'wh-muted' }, '产物额度：' + limitText) : null,
         draft && writable && !inventory.error ? h(ArtifactRegistrationForm, { scope, disabled: busy || !inventory.ready, onChanged }) : null,
@@ -4789,7 +4842,7 @@ window.__ModuleLoader__.load({
         setWorking(true);
         setError('');
         try {
-          const res = await act('task.submit', payload, '结果已提交，任务进入「待验收」');
+          const res = await act('task.submit', payload, '结果已提交，任务进入「待验收」', (failure) => setError(errText(failure)));
           if (res) onClose();
         } catch (e) {
           setError(errText(e));
@@ -4842,7 +4895,7 @@ window.__ModuleLoader__.load({
             h('textarea', { className: 'wh-input wh-textarea mono', rows: 3, value: candidatesText, placeholder: '[{"kind":"decision","title":"…","content":"…","scope":"workspace"}]', onChange: (e) => setCandidatesText(e.target.value) }),
           ),
         ),
-        h(ArtifactInventoryPanel, { scope, inventory, selection, onToggle: toggleSelection, busy: working }),
+        h(ArtifactInventoryPanel, { scope, inventory, selection, onToggle: toggleSelection, busy: working, refreshDrafts: true }),
         unavailableSelection ? h('div', { className: 'wh-form-note', role: 'status' },
           inventory.loading ? '正在核对所选草稿版本。' : '所选草稿版本有变或暂不可核对，请重新勾选，或清除选择后提交文本。',
           !inventory.loading ? h('button', { type: 'button', className: 'wh-btn xs', disabled: working, onClick: () => setSelection((previous) => inventory.ready
@@ -5423,6 +5476,7 @@ window.__ModuleLoader__.load({
       const acceptanceEditable = !task.archivedAt && !['review', 'done'].includes(task.status);
       const canReview = task.status === 'review' && !task.archivedAt;
       const currentResult = currentSubmissionOf(task);
+      const canSupplementEvidence = !task.archivedAt && !!currentResult;
       const ex = task.executor || null;
       const execSessionId = ex && ex.sessionId ? ex.sessionId : null;
       const sessStatus = execSessionId ? sessionStatusOf(sessions, agentStatus, execSessionId) : null;
@@ -5912,7 +5966,9 @@ window.__ModuleLoader__.load({
                   title: task.archivedAt ? '已归档，恢复后才能继续操作' : canReview
                     ? (s.done ? '取消确认此步骤' : '确认此步骤')
                     : (task.status === 'done' ? '已完成验收，步骤勾选保留为记录' : '仅待验收任务可确认验收步骤'),
-                  onClick: () => act('task.toggle_acceptance_step', { id: task.id, step_id: s.id }, s.done ? '已取消确认验收步骤' : '已确认验收步骤'),
+                   onClick: () => act('task.toggle_acceptance_step', {
+                     id: task.id, step_id: s.id, expected_submission_version: displayedSubmissionVersion(task), expected_step_done: !!s.done,
+                   }, s.done ? '已取消确认验收步骤' : '已确认验收步骤'),
                 }, s.done ? '✓' : ''),
                 h('span', { className: 'wh-acc-no' }, String(i + 1).padStart(2, '0')),
                 h('div', { className: 'wh-acc-main' },
@@ -5972,7 +6028,7 @@ window.__ModuleLoader__.load({
       );
       sections.push(h(AutomationEvidenceSection, {
         key: 'evidence', task,
-        onAddLate: canReview && currentResult ? () => setDlg({ type: 'late-evidence', submissionVersion: displayedSubmissionVersion(task) }) : null,
+         onAddLate: canSupplementEvidence ? () => setDlg({ type: 'late-evidence', ...observedSubmission(task, workspaceId) }) : null,
       }));
       sections.push(h(SubmissionHistorySection, { key: 'delivery-history', task, workspaceId, busy }));
       sections.push(checklistSection);
@@ -6098,8 +6154,8 @@ window.__ModuleLoader__.load({
         addAction('验收并归集', () => setDlg({ type: 'accept', snapshot: captureAcceptanceSnapshot(task, workspaceId) }), {
           primary: true, disabled: !currentResult || acceptanceConsensus?.state === 'unverifiable', title: acceptanceConsensus?.blocker,
         });
-        addAction('撤回提交…', () => setDlg({ type: 'withdraw' }));
-        addAction('退回修改…', () => setDlg({ type: 'return' }));
+        addAction('撤回提交…', () => setDlg({ type: 'withdraw', ...observedSubmission(task, workspaceId) }));
+        addAction('退回修改…', () => setDlg({ type: 'return', ...observedSubmission(task, workspaceId) }));
         addAction('取消', () => setDlg({ type: 'cancel' }), { danger: true });
       } else if (task.status === 'done') {
         addAction('报告回归…', () => setDlg({ type: 'regression' }));
@@ -6119,7 +6175,10 @@ window.__ModuleLoader__.load({
       }
 
       let dialog = null;
-      if (dlg && (!task.archivedAt || dlg.type === 'accept')) {
+      const boundMutation = dlg && ['late-evidence', 'withdraw', 'return'].includes(dlg.type);
+      if (boundMutation && !observedSubmissionMatches(task, workspaceId, dlg)) {
+        dialog = h(StaleSubmissionDialog, { taskId: dlg.taskId, onClose: closeDlg });
+      } else if (dlg && (!task.archivedAt || dlg.type === 'accept')) {
         if (dlg.type === 'edit') {
           dialog = h(TaskFormModal, { mode: 'edit', task, state, modules, act, onClose: closeDlg });
         } else if (dlg.type === 'regression') {
@@ -6132,7 +6191,7 @@ window.__ModuleLoader__.load({
           });
         } else if (dlg.type === 'acceptance') {
           dialog = h(AcceptanceStepsModal, { task, act, onClose: closeDlg });
-        } else if (dlg.type === 'late-evidence' && canReview && currentResult && displayedSubmissionVersion(task) === dlg.submissionVersion) {
+        } else if (dlg.type === 'late-evidence' && canSupplementEvidence) {
           dialog = h(ReasonDialog, {
             title: '补录验证证据 · ' + task.id,
             label: '补录内容',
@@ -6141,7 +6200,9 @@ window.__ModuleLoader__.load({
             confirmLabel: '保存补录',
             intro: '提交后补录会与“绑定当前提交”的验证证据分开显示，保留原提交时间，不改变人工验收步骤完成数。',
             onClose: closeDlg,
-            onSubmit: async (v) => !!(await act('task.add_evidence', { id: task.id, content: v.reason }, '已补录验证证据')),
+            onSubmit: async (v) => !!(await act('task.add_evidence', {
+              id: dlg.taskId, content: v.reason, expected_submission_version: dlg.submissionVersion,
+            }, '已补录验证证据')),
           });
         } else if (dlg.type === 'next-step') {
           dialog = h(NextStepDialog, { task, act, onClose: closeDlg });
@@ -6169,7 +6230,7 @@ window.__ModuleLoader__.load({
         } else if (dlg.type === 'submit' && task.status === 'in_progress') {
           dialog = h(SubmitResultModal, { key: JSON.stringify([workspaceId, task.id]), task, workspaceId, act, onClose: closeDlg });
         } else if (dlg.type === 'accept') {
-          dialog = h(TaskAcceptanceDialog, { task, workspaceId, snapshot: dlg.snapshot, busy, act, onClose: closeDlg });
+          dialog = h(TaskAcceptanceDialog, { task, workspaceId, snapshot: dlg.snapshot, busy, act, onClose: closeDlg, focusFallback: 'wh-task-delivery' });
         } else if (dlg.type === 'withdraw' && canReview) {
           dialog = h(ReasonDialog, {
             title: '撤回待验收提交 · ' + task.id,
@@ -6179,13 +6240,17 @@ window.__ModuleLoader__.load({
             confirmLabel: '撤回提交',
             intro: '只有当前执行者或用户可以撤回。撤回后任务回到进行中，保留上一稿内容与提交历史，清空本次人工验收勾选；若任务要求双方确认，将自动发布新稿，旧稿同意不继承。',
             onClose: closeDlg,
-            onSubmit: async ({ reason }) => !!(await act('task.withdraw_submission', { id: task.id, reason: reason || '' }, '已撤回提交，任务回到进行中')),
+            onSubmit: async ({ reason }) => !!(await act('task.withdraw_submission', {
+              id: dlg.taskId, reason: reason || '', expected_submission_version: dlg.submissionVersion,
+            }, '已撤回提交，任务回到进行中')),
           });
         } else if (dlg.type === 'return' && canReview) {
           dialog = h(ReasonDialog, {
             title: '退回修改 · ' + task.id, label: '退回原因', placeholder: '哪些地方需要修改？', confirmLabel: '退回修改',
             intro: '退回后任务回到「进行中」，保留上次提交并清空验收勾选；若需要双方确认，将另开新稿，旧稿同意不继承。', onClose: closeDlg,
-            onSubmit: async (v) => !!(await act('task.return', { id: task.id, reason: v.reason }, '已退回修改')),
+            onSubmit: async (v) => !!(await act('task.return', {
+              id: dlg.taskId, reason: v.reason, expected_submission_version: dlg.submissionVersion,
+            }, '已退回修改')),
           });
         } else if (dlg.type === 'reopen') {
           dialog = h(ReasonDialog, {
@@ -10000,7 +10065,7 @@ window.__ModuleLoader__.load({
         try {
           const res = await postJson('/action', { workspaceId: wsId, action, payload: payload || {} });
           if (wsIdRef.current !== wsId) return res;
-          setData((prev) => (prev ? Object.assign({}, prev, pickData(res)) : prev));
+          setData((prev) => applyWorkspaceActionResponse(prev, res, action, wsId));
           if (Array.isArray(res && res.workspaces)) setWorkspaces(res.workspaces);
           if (Array.isArray(res && res.allWorkspaces)) setAllWorkspaces(res.allWorkspaces);
           refreshHubBadge();
@@ -11139,7 +11204,8 @@ window.__ModuleLoader__.load({
         setBusy(true);
         try {
           const res = await postJson('/action', { workspaceId: wsId, action, payload: payload || {} });
-          setData((prev) => (prev ? Object.assign({}, prev, pickData(res)) : prev));
+          setData((prev) => applyWorkspaceActionResponse(prev, res, action, wsId));
+          if (action === 'task.accept' && !res?.state) setReloadKey((key) => key + 1);
           if (action === 'task.retry_wake' && res?.message) showToast(res.message, ['failed', 'unknown'].includes(res.wakes?.[0]?.status));
           else if (okMsg) showToast(taskActionSuccessMessage(action, okMsg, res), false);
           return res;
@@ -11436,7 +11502,8 @@ window.__ModuleLoader__.load({
               : null,
             t.status === 'review' && !t.archivedAt
               ? [
-                  h('button', { key: 'return', type: 'button', className: 'wh-btn sm ghost', disabled: busy, onClick: () => setModal({ type: 'return', task: t }) }, '退回修改'),
+                   h('button', { key: 'return', type: 'button', className: 'wh-btn sm ghost', disabled: busy,
+                     onClick: () => setModal({ type: 'return', task: t, ...observedSubmission(t, workspaceId) }) }, '退回修改'),
                   h('button', { key: 'accept', type: 'button', className: 'wh-btn sm primary', disabled: busy || !result || acceptanceConsensusOf(t)?.state === 'unverifiable', onClick: () => setModal({ type: 'accept', task: t, snapshot: captureAcceptanceSnapshot(t, workspaceId) }) }, '验收并归集'),
                 ]
               : null,
@@ -11480,15 +11547,19 @@ window.__ModuleLoader__.load({
               if (id) jumpTask(id);
             },
           });
-        } else if (modal.type === 'return' && latestTask?.status === 'review' && !latestTask.archivedAt) {
+         } else if (modal.type === 'return' && !observedSubmissionMatches(latestTask, workspaceId, modal)) {
+           modalNode = h(StaleSubmissionDialog, { taskId: modal.taskId, onClose: closeModal });
+         } else if (modal.type === 'return' && latestTask?.status === 'review' && !latestTask.archivedAt) {
           modalNode = h(ReasonDialog, {
             title: '退回修改 · ' + mt.id, label: '退回原因', placeholder: '哪些地方需要修改？', confirmLabel: '退回修改',
             intro: '退回后任务回到「进行中」，保留上次提交并清空验收勾选；若需要双方确认，将另开新稿，旧稿同意不继承。',
             onClose: closeModal,
-            onSubmit: async (v) => !!(await act('task.return', { id: mt.id, reason: v.reason }, '已退回修改')),
+             onSubmit: async (v) => !!(await act('task.return', {
+               id: modal.taskId, reason: v.reason, expected_submission_version: modal.submissionVersion,
+             }, '已退回修改')),
           });
         } else if (modal.type === 'accept') {
-          modalNode = h(TaskAcceptanceDialog, { task: latestTask, workspaceId, snapshot: modal.snapshot, busy, act, onClose: closeModal });
+           modalNode = h(TaskAcceptanceDialog, { task: latestTask, workspaceId, snapshot: modal.snapshot, busy, act, onClose: closeModal, focusFallback: 'wh-session-task-heading' });
         }
       }
 
@@ -11824,7 +11895,7 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'wh-tasks-tab' },
         h('div', { className: 'wh-tab-head' },
-          h('span', { className: 'wh-tab-title' }, '本会话任务'),
+          h('span', { id: 'wh-session-task-heading', tabIndex: -1, className: 'wh-tab-title' }, '本会话任务'),
           h('span', { className: 'wh-tab-count' }, String(mainTasks.length)),
           h('button', { type: 'button', className: 'wh-btn sm primary wh-tab-head-btn', onClick: openHub, title: '打开任务中心新建任务（当前会话作为发起会话）' }, '＋ 新建任务'),
         ),
@@ -11980,6 +12051,7 @@ window.__ModuleLoader__.load({
         historicalSubmissionsOf,
         currentAcceptanceReceiptOf,
         taskActionSuccessMessage,
+        applyWorkspaceActionResponse,
         taskFlowInfo,
         taskFlowTone,
         taskFlowNextText,

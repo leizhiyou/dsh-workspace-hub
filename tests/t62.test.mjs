@@ -314,12 +314,16 @@ test('accept and explicit withdrawal have one winner in each queue order for con
 
 test('both acceptance entry points use the displayed submission version and shared binding/recovery UI', () => {
   const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8').replace(/\r\n?/g, '\n');
-  assert.match(source, /expected_submission_version: dlg\.submissionVersion/);
-  assert.match(source, /expected_submission_version: modal\.submissionVersion/);
-  assert.match(source, /!isAcceptanceSnapshotCurrent\(task, dlg\.taskId, dlg\.submissionVersion\)/);
-  assert.match(source, /!isAcceptanceSnapshotCurrent\(latestTask, mt\.id, modal\.submissionVersion\)/);
-  assert.match(source, /!stale \? h\(AcceptanceConsensusNote, \{ task: latestTask \}\) : null/);
-  assert.match(source, /!stale \? h\(AcceptanceConsensusNote, \{ task \}\) : null/);
+  assert.match(source, /setDlg\(\{ type: 'accept', snapshot: captureAcceptanceSnapshot\(task, workspaceId\) \}\)/);
+  assert.match(source, /setModal\(\{ type: 'accept', task: t, snapshot: captureAcceptanceSnapshot\(t, workspaceId\) \}\)/);
+  assert.match(source, /h\(TaskAcceptanceDialog, \{ task, workspaceId, snapshot: dlg\.snapshot/);
+  assert.match(source, /h\(TaskAcceptanceDialog, \{ task: latestTask, workspaceId, snapshot: modal\.snapshot/);
+  const shared = source.slice(source.indexOf('function TaskAcceptanceDialog('), source.indexOf('function formatArtifactSize('));
+  assert.match(shared, /acceptanceSnapshotMatches\(task, workspaceId, snapshot\)/);
+  assert.match(shared, /const payload = acceptanceRequestOf\(snapshot\)/);
+  assert.match(shared, /acceptanceConsensusOf\(task\)\?\.state === 'unverifiable'/);
+  assert.match(shared, /!stale \? h\(AcceptanceConsensusNote, \{ task \}\) : null/);
+  assert.match(source, /expected_submission_version: snapshot\.submissionVersion/);
   assert.match(source, /const consensusEditable = !task\.archivedAt && !\['review'/);
   assert.match(source, /提交时已同意/);
   assert.match(source, /历史提交的共识稿/);

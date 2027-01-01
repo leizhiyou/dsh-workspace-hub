@@ -32,6 +32,15 @@ function clean(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function checkObservedSubmission(task, payload) {
+  const submitted = Number(task.result?.submissionVersion);
+  const version = isPositiveVersion(submitted) ? submitted : null;
+  if (has(payload, 'expected_submission_version') && payload.expected_submission_version !== version) {
+    throw new HubError('提交版本已变化。请关闭窗口并重新核对本次提交。', 'task/submission-stale', 409);
+  }
+  return version;
+}
+
 function asBool(value, fallback = false) {
   if (typeof value === 'boolean') return value;
   if (typeof value === 'string') {
@@ -1699,6 +1708,7 @@ export function installTaskActions(HubService) {
         throw new HubError(`只有待验收的任务可以撤回提交；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
       }
       if (!task.result) throw new HubError('任务没有待撤回的提交结果', 'task/no-result', 400);
+      checkObservedSubmission(task, p);
       const now = nowIso();
       const withdrawnVersion = Number(task.result.submissionVersion) || (Array.isArray(task.submissions) ? task.submissions.length + 1 : 1);
       const newDraft = this.openConsensusRevision(c, task, '撤回后修改稿', now);
@@ -1999,6 +2009,10 @@ export function installTaskActions(HubService) {
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复后再补录验证证据。', 'task/archived', 400);
       this.assertExecutor(c, task, '补录验证证据');
       if (!task.result) throw new HubError('任务尚未提交结果，不能补录提交后的验证证据。', 'task/result-required', 400);
+      if (has(p, 'expected_submission_version') && !['review', 'done'].includes(task.status)) {
+        throw new HubError('该提交已不再是本次交付。请关闭补录窗口并重新核对。', 'task/submission-stale', 409);
+      }
+      checkObservedSubmission(task, p);
       const content = clean(p.content ?? p.text);
       if (!content) throw new HubError('请填写补录的验证证据内容。', 'task/evidence-required', 400);
       const now = nowIso();
@@ -2036,18 +2050,15 @@ export function installTaskActions(HubService) {
         throw new HubError(`只有待验收的任务可以验收；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
       }
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
-      const submissionVersion = Number(task.result?.submissionVersion);
-      const version = isPositiveVersion(submissionVersion) ? submissionVersion : null;
       const bulk = p.bulk_confirm_remaining === true;
+      const compareRemaining = bulk || has(p, 'expected_remaining_step_ids');
       const seenIds = p.expected_remaining_step_ids;
       const invalidBulk = () => new HubError('批量确认需要本次提交的有效版本与明确列出的余项。请关闭窗口并重新核对。', 'task/acceptance-bulk-invalid', 400);
-      if ((has(p, 'bulk_confirm_remaining') && typeof p.bulk_confirm_remaining !== 'boolean')
-          || (!bulk && has(p, 'expected_remaining_step_ids'))) throw invalidBulk();
-      if (bulk && (!isPositiveVersion(p.expected_submission_version) || !Array.isArray(seenIds) || !seenIds.length || seenIds.length > 50
+      if (has(p, 'bulk_confirm_remaining') && typeof p.bulk_confirm_remaining !== 'boolean') throw invalidBulk();
+      if (compareRemaining && (!isPositiveVersion(p.expected_submission_version) || !Array.isArray(seenIds)
+          || (bulk ? !seenIds.length : seenIds.length !== 0) || seenIds.length > 50
           || seenIds.some((id) => typeof id !== 'string' || !id || id.length > 128) || new Set(seenIds).size !== seenIds.length)) throw invalidBulk();
-      if (has(p, 'expected_submission_version') && p.expected_submission_version !== version) {
-        throw new HubError('待验收的提交已变化。请关闭验收窗口并重新查看本次提交。', 'task/submission-stale', 409);
-      }
+      const version = checkObservedSubmission(task, p);
       const submission = this.taskConsensusInfo(task).submission;
       if (submission.state === 'unverifiable') {
         throw new HubError(submission.blocker, 'task/consensus-submission-unverifiable', 409);
@@ -2060,8 +2071,8 @@ export function installTaskActions(HubService) {
           400,
         );
       }
-      const remaining = bulk && Array.isArray(task.acceptanceSteps) ? task.acceptanceSteps.filter((step) => !step.done) : [];
-      if (bulk) {
+      const remaining = compareRemaining && Array.isArray(task.acceptanceSteps) ? task.acceptanceSteps.filter((step) => !step.done) : [];
+      if (compareRemaining) {
         const seen = new Set(seenIds);
         const actual = new Set(remaining.map((step) => step.id));
         if (remaining.length !== seen.size || actual.size !== remaining.length || remaining.some((step) => !seen.has(step.id))) {
@@ -2163,6 +2174,8 @@ export function installTaskActions(HubService) {
       if (task.status !== 'review') {
         throw new HubError(`只有待验收的任务可以退回修改；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
       }
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复再退回修改。', 'task/archived', 400);
+      checkObservedSubmission(task, p);
       const reason = clean(p.reason) || '需要修改';
       const now = nowIso();
       const newDraft = this.openConsensusRevision(c, task, '退回后修改稿', now);
@@ -2558,14 +2571,19 @@ export function installTaskActions(HubService) {
       const state = c.state;
       const p = c.payload;
       const task = this.requireTask(state, p.id);
+      if (c.agent || c.actor?.kind !== 'user') throw new HubError('人工验收步骤只能由用户确认。', 'task/accept-user-only', 403);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复再操作', 'task/archived', 400);
       if (task.status !== 'review') {
         throw new HubError(`只有待验收的任务可以确认验收步骤；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
       }
+      checkObservedSubmission(task, p);
       const steps = Array.isArray(task.acceptanceSteps) ? task.acceptanceSteps : [];
       const stepId = clean(p.step_id ?? p.stepId ?? '');
       const step = steps.find((s) => s.id === stepId);
       if (!step) throw new HubError('找不到验收步骤', 'task/acceptance-step-not-found', 404);
+      if (has(p, 'expected_step_done') && p.expected_step_done !== Boolean(step.done)) {
+        throw new HubError('此验收步骤的确认状态已变化。请刷新后重新核对。', 'task/acceptance-remaining-stale', 409);
+      }
       const now = nowIso();
       step.done = !step.done;
       step.doneAt = step.done ? now : null;

@@ -1008,8 +1008,8 @@ const t44Checks = [
     && source.includes("act('task.set_consensus', { id: task.id, required: !consensus.required }")
     && source.includes("act('task.set_consensus', { id: task.id, required: true, new_draft: true, draft_label: reason || undefined }")
     && source.includes('新稿不继承旧稿同意，用户不能代替协作者确认'),
-  source.includes("addAction('撤回提交…', () => setDlg({ type: 'withdraw' }))")
-    && source.includes("act('task.withdraw_submission', { id: task.id, reason: reason || '' }")
+  source.includes("addAction('撤回提交…', () => setDlg({ type: 'withdraw', ...observedSubmission(task, workspaceId) }))")
+    && /act\('task\.withdraw_submission', \{\s*id: dlg\.taskId, reason: reason \|\| '', expected_submission_version: dlg\.submissionVersion/.test(source)
     && source.includes('撤回后任务回到进行中，保留上一稿内容与提交历史，清空本次人工验收勾选'),
 ];
 check('T-44 delivery authorization dialog exposes only explicit user-granted report/progress actions', t44Checks[0]);
