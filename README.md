@@ -272,8 +272,8 @@ node tests/dispatch.test.mjs
 
 ### T-58 共享笔记统一格式（R-08）
 
-- **自动化验证**：全量 16 个套件 **753 项通过**：acceptance 56、v4 121、archive 27、v05 31、v06 26、v07 15、collab 53、notes 42、coordination 59、inbox 41、dispatch 36、client 159、t46 22、t45 24、t44 35、t58 6；CRLF 导出客户端 159 项通过；`node --check`、`git diff --check` 通过。
-- **覆盖**：新增 `tests/t58.test.mjs` 6 项验证 `1. 小节 + 1.1` 大纲转为 `### 小节` + 单层编号、幂等、纯文本不改写、多 H2 记忆转为单个 H2 标题 + H3 小节、项目符号转单层编号、七种来源登记完整；`notes.test.mjs` 更新提交兜底与系统提示断言；`client.test.mjs` 新增 3 项验证旧笔记显示时整理、原文不被前端改写、纯文本与幂等。T-44/T-45 的 TN-58/TN-59 等历史笔记在任务详情按新格式呈现，数据库原文不改写；新写入的七种来源均由统一格式函数整理。
+- **自动化验证**：全量 16 个套件 **753 项通过**：acceptance 56、v4 121、archive 27、v05 31、v06 26、v07 15、collab 53、notes 44、coordination 59、inbox 41、dispatch 36、client 159、t46 22、t45 24、t44 35、t58 6；CRLF 导出客户端 159 项通过；`node --check`、`git diff --check` 通过。
+- **覆盖**：新增 `hub_task action=reformat_notes` 可按任务/笔记整理既有存储格式并刷新任务记忆；T-44 的 TN-59、T-45 的 TN-58 与 TM-53/TM-52 已实际整理并写 `notes-formatted` 审计事件。新增 `tests/t58.test.mjs` 6 项验证 `1. 小节 + 1.1` 大纲转为 `### 小节` + 单层编号、幂等、纯文本不改写、多 H2 记忆转为单个 H2 标题 + H3 小节、项目符号转单层编号、七种来源登记完整；`notes.test.mjs` 更新提交兜底与系统提示断言；`client.test.mjs` 新增 3 项验证旧笔记显示时整理、原文不被前端改写、纯文本与幂等。T-44/T-45 的 TN-58/TN-59 等历史笔记在任务详情按新格式呈现，数据库原文不改写；新写入的七种来源均由统一格式函数整理。
 
 ### T-44 协同交付、共识与自撤回（R-08）
 

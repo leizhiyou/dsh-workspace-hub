@@ -297,5 +297,21 @@ check('T-47 the user UI snapshot still includes all shared notes and review meta
   && fullForUser.state.taskNotes.find((n) => n.id === hidden5.note.id)?.visibility === 'hidden',
   fullForUser.state.taskNotes.filter((n) => n.taskId === t5).map((n) => ({ id: n.id, visibility: n.visibility })));
 
+const legacyReformatTask = await makeTask('T-58 旧笔记格式整理');
+const legacyFormattedNote = await call('task.add_note', { task_id: legacyReformatTask, content: '## 旧笔记\n1. 第一点。' }, agent1);
+const legacyRawState = await store.loadState(W.id);
+const legacyRawNote = legacyRawState.taskNotes.find((n) => n.id === legacyFormattedNote.note.id);
+legacyRawNote.content = ['## 旧笔记', '1. 交付范围', '   1.1 第一点。', '   1.2 第二点。', '2. 验证', '   2.1 结果通过。'].join('\n');
+await store.saveState(legacyRawState);
+const reformatted = await call('task.reformat_notes', { task_id: legacyReformatTask }, agent1);
+const reformattedState = await store.loadState(W.id);
+const reformattedNote = reformattedState.taskNotes.find((n) => n.id === legacyFormattedNote.note.id);
+check('T-58 reformat_notes rewrites existing legacy shared notes to H3 sections + flat points and audits the change',
+  reformatted.changed.includes(legacyFormattedNote.note.id)
+  && reformattedNote.content === ['## 旧笔记', '', '### 交付范围', '1. 第一点。', '2. 第二点。', '', '### 验证', '1. 结果通过。'].join('\n')
+  && reformattedState.events.some((e) => e.taskId === legacyReformatTask && e.action === 'notes-formatted'),
+  reformattedNote.content);
+await expectError('reformat_notes rejects an unrelated session', () => call('task.reformat_notes', { task_id: legacyReformatTask }, agent2), 'task/not-executor');
+
 console.log(JSON.stringify({ passed, failed, tempRoot }));
 process.exit(failed ? 1 : 0);

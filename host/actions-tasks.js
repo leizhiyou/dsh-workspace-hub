@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import * as store from './store.js';
+import { normalizeSharedNoteFormat } from './note-format.js';
 import {
   TASK_TYPES,
   TASK_TYPE_KEYS,
@@ -1266,6 +1267,42 @@ export function installTaskActions(HubService) {
         requirementId: task.requirementId || undefined,
       });
       return { task: this.compactTask(c.state, task) };
+    },
+
+    async reformatTaskNotes(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复再整理共享笔记', 'task/archived', 400);
+      this.assertExecutor(c, task, '整理共享笔记格式');
+      const noteId = clean(p.note_id);
+      const notes = (state.taskNotes || []).filter((n) => n.taskId === task.id && (!noteId || n.id === noteId));
+      if (notes.length === 0) throw new HubError('未找到要整理的共享笔记', 'task/note-not-found', 404);
+      const now = nowIso();
+      const changed = [];
+      for (const note of notes) {
+        const normalized = normalizeSharedNoteFormat(note.content);
+        if (normalized === note.content) continue;
+        note.content = normalized;
+        note.updatedAt = now;
+        changed.push(note.id);
+      }
+      if (changed.length > 0) {
+        task.lastProgressAt = now;
+        task.updatedAt = now;
+        if (typeof this.refreshTaskMemoryFromNotes === 'function') this.refreshTaskMemoryFromNotes(state, task);
+        this.log(state, c, {
+          type: 'task',
+          action: 'notes-formatted',
+          level: 'key',
+          label: '任务 · 笔记格式',
+          title: `${task.id} 整理共享笔记格式：${changed.join('、')}`,
+          description: '按 T-58 统一规范整理既有共享笔记的标题层级与编号（仅格式，不改语义）；已刷新任务记忆，原始措辞与结论保持不变。',
+          taskId: task.id,
+          requirementId: task.requirementId || undefined,
+        });
+      }
+      return { task: this.compactTask(state, task), changed, unchangedCount: notes.length - changed.length };
     },
 
     rotateConsensusDraft(task, label, now, actor) {

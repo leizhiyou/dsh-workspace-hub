@@ -482,6 +482,7 @@ export class HubService {
 	case 'task.block': return this.blockTask(c);
 	case 'task.unblock': return this.unblockTask(c);
 	case 'task.set_next_step': return this.setTaskNextStep(c);
+	case 'task.reformat_notes': return this.reformatTaskNotes(c);
 	case 'task.set_delivery': return this.setTaskDelivery(c);
 	case 'task.deliver_report': return this.deliverTaskReport(c);
 	case 'task.set_consensus': return this.setTaskConsensus(c);
