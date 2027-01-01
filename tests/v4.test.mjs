@@ -434,5 +434,160 @@ const subBridge = fakeAgent('session-v4-sub-bridge', { origin: 'subagent' });
 await Promise.all((eventHandlers.get('agent/created') || []).map((h) => h({ agent: subBridge, source: 'startup' })));
 check('bridge does not register prompt section or record for subagents', subBridge.sections.length === 0 && !(await store.loadState(W1.id)).sessionRecords.some((r) => r.id === subBridge.id));
 
+// ---------------------------------------------------------------- T-51 archive snapshot, backfill, archive summary and session title sync
+const t51Sid = 'session-t51-archive';
+const t51Agent = fakeAgent(t51Sid);
+sessionWorkspace.set(t51Sid, W1);
+await call(W1, 'session.turn', { messages: [{ id: 'ut51-1', text: 'T-51 会话归档快照测试' }], turn: 1 }, t51Agent);
+const t51Note = await call(W1, 'session.add_memory', {
+  session_id: t51Sid,
+  title: 'T-51 私有记忆标题',
+  content: 'T-51 私有正文：用于确认快照与摘要都不会自动公开这段原文。',
+  kind: 'decision',
+  task_id: baseTask.task.id,
+}, t51Agent);
+const t51Todo = await call(W1, 'session.add_memory', {
+  session_id: t51Sid,
+  title: 'T-51 待办标题',
+  content: 'T-51 待办正文：需要后续跟进。',
+  kind: 'todo',
+  task_id: baseTask.task.id,
+}, t51Agent);
+const t51Archived = await call(W1, 'session.set_archived', { session_id: t51Sid, archived: true });
+const t51Snapshot = t51Archived.snapshot;
+state = await store.loadState(W1.id);
+const t51Rec = state.sessionRecords.find((r) => r.id === t51Sid);
+check('archiving a session creates one private archive snapshot with time, source, links, issues and memory index',
+  t51Archived.session.archivedAt && t51Snapshot && t51Snapshot.source === 'archive' && t51Snapshot.sourceLabel === '归档生成'
+  && t51Snapshot.content.includes('## 归档快照') && t51Snapshot.content.includes('生成时间：')
+  && t51Snapshot.content.includes(t51Snapshot.id) === false
+  && t51Snapshot.content.includes('## 关联对象') && t51Snapshot.content.includes('## 私有记忆清单')
+  && t51Snapshot.content.includes('T-51 私有记忆标题') && t51Snapshot.content.includes(t51Todo.memory.id)
+  && t51Snapshot.issues.includes('T-51 待办标题') && t51Snapshot.memoryIndex.length >= 2,
+  t51Snapshot);
+check('archive snapshot lists private memory metadata without copying private memory bodies',
+  !t51Snapshot.content.includes('T-51 私有正文：用于确认快照与摘要都不会自动公开这段原文。')
+  && !t51Snapshot.content.includes('T-51 待办正文：需要后续跟进。')
+  && t51Snapshot.summaryCandidateId === null);
+const t51RepeatedArchive = await call(W1, 'session.set_archived', { session_id: t51Sid, archived: true });
+check('repeated archive requests keep the same single snapshot',
+  t51RepeatedArchive.snapshot.id === t51Snapshot.id && t51RepeatedArchive.snapshot.createdAt === t51Snapshot.createdAt
+  && t51RepeatedArchive.snapshotCreated === false);
+
+const legacySid = 'session-t51-legacy';
+const legacyAgent = fakeAgent(legacySid);
+sessionWorkspace.set(legacySid, W1);
+await call(W1, 'session.turn', { messages: [{ id: 'ut51-legacy', text: 'T-51 旧归档补录测试' }], turn: 1 }, legacyAgent);
+const legacyNote = await call(W1, 'session.add_memory', {
+  session_id: legacySid,
+  title: 'T-51 旧归档私有标题',
+  content: 'T-51 旧归档私有正文：摘要不得复制这段原文。',
+  kind: 'finding',
+}, legacyAgent);
+await call(W1, 'session.add_memory', {
+  session_id: legacySid,
+  title: 'T-51 旧归档待办',
+  content: 'T-51 旧归档待办正文：后续处理。',
+  kind: 'todo',
+}, legacyAgent);
+state = await store.loadState(W1.id);
+const legacyRecRaw = state.sessionRecords.find((r) => r.id === legacySid);
+legacyRecRaw.archivedAt = '2026-01-01T00:00:00.000Z';
+legacyRecRaw.archiveSnapshot = null;
+await store.saveState(state);
+const legacyArchiveAgain = await call(W1, 'session.set_archived', { session_id: legacySid, archived: true });
+check('old archived sessions are not auto-backfilled by repeated archive notifications',
+  legacyArchiveAgain.snapshot === null && legacyArchiveAgain.snapshotCreated === false,
+  { snapshot: legacyArchiveAgain.snapshot || null });
+await expectError('archive summary proposal requires a snapshot first',
+  () => call(W1, 'session.propose_archive_summary', { session_id: legacySid }, legacyAgent), 'session/snapshot-required');
+const legacyBackfill = await call(W1, 'session.backfill_archive_snapshot', { session_id: legacySid }, legacyAgent);
+check('old archived sessions support on-demand snapshot backfill with no candidate created',
+  legacyBackfill.created === true && legacyBackfill.snapshot.source === 'backfill'
+  && legacyBackfill.snapshot.sourceLabel === '按需补录' && legacyBackfill.snapshot.createdAt !== '2026-01-01T00:00:00.000Z'
+  && legacyBackfill.snapshot.content.includes('T-51 旧归档私有标题')
+  && !legacyBackfill.snapshot.content.includes('T-51 旧归档私有正文：摘要不得复制这段原文。')
+  && legacyBackfill.snapshot.summaryCandidateId === null);
+const backfillCountBefore = (await store.loadState(W1.id)).memories.length;
+const legacyBackfillAgain = await call(W1, 'session.backfill_archive_snapshot', { session_id: legacySid }, legacyAgent);
+check('reopening and repeating backfill returns the same snapshot and creates no candidate',
+  legacyBackfillAgain.already === true && legacyBackfillAgain.snapshot.id === legacyBackfill.snapshot.id
+  && (await store.loadState(W1.id)).memories.length === backfillCountBefore);
+const legacyPreviewProposed = await call(W1, 'session.propose_archive_summary', { session_id: legacySid }, legacyAgent);
+state = await store.loadState(W1.id);
+const legacySnapshotAfter = state.sessionRecords.find((r) => r.id === legacySid).archiveSnapshot;
+check('archive summary preview creates an editable-style candidate from source index and approved conclusions only',
+  legacyPreviewProposed.already === false && legacyPreviewProposed.memory.status === 'candidate'
+  && legacyPreviewProposed.memory.kind === 'summary' && legacyPreviewProposed.memory.title.startsWith('会话归档摘要：')
+  && legacyPreviewProposed.memory.content.includes('## 来源索引') && legacyPreviewProposed.memory.content.includes('归档快照 ' + legacyBackfill.snapshot.id)
+  && !legacyPreviewProposed.memory.content.includes('T-51 旧归档私有正文：摘要不得复制这段原文。')
+  && !legacyPreviewProposed.memory.content.includes('T-51 旧归档待办正文：后续处理。')
+  && legacyPreviewProposed.memory.tags.includes('会话归档摘要')
+  && legacySnapshotAfter.summaryCandidateId === legacyPreviewProposed.memory.id
+  && legacySnapshotAfter.content === legacyBackfill.snapshot.content,
+  legacyPreviewProposed);
+const candidateCountBeforeSummaryRetry = state.memories.filter((m) => m.status === 'candidate').length;
+const legacySummaryAgain = await call(W1, 'session.propose_archive_summary', { session_id: legacySid }, legacyAgent);
+check('a second archive summary proposal returns the same candidate instead of creating another',
+  legacySummaryAgain.already === true && legacySummaryAgain.memory.id === legacyPreviewProposed.memory.id
+  && (await store.loadState(W1.id)).memories.filter((m) => m.status === 'candidate').length === candidateCountBeforeSummaryRetry);
+await call(W1, 'memory.confirm', { id: legacyPreviewProposed.memory.id });
+const confirmedArchiveSummary = await call(W1, 'session.propose_archive_summary', { session_id: legacySid }, legacyAgent);
+check('archive summary proposal reads back the project memory current status after confirmation',
+  confirmedArchiveSummary.already === true && confirmedArchiveSummary.memory.id === legacyPreviewProposed.memory.id
+  && confirmedArchiveSummary.memory.status === 'active');
+await call(W1, 'memory.archive', { id: legacyPreviewProposed.memory.id });
+const archivedSummaryStatus = await call(W1, 'session.propose_archive_summary', { session_id: legacySid }, legacyAgent);
+await call(W1, 'memory.restore', { id: legacyPreviewProposed.memory.id });
+const restoredSummaryStatus = await call(W1, 'session.propose_archive_summary', { session_id: legacySid }, legacyAgent);
+check('archive summary link always resolves the current memory state (archived then restored)',
+  archivedSummaryStatus.memory.status === 'archived' && restoredSummaryStatus.memory.status === 'active');
+
+const taskStatusBeforeRestore = (await store.loadState(W1.id)).tasks.find((t) => t.id === baseTask.task.id).status;
+const legacyRestore = await call(W1, 'session.restore', { session_id: legacySid }, legacyAgent);
+state = await store.loadState(W1.id);
+const legacyAfterRestore = state.sessionRecords.find((r) => r.id === legacySid);
+check('restoring a session only restores availability and keeps snapshot, candidate state and related tasks intact',
+  legacyRestore.session.archivedAt === null && legacyAfterRestore.archivedAt === null
+  && legacyAfterRestore.archiveSnapshot && legacyAfterRestore.archiveSnapshot.id === legacyBackfill.snapshot.id
+  && legacyAfterRestore.archiveSnapshot.summaryCandidateId === legacyPreviewProposed.memory.id
+  && state.tasks.find((t) => t.id === baseTask.task.id).status === taskStatusBeforeRestore
+  && state.memories.find((m) => m.id === legacyPreviewProposed.memory.id).status === 'active'
+  && state.sessionMemories.some((m) => m.id === legacyNote.memory.id),
+  legacyAfterRestore);
+await expectError('an agent cannot backfill another session snapshot',
+  () => call(W1, 'session.backfill_archive_snapshot', { session_id: legacySid }, agent1), 'session/other-session');
+await expectError('an agent cannot propose an archive summary for another session',
+  () => call(W1, 'session.propose_archive_summary', { session_id: legacySid }, agent1), 'session/other-session');
+await expectError('an agent cannot restore another session',
+  () => call(W1, 'session.restore', { session_id: legacySid }, agent1), 'session/other-session');
+const otherBriefT51 = await call(W1, 'session.turn', { messages: [{ id: 'ut51-other', text: '看看有没有别的会话私有内容。' }], turn: 12 }, agent1);
+check('other sessions do not receive private archive memory content through the brief',
+  !otherBriefT51.brief.includes('T-51 旧归档私有正文') && !otherBriefT51.brief.includes('T-51 私有正文'));
+
+const originalGetForTitles = ctx.get;
+const originalHeadersForTitles = W1.getSessionHeaders;
+W1.getSessionHeaders = () => [{ id: s1, origin: 'ordinary', cwd: tempRoot }];
+ctx.get = (name) => (name === 'sessionQuery'
+  ? { readTitleSnapshots: async (ids) => ids.map((id) => ({ sessionId: id, status: 'fulfilled', value: { title: { title: 'T-51 改名后的当前标题' } } })) }
+  : originalGetForTitles(name));
+const fullWithLiveTitle = await service.getFullState(W1.id);
+const rawStateForTitle = await store.loadState(W1.id);
+const viewRecForTitle = fullWithLiveTitle.state.sessionRecords.find((r) => r.id === s1);
+const rawRecForTitle = rawStateForTitle.sessionRecords.find((r) => r.id === s1);
+check('session title sync uses the current live title without rewriting the stored ledger title',
+  viewRecForTitle.title === 'T-51 改名后的当前标题' && viewRecForTitle.currentTitle === 'T-51 改名后的当前标题'
+  && viewRecForTitle.ledgerTitle === rawRecForTitle.title && rawRecForTitle.title !== 'T-51 改名后的当前标题',
+  { view: viewRecForTitle.title, stored: rawRecForTitle.title, live: fullWithLiveTitle.sessions.find((s) => s.id === s1)?.title });
+ctx.get = (name) => (name === 'sessionQuery'
+  ? { readTitleSnapshots: async (ids) => ids.map((id) => ({ sessionId: id, status: 'fulfilled', value: { title: { title: '' } } })) }
+  : originalGetForTitles(name));
+const fullWithoutLiveTitle = await service.getFullState(W1.id);
+const fallbackRecForTitle = fullWithoutLiveTitle.state.sessionRecords.find((r) => r.id === s1);
+check('session title sync falls back to the ledger title when no current title is available',
+  fallbackRecForTitle.title === rawRecForTitle.title && fallbackRecForTitle.currentTitle === rawRecForTitle.title);
+W1.getSessionHeaders = originalHeadersForTitles;
+ctx.get = originalGetForTitles;
+
 console.log(JSON.stringify({ passed, failed, tempRoot }));
 process.exit(failed ? 1 : 0);

@@ -515,6 +515,9 @@ export class HubService {
       case 'session.turn': return this.sessionTurn(c);
       case 'session.ignore': return this.ignoreSession(c);
       case 'session.set_archived': return this.markSessionArchived(c);
+      case 'session.restore': return this.markSessionArchived(c, true);
+      case 'session.backfill_archive_snapshot': return this.backfillSessionArchiveSnapshot(c);
+      case 'session.propose_archive_summary': return this.proposeSessionArchiveSummary(c);
       case 'session.add_memory': return this.addSessionMemory(c);
       case 'session.propose_memory': return this.proposeSessionMemory(c);
       case 'session.share_memory': return this.shareSessionMemory(c);
@@ -708,6 +711,14 @@ export class HubService {
     const settings = await store.loadSettings();
     const sessions = await this.listSessions(ws);
     const agentStatus = await this.agentStatuses(ws, state, sessions);
+    const liveSessionById = new Map(sessions.map((session) => [session.id, session]));
+    const sessionRecords = (state.sessionRecords || []).map((rec) => {
+      const live = liveSessionById.get(rec.id);
+      const liveTitle = live && typeof live.title === 'string' ? live.title.trim() : '';
+      const ledgerTitle = typeof rec.title === 'string' ? rec.title.trim() : '';
+      const currentTitle = liveTitle || ledgerTitle || `会话 ${String(rec.id || '').replace(/^session-/, '').slice(0, 8)}`;
+      return { ...rec, title: currentTitle, currentTitle, ledgerTitle: rec.title || '' };
+    });
     const routing = {};
     for (const task of state.tasks) {
       if (!task.archivedAt && !task.executor && (task.status === 'unclaimed' || task.status === 'failed')) {
@@ -722,6 +733,7 @@ export class HubService {
       workspace: this.workspaceInfo(ws),
       state: {
         ...state,
+        sessionRecords,
         routing,
         dispatchMode: this.dispatchModeFor(settings, ws.id),
         requirements: state.requirements.map((r) => ({

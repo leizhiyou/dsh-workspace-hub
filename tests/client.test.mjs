@@ -738,5 +738,93 @@ check('memory actions refresh workspace state when a host response omits state',
 check('T-50 moved strip, flow banner and warning styles exist',
   source.includes('.wh-mem-moved {') && source.includes('.wh-mem-flow-banner {') && source.includes('.wh-form-warning {') && source.includes('.wh-confirm-facts {'));
 
+// T-51: session master-detail, archive snapshot/backfill, archive summary and title sync
+const titleRecord = { id: 'session-t51-title', title: '台账里的旧标题', archivedAt: null };
+check('current session title prefers the live title, then the ledger title, then a readable fallback',
+  test.currentSessionTitle(titleRecord, [{ id: 'session-t51-title', title: '改名后的当前标题' }]) === '改名后的当前标题'
+  && test.currentSessionTitle(titleRecord, [{ id: 'session-t51-title', title: '' }]) === '台账里的旧标题'
+  && test.currentSessionTitle(titleRecord, []) === '台账里的旧标题'
+  && test.currentSessionTitle({ id: 'session-t51-empty', title: '' }, []) === '未命名会话');
+const t51StateFixture = {
+  memories: [
+    { id: 'W-90', status: 'candidate', title: '候选一' },
+    { id: 'W-91', status: 'active', title: '候选二' },
+    { id: 'W-92', status: 'archived', title: '候选三' },
+    { id: 'W-93', status: 'superseded', title: '候选四' },
+    { id: 'W-94', status: 'active', title: '已获准结论', sourceSessionId: 'session-t51-title', content: '已获准结论正文' },
+    { id: 'W-95', status: 'candidate', title: '未获准结论', sourceSessionId: 'session-t51-title', content: '不应进入摘要的候选内容' },
+  ],
+};
+check('session memory proposal state reads the project memory current status for every lifecycle state',
+  test.sessionMemoryProposalState({ candidateMemoryId: 'W-90' }, t51StateFixture).label === '待确认'
+  && test.sessionMemoryProposalState({ candidateMemoryId: 'W-91' }, t51StateFixture).label === '生效中'
+  && test.sessionMemoryProposalState({ candidateMemoryId: 'W-92' }, t51StateFixture).label === '已归档'
+  && test.sessionMemoryProposalState({ candidateMemoryId: 'W-93' }, t51StateFixture).label === '已替代'
+  && test.sessionMemoryProposalState({ candidateMemoryId: 'W-999' }, t51StateFixture).label === '待确认'
+  && test.sessionMemoryProposalState({ candidateMemoryId: null }, t51StateFixture) === null);
+const snapshotFixture = {
+  id: 'AS-01', sourceLabel: '按需补录', createdAt: '2026-01-01T01:00:00.000Z',
+  taskIndex: [{ id: 'T-90', title: '归档测试任务', status: 'done', statusLabel: '已完成', summary: '已完成任务结果一。' }],
+  requirementIndex: [{ id: 'R-90', title: '归档测试需求', status: 'active', statusLabel: '进行中' }],
+  pending: ['T-90「归档测试任务」：已完成'],
+};
+const archivePreviewFixture = test.archiveSummaryPreview({
+  id: 'session-t51-title', title: '台账标题', archiveSnapshot: snapshotFixture,
+}, t51StateFixture, [{ id: 'session-t51-title', title: '当前标题' }]);
+check('archive summary preview is editable text built from source index and approved conclusions, excluding private note bodies and unapproved candidates',
+  archivePreviewFixture.title.includes('会话归档摘要：当前标题')
+  && archivePreviewFixture.content.includes('## 来源索引') && archivePreviewFixture.content.includes('AS-01')
+  && archivePreviewFixture.content.includes('T-90「归档测试任务」') && archivePreviewFixture.content.includes('R-90「归档测试需求」')
+  && archivePreviewFixture.content.includes('已获准结论正文') && !archivePreviewFixture.content.includes('不应进入摘要的候选内容')
+  && archivePreviewFixture.content.includes('## 争留与边界') === false
+  && archivePreviewFixture.content.includes('## 遗留与边界') && archivePreviewFixture.content.includes('私有记忆正文不在本摘要中'),
+  archivePreviewFixture);
+check('SessionsView is a two-pane master-detail layout with current-title search, status filter and native row buttons',
+  source.includes("function SessionsView({ state, sessions, query, openTask, openReq, openSession, openMemory, act, busy })")
+  && source.includes("className: 'wh-sessions-master' + (mobileDetail ? ' mobile-detail' : '')")
+  && source.includes("className: 'wh-sessions-list'") && source.includes("className: 'wh-sessions-detail'")
+  && source.includes("'aria-label': '搜索会话记录'") && source.includes("[['all', '全部'], ['active', '未归档'], ['archived', '已归档']]")
+  && source.includes("id: 'wh-session-card-' + r.id") && source.includes("type: 'button', id: 'wh-session-card-' + r.id")
+  && source.includes("setFocusCard({ id, nonce: Date.now() })")
+  && source.includes("const hitTitle = item.title || (hitRecord && hitRecord.title) || ('会话 ' + shortId(item.sessionId));")
+  && source.includes(".wh-sessions-master.mobile-detail > .wh-sessions-list { display: none; }")
+  && source.includes(".wh-sessions-master.mobile-detail > .wh-sessions-detail { display: block;"));
+check('sessions detail puts current links before private memories and archive snapshot, with default three memories and expand/collapse',
+  source.indexOf("'关联与当前任务 · ' + myLinks.length") > 0
+  && source.indexOf("'关联与当前任务 · ' + myLinks.length") < source.indexOf("'会话私有记忆 · ' + myMemories.length + ' 条（仅本会话与用户可见）'")
+  && source.indexOf("'会话私有记忆 · ' + myMemories.length + ' 条（仅本会话与用户可见）'") < source.indexOf("'归档快照与提炼'")
+  && source.includes("const visibleMemories = showAllMemories ? myMemories : myMemories.slice(0, 3);")
+  && source.includes("'查看全部 ' + myMemories.length + ' 条'") && source.includes("'生成私有摘要'"));
+check('sessions private memory cards expose editable proposal, read-back current candidate status and project memory link',
+  source.includes("const proposal = sessionMemoryProposalState(m, state);")
+  && source.includes("'已提议：项目记忆候选 · ' + proposal.label")
+  && source.includes("onClick: () => openProposeSessionNote(m, selected)") && source.includes("'提议为项目记忆'")
+  && source.includes("onClick: () => openMemory(proposal.id, { openDetail: true })") && source.includes("'查看项目记忆'")
+  && source.includes("setProposeModal({")
+  && source.includes("const res = await act('session.propose_memory', payload, '已提议为项目记忆候选（待确认）');"));
+check('old archived sessions separate snapshot backfill from archive summary preview, create candidate only on submit and restore only the session',
+  source.includes("'旧归档·尚未生成'") && source.includes("'按需补录归档快照'")
+  && source.includes("act('session.backfill_archive_snapshot', { session_id: record.id }, '已按需补录私有归档快照（不创建候选）')")
+  && source.includes("'预览并提议归档摘要'") && source.includes("'创建候选（待确认）'")
+  && source.includes("act('session.propose_archive_summary', { session_id: archiveModal.sessionId, title, content, kind: 'summary' }, '已创建归档摘要候选（待确认）')")
+  && source.includes("'归档快照与提炼'") && source.includes("'已提议：项目记忆候选 · '")
+  && source.includes("snapshot.summaryCandidateId") && source.includes("act('session.restore', { session_id: record.id }, '会话已恢复可用；任务与记忆状态未改变')")
+  && source.includes("'会话已恢复可用；不重开关联任务，不改变项目记忆或候选状态，已有归档快照与提议记录保留。'"));
+check('archive summary preview dialog says cancel keeps snapshot and does not create, confirm or overwrite',
+  source.includes("title: '预览并提议归档摘要'")
+  && source.includes("'取消只放弃本次候选提议，已保存的归档快照保留；提交不会确认或生效候选，也不会覆盖已生效的需求/项目总结。归档摘要只引用来源索引与已获准结论，不复制私有记忆正文。'"));
+check('right session panel prioritizes tasks before private memories and limits memories to three with show-all and read-back status',
+  source.includes("const [v4ShowAllMemories, setV4ShowAllMemories] = React.useState(false);")
+  && source.includes("const v4MemoriesShown = v4ShowAllMemories ? v4Memories : v4Memories.slice(0, 3);")
+  && source.includes("'会话私有记忆 · ' + v4Memories.length + ' 条（仅本会话与用户可见）'")
+  && source.includes("'查看全部 ' + v4Memories.length + ' 条'") && source.includes("'生成私有摘要'")
+  && source.includes("'已提议：项目记忆候选 · ' + proposal.label")
+  && source.includes("onClick: () => jumpMemory(proposal.id)") && source.includes("'查看项目记忆'")
+  && /collabOnlyTasks\.map\(renderTaskCard\),[\s\S]{0,180}v4MemoryNode,/.test(source));
+check('T-51 session layout, archive snapshot and mobile styles exist',
+  source.includes('.wh-sessions-master {') && source.includes('.wh-sessions-list {') && source.includes('.wh-session-row {')
+  && source.includes('.wh-session-sec {') && source.includes('.wh-session-snap {') && source.includes('@media (max-width: 860px)')
+  && source.includes('@media (max-width: 860px) {\n        .wh-sessions-master'));
+
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);

@@ -521,14 +521,220 @@ export function installSessionActions(HubService) {
       return { session: { ...rec } };
     },
 
-    async markSessionArchived(c) {
+    sessionArchiveDisplayTitle(rec) {
+      const title = clean(rec && rec.title);
+      return title || `会话 ${shortSession(rec && rec.id)}`;
+    },
+
+    buildSessionArchiveSnapshot(state, rec, source, at) {
+      const generatedAt = at || nowIso();
+      const sourceKey = source === 'backfill' ? 'backfill' : 'archive';
+      const sourceLabel = sourceKey === 'backfill' ? '按需补录' : '归档生成';
+      const title = this.sessionArchiveDisplayTitle(rec);
+      const links = (state.sessionLinks || []).filter((l) => l.sessionId === rec.id && l.active !== false);
+      const taskIds = [];
+      const reqIds = [];
+      for (const link of links) {
+        if (link.targetType === 'task' && !taskIds.includes(link.targetId)) taskIds.push(link.targetId);
+        if (link.targetType === 'requirement' && !reqIds.includes(link.targetId)) reqIds.push(link.targetId);
+      }
+      const tasks = taskIds.map((id) => this.findTask(state, id)).filter(Boolean);
+      const requirements = reqIds.map((id) => this.findRequirement(state, id)).filter(Boolean);
+      for (const task of tasks) {
+        if (task.requirementId && !reqIds.includes(task.requirementId)) {
+          const req = (state.requirements || []).find((r) => r.id === task.requirementId);
+          if (req) { requirements.push(req); reqIds.push(req.id); }
+        }
+      }
+      const taskIndex = tasks.map((task) => ({
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        statusLabel: TASK_STATUS_LABELS[task.status] || task.status,
+        archived: Boolean(task.archivedAt),
+        summary: truncate(task.result?.summary || '', 220),
+      }));
+      const requirementIndex = requirements.map((req) => ({
+        id: req.id,
+        title: req.title,
+        status: req.status,
+        statusLabel: REQUIREMENT_STATUS_LABELS[req.status] || req.status,
+        archived: Boolean(req.archivedAt),
+      }));
+      const notes = (state.sessionMemories || [])
+        .filter((m) => m.sessionId === rec.id && !m.archivedAt)
+        .slice()
+        .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+      const memoryStatusLabels = { candidate: '待确认', active: '生效中', archived: '已归档', superseded: '已替代' };
+      const memoryIndex = notes.map((note) => {
+        const candidate = note.candidateMemoryId ? (state.memories || []).find((m) => m.id === note.candidateMemoryId) : null;
+        let status = '仅私有';
+        if (candidate) status = `已提议项目记忆候选 ${candidate.id}（${memoryStatusLabels[candidate.status] || candidate.status}）`;
+        else if (note.candidateMemoryId) status = `已提议项目记忆候选 ${note.candidateMemoryId}`;
+        else if (note.sharedToTaskId) status = `已共享到 ${note.sharedToTaskId}`;
+        return {
+          id: note.id,
+          title: this.sessionMemoryTitle(state, note),
+          kind: note.kind || 'note',
+          status,
+          candidateMemoryId: note.candidateMemoryId || null,
+          sharedToTaskId: note.sharedToTaskId || null,
+          targetTaskId: note.targetTaskId || null,
+        };
+      });
+      const issueNotes = notes.filter((m) => ['question', 'todo'].includes(m.kind)).map((m) => this.sessionMemoryTitle(state, m));
+      const decisionNotes = notes.filter((m) => ['decision', 'finding'].includes(m.kind)).map((m) => this.sessionMemoryTitle(state, m));
+      const pendingTasks = taskIndex.filter((task) => !['done', 'cancelled', 'failed'].includes(task.status));
+      const lines = [];
+      lines.push('## 归档快照');
+      lines.push(`1. 生成时间：${generatedAt}`);
+      lines.push(`2. 来源：${sourceLabel}`);
+      lines.push(`3. 会话：${title}`);
+      lines.push(`4. 关联：任务 ${taskIndex.length} 个 · 需求 ${requirementIndex.length} 个 · 私有记忆 ${memoryIndex.length} 条`);
+      lines.push('');
+      lines.push('## 做了什么');
+      let seq = 0;
+      for (const task of taskIndex) {
+        seq += 1;
+        lines.push(`${seq}. 任务 ${task.id}「${task.title}」：${task.statusLabel}${task.summary ? '；结果：' + task.summary : ''}`);
+      }
+      for (const req of requirementIndex) {
+        seq += 1;
+        lines.push(`${seq}. 需求 ${req.id}「${req.title}」：${req.statusLabel}`);
+      }
+      if (seq === 0) lines.push('1. 暂无关联任务或需求结果。');
+      lines.push('');
+      lines.push('## 处理的问题');
+      if (issueNotes.length) issueNotes.slice(0, 8).forEach((text, index) => lines.push(`${index + 1}. ${text}`));
+      else lines.push('1. 暂无记录待处理的问题。');
+      lines.push('');
+      lines.push('## 关键决定');
+      if (decisionNotes.length) decisionNotes.slice(0, 8).forEach((text, index) => lines.push(`${index + 1}. ${text}`));
+      else lines.push('1. 暂无可回看的决定或发现。');
+      lines.push('');
+      lines.push('## 遗留');
+      let pendingSeq = 0;
+      for (const task of pendingTasks) {
+        pendingSeq += 1;
+        lines.push(`${pendingSeq}. 未结束任务 ${task.id}「${task.title}」：${task.statusLabel}`);
+      }
+      for (const note of notes.filter((m) => ['todo', 'question'].includes(m.kind))) {
+        pendingSeq += 1;
+        lines.push(`${pendingSeq}. ${this.sessionMemoryTitle(state, note)}`);
+      }
+      if (pendingSeq === 0) lines.push('1. 暂无遗留项。');
+      lines.push('');
+      lines.push('## 关联对象');
+      if (taskIndex.length || requirementIndex.length) {
+        let linkSeq = 0;
+        for (const task of taskIndex) {
+          linkSeq += 1;
+          lines.push(`${linkSeq}. 任务 ${task.id}「${task.title}」：${task.statusLabel}${task.archived ? '（已归档）' : ''}`);
+        }
+        for (const req of requirementIndex) {
+          linkSeq += 1;
+          lines.push(`${linkSeq}. 需求 ${req.id}「${req.title}」：${req.statusLabel}${req.archived ? '（已归档）' : ''}`);
+        }
+      } else {
+        lines.push('1. 暂无关联对象。');
+      }
+      lines.push('');
+      lines.push('## 私有记忆清单');
+      if (memoryIndex.length) memoryIndex.forEach((mem, index) => lines.push(`${index + 1}. ${mem.id} · ${mem.title} · ${mem.status}`));
+      else lines.push('1. 暂无私有记忆。');
+      lines.push('');
+      lines.push('## 来源索引');
+      lines.push('1. 会话台账记录、关联任务/需求、已提议候选与私有记忆清单（仅本会话与用户可见）。');
+      lines.push('2. 本快照不自动公开私有记忆正文；归档摘要仅引用来源索引与已获准结论。');
+      return {
+        id: store.nextId(state, 'AS'),
+        sessionId: rec.id,
+        createdAt: generatedAt,
+        source: sourceKey,
+        sourceLabel,
+        title,
+        content: lines.join('\n'),
+        taskIndex,
+        requirementIndex,
+        issues: issueNotes.slice(0, 12),
+        decisions: decisionNotes.slice(0, 12),
+        pending: pendingTasks.map((task) => `${task.id}「${task.title}」：${task.statusLabel}`).concat(
+          notes.filter((m) => ['todo', 'question'].includes(m.kind)).map((m) => this.sessionMemoryTitle(state, m)),
+        ).slice(0, 12),
+        memoryIndex,
+        summaryCandidateId: null,
+      };
+    },
+
+    ensureSessionArchiveSnapshot(state, rec, source, at) {
+      if (rec.archiveSnapshot) return { snapshot: rec.archiveSnapshot, created: false };
+      const snapshot = this.buildSessionArchiveSnapshot(state, rec, source, at);
+      rec.archiveSnapshot = snapshot;
+      return { snapshot, created: true };
+    },
+
+    buildSessionArchiveSummaryPreview(state, rec) {
+      const snapshot = rec.archiveSnapshot || null;
+      const title = clipTitle(`会话归档摘要：${this.sessionArchiveDisplayTitle(rec)}`, 80);
+      const lines = ['## 来源索引'];
+      let seq = 0;
+      if (snapshot) {
+        seq += 1;
+        lines.push(`${seq}. 归档快照 ${snapshot.id}（${snapshot.sourceLabel}，${snapshot.createdAt}）。`);
+        for (const task of snapshot.taskIndex || []) {
+          seq += 1;
+          lines.push(`${seq}. 任务 ${task.id}「${task.title}」：${task.statusLabel}`);
+        }
+        for (const req of snapshot.requirementIndex || []) {
+          seq += 1;
+          lines.push(`${seq}. 需求 ${req.id}「${req.title}」：${req.statusLabel}`);
+        }
+      } else {
+        lines.push('1. 尚未生成归档快照。');
+      }
+      lines.push('');
+      lines.push('## 已获准结论');
+      const conclusions = [];
+      for (const memory of (state.memories || [])) {
+        if (memory.sourceSessionId === rec.id && memory.status === 'active' && !memory.archivedAt) {
+          conclusions.push(`${memory.id}「${memory.title}」：${truncate(memory.content, 180)}`);
+        }
+      }
+      for (const task of snapshot?.taskIndex || []) {
+        if (task.status === 'done' && task.summary) conclusions.push(`${task.id}「${task.title}」结果：${task.summary}`);
+      }
+      if (conclusions.length) conclusions.slice(0, 8).forEach((text, index) => lines.push(`${index + 1}. ${text}`));
+      else lines.push('1. 暂无已获准结论，请根据来源索引人工补充，不要直接复制私有记忆正文。');
+      lines.push('');
+      lines.push('## 遗留与边界');
+      const pending = (snapshot?.pending || []).slice(0, 6);
+      if (pending.length) pending.forEach((text, index) => lines.push(`${index + 1}. ${text}`));
+      else lines.push('1. 暂无遗留项；如无需补充可精简内容后创建候选。');
+      lines.push(`${pending.length + 1}. 本候选为待确认状态，不自动生效、不覆盖已生效的需求/项目总结；私有记忆正文不在本摘要中。`);
+      return { title, content: lines.join('\n').slice(0, SESSION_SUMMARY_MAX_CHARS), snapshotId: snapshot?.id || null };
+    },
+
+    async markSessionArchived(c, restoredOnly) {
       const p = c.payload || {};
       const sessionId = clean(p.session_id) || c.agent?.id || '';
       if (!sessionId) throw new HubError('需要指定会话', 'session/missing', 400);
       const rec = this.sessionRecord(c.state, sessionId);
       if (!rec) return { archived: false, reason: 'not-recorded' };
-      const archived = p.archived !== false && p.archived !== 'false';
-      rec.archivedAt = archived ? (rec.archivedAt || nowIso()) : null;
+      if (c.agent && c.agent.id !== sessionId) {
+        throw new HubError('只能归档或恢复当前会话', 'session/other-session', 403);
+      }
+      const archived = restoredOnly ? false : (p.archived !== false && p.archived !== 'false');
+      const wasArchived = Boolean(rec.archivedAt);
+      let snapshotCreated = false;
+      if (archived) {
+        rec.archivedAt = rec.archivedAt || nowIso();
+        if (!wasArchived) {
+          const result = this.ensureSessionArchiveSnapshot(c.state, rec, 'archive', rec.archivedAt);
+          snapshotCreated = result.created;
+        }
+      } else {
+        rec.archivedAt = null;
+      }
       rec.updatedAt = nowIso();
       this.log(c.state, c, {
         type: 'session',
@@ -536,11 +742,88 @@ export function installSessionActions(HubService) {
         level: 'detail',
         label: archived ? '会话 · 归档' : '会话 · 恢复',
         title: `${archived ? '归档' : '恢复'}会话 ${shortSession(sessionId)}`,
-        description: archived ? '归档后不再追加新内容，已有记录/关联/私有记忆保留。' : '会话重新可用',
+        description: archived
+          ? '归档后不再追加新内容，已有记录/关联/私有记忆保留。' + (snapshotCreated ? ' 已生成私有归档快照 ' + rec.archiveSnapshot.id + '。' : '')
+          : '会话重新可用；不重开关联任务、不改变项目记忆/候选状态，已有归档快照与提议记录保留。',
         sessionId,
         actor: { kind: 'system', label: '会话桥' },
       });
-      return { session: { ...rec } };
+      return { session: { ...rec }, snapshot: rec.archiveSnapshot || null, snapshotCreated };
+    },
+
+    async backfillSessionArchiveSnapshot(c) {
+      const p = c.payload || {};
+      const sid = this.actorSessionId(c, p);
+      if (c.agent) await this.sessionInWorkspace(c, sid);
+      const rec = this.sessionRecord(c.state, sid);
+      if (!rec) throw new HubError('会话尚未进入任务中心台账', 'session/not-recorded', 404);
+      if (!rec.archivedAt) throw new HubError('只有已归档会话可以补录归档快照', 'session/not-archived', 400);
+      if (rec.archiveSnapshot) {
+        return { session: { ...rec }, snapshot: rec.archiveSnapshot, already: true, created: false };
+      }
+      const now = nowIso();
+      const result = this.ensureSessionArchiveSnapshot(c.state, rec, 'backfill', now);
+      rec.updatedAt = now;
+      this.log(c.state, c, {
+        type: 'session',
+        action: 'snapshot-backfilled',
+        level: 'detail',
+        label: '会话 · 归档快照补录',
+        title: `${shortSession(sid)} 按需补录归档快照 ${result.snapshot.id}`,
+        description: '按需补录一份仅本会话与用户可见的私有归档快照；不创建项目记忆候选，不覆盖已有快照。',
+        sessionId: sid,
+      });
+      return { session: { ...rec }, snapshot: result.snapshot, already: false, created: true };
+    },
+
+    async proposeSessionArchiveSummary(c) {
+      const p = c.payload || {};
+      const sid = this.actorSessionId(c, p);
+      if (c.agent) await this.sessionInWorkspace(c, sid);
+      const state = c.state;
+      const rec = this.sessionRecord(state, sid);
+      if (!rec) throw new HubError('会话尚未进入任务中心台账', 'session/not-recorded', 404);
+      if (!rec.archivedAt) throw new HubError('只有已归档会话可以提议归档摘要', 'session/not-archived', 400);
+      const snapshot = rec.archiveSnapshot;
+      if (!snapshot) throw new HubError('旧归档尚未生成归档快照，请先按需补录归档快照', 'session/snapshot-required', 400);
+      if (snapshot.summaryCandidateId) {
+        const existing = (state.memories || []).find((m) => m.id === snapshot.summaryCandidateId);
+        if (existing) {
+          return { memory: this.compactProjectMemory(existing), snapshot, already: true, session: { ...rec } };
+        }
+      }
+      const kindRaw = clean(p.kind).toLowerCase() || 'summary';
+      const kind = PROJECT_MEMORY_KINDS.includes(kindRaw) ? kindRaw : 'summary';
+      const preview = this.buildSessionArchiveSummaryPreview(state, rec);
+      const title = clipTitle(clean(p.title) || preview.title, 80);
+      const content = clean(p.content) || preview.content;
+      if (!title) throw new HubError('归档摘要候选标题不能为空', 'memory/title-required', 400);
+      if (!content) throw new HubError('归档摘要候选内容不能为空', 'memory/content-required', 400);
+      if (content.length > 8000) throw new HubError('归档摘要候选内容过长（最多 8000 字）', 'memory/too-long', 400);
+      const memory = this.newProjectMemory(state, {
+        kind,
+        title,
+        content,
+        scope: 'workspace',
+        moduleId: null,
+        tags: ['会话归档摘要'],
+        status: 'candidate',
+        sourceSessionId: sid,
+        sourceTurn: rec.lastTurn || null,
+      });
+      snapshot.summaryCandidateId = memory.id;
+      rec.updatedAt = nowIso();
+      this.log(state, c, {
+        type: 'memory',
+        action: 'candidate',
+        level: 'key',
+        label: '记忆 · 候选',
+        title: `由归档会话快照 ${snapshot.id} 生成候选 ${memory.id}：${memory.title}`,
+        description: truncate(memory.content, 500),
+        memoryId: memory.id,
+        sessionId: sid,
+      });
+      return { memory: this.compactProjectMemory(memory), snapshot, already: false, session: { ...rec } };
     },
 
     // ---------------------------------------------------------------- session memories
