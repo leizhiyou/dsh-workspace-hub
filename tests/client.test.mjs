@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { normalizeSharedNoteFormat } from '../host/note-format.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Normalize line endings so the same assertions pass on both LF and CRLF checkouts.
@@ -693,12 +694,12 @@ const previewTruncated = test.memoryCardPreviewText('## 标题\n1. 很长很长�
 check('memory list preview truncates with an ellipsis instead of expanding in the list', previewTruncated.endsWith('…') && previewTruncated.length <= 8 && !previewTruncated.includes('##'), previewTruncated);
 const noteTitle = test.sharedNoteTitleOf({ content: '## 第二评审方补充意见\n1. 建议把审核动作分开。' });
 check('shared note title derives from the first heading or first sentence', noteTitle === '第二评审方补充意见' && test.sharedNoteTitleOf({ content: '' }) === '共享笔记', noteTitle);
-check('memory list cards render previews instead of collapsible full content', /memoryCardPreviewText\(tm\.content, 150\)/.test(source)
+check('memory list cards render previews instead of collapsible full content', /memoryCardPreviewText\(tm\.content, 150, true\)/.test(source)
   && /memoryCardPreviewText\(m\.content, 150\)/.test(source) && /wh-mem-body/.test(source)
   && /wh-mem-mobile-back/.test(source) && /mobile-detail/.test(source));
 check('shared notes use session titles, derived note names, structured collapsible content and permission hints',
   /const authorName = n\.authorSessionId \? sessionNameOf\(n\.authorSessionId, n\.authorLabel \|\| '未命名会话'\)/.test(source)
-  && /sharedNoteTitleOf\(n\)/.test(source) && /MemoryStructuredText, \{ text: normalizeSharedNoteFormat\(n\.content\), collapsible: true, sentenceReading: true \}/.test(source)
+  && /sharedNoteTitleOf\(n\)/.test(source) && /MemoryStructuredText, \{ text: n\.content, collapsible: true, preserveNoteLines: true \}/.test(source)
   && /由执行者或用户审核；原因可选/.test(source) && /仅执行者或用户可撤回共享；原因可选/.test(source)
   && !/n\.authorSessionId \? '会话 ' \+ shortId/.test(source));
 check('memory detail exposes a narrow-screen back control wired from MemoryView with focus entry and return', source.includes("onMobileBack: view === 'list' ? () => {")
@@ -707,7 +708,7 @@ check('memory detail exposes a narrow-screen back control wired from MemoryView 
   && source.includes('const el = document.getElementById(memoryCardDomId(returnFocus.key));')
   && /const mobileBack = typeof onMobileBack === 'function'/.test(source) && /← 返回记忆列表/.test(source));
 
-// T-47 follow-up: sentence-by-sentence reading for results and shared notes
+// T-47 follow-up: sentence-by-sentence reading remains available for result/prose views
 const readableSentences = test.splitReadableSentences('第一句。第二句；第三句！\n4. 第四句。第五句');
 check('long readable text splits into one sentence/clause per line without rewriting stored text', readableSentences.join('|') === '第一句。|第二句；|第三句！|第四句。|第五句', readableSentences);
 const protectedSentences = test.splitReadableSentences('处理（保留；括号内的分号）并继续；查看 `a；b` 代码；done. Next sentence.');
@@ -719,8 +720,8 @@ const readableNote = test.StructuredDescription({
   sentenceReading: true,
 });
 const readableLineNodes = countElements(readableNote, (n) => n && n.props && n.props.className === 'wh-readable-line');
-check('structured shared notes render each paragraph/list sentence on its own readable line', readableLineNodes === 6, readableLineNodes);
-check('shared note and result renderers use sentence-level readable lines',
+check('structured description can render paragraph/list sentences on their own readable lines', readableLineNodes === 6, readableLineNodes);
+check('result renderers use sentence-level readable lines',
   /h\(ReadableLines, \{ text: result\.summary \}\)/.test(source)
   && /h\(ReadableLines, \{ text: result\.changes \}\)/.test(source)
   && /h\(EvidenceLines, \{ text: result\.tests \}\)/.test(source)
@@ -1024,20 +1025,40 @@ check('T-60 session panel keeps private memory sharing scoped to the active exec
 check('T-44 consensus UI shows current draft state, draft rotation and user-facing boundaries', t44Checks[2]);
 check('T-44 review detail exposes executor self-withdraw with clear consequences', t44Checks[3]);
 
-const legacyNestedNote = ['## T-44 实现记录（版本 765799b）', '### 交付范围', '1. 交付授权。', '2. 回传与唤醒。', '### 验证', '1. 744 项通过。', '### 提交用户验收', '1. 请核对。'].join('\n');
-const normalizedLegacyNote = test.normalizeSharedNoteFormat(legacyNestedNote);
-check('T-58 client display normalizer converts document-title H3 format into T-47/T-49/T-50 H2 groups with numbered points',
-  typeof test.normalizeSharedNoteFormat === 'function'
-  && normalizedLegacyNote === ['## 交付范围', '1. 交付授权。', '2. 回传与唤醒。', '', '## 验证', '1. 744 项通过。', '', '## 提交用户验收', '1. 请核对。'].join('\n'),
-  normalizedLegacyNote);
+const legacyNestedNote = ['## 发布记录；保留版本 3.14', '### 交付范围', '1. 交付授权。', '2. 回传与唤醒。', '### 验证', '1. 744 项通过。'].join('\n');
+const renderNote = (text) => test.StructuredDescription({ text, preserveNoteLines: true });
+const legacyRender = renderNote(normalizeSharedNoteFormat(legacyNestedNote));
+check('T-63 the Host projection renders both legacy title and section headings without rewriting again in the client',
+  countElements(legacyRender, (node) => node.type === 'h4') === 3 && textOf(legacyRender).includes('发布记录；保留版本 3.14')
+  && !source.includes('function normalizeSharedNoteFormat('));
 const referenceStyleNote = ['## 交付要点', '1. 确认层与去向', '   1.1 先打开确认层。', '   1.2 取消不改状态。', '2. 归档与恢复', '   2.1 恢复后仍是候选。', '', '## 验证', '1. 全量测试通过。'].join('\n');
-check('T-58 client normalizer preserves reference T-47/T-49/T-50 style notes unchanged',
-  test.normalizeSharedNoteFormat(referenceStyleNote) === referenceStyleNote, test.normalizeSharedNoteFormat(referenceStyleNote));
-check('T-58 existing shared notes are normalized at display time while raw stored content stays untouched',
-  source.includes('h(MemoryStructuredText, { text: normalizeSharedNoteFormat(n.content), collapsible: true, sentenceReading: true })'));
-check('T-58 client normalizer leaves plain unstructured notes unchanged and is idempotent on canonical notes',
-  test.normalizeSharedNoteFormat('没有标题的一段原文。\n第二行。') === '没有标题的一段原文。\n第二行。'
-  && test.normalizeSharedNoteFormat(normalizedLegacyNote) === normalizedLegacyNote);
+const renderedReference = renderNote(referenceStyleNote);
+check('T-63 reference notes keep indentation hierarchy and explicit markers',
+  countElements(renderedReference, (node) => node.type === 'h4') === 2
+  && countElements(renderedReference, (node) => node.type === 'li') === 6
+  && textOf(renderedReference).includes('1.1先打开确认层。'));
+check('T-63 shared-note and task-memory detail both consume the preservation option',
+  source.includes('h(MemoryStructuredText, { text: n.content, collapsible: true, preserveNoteLines: true })')
+  && source.includes('h(MemoryStructuredText, { text: tm.content, preserveNoteLines: true })'));
+const titleOnly = '## 决定；保留 2026 和 3.14';
+check('T-63 title-only note preserves all header text and uses it as the card title',
+  textOf(renderNote(titleOnly)) === titleOnly.slice(3) && test.sharedNoteTitleOf({ content: titleOnly }) === titleOnly.slice(3));
+const keptText = '2026 年观察到 3.14；链接 [决策?](https://example.test/?n=2) 写着「甲；乙。」（其中 [数据] 保留）和 ``a; `b`?``。';
+const renderedProtected = renderNote('## 结果\n1. ' + keptText + '\n2. 3.14 仍是正文。');
+check('T-63 display does not resplit numbers, parentheses, links, quotes or multi-backtick text',
+  textOf(renderedProtected).includes(keptText) && textOf(renderedProtected).includes('3.14 仍是正文。')
+  && countElements(renderedProtected, (node) => node.props.className === 'wh-readable-line') === 0);
+const numericProse = '2026 年完成。\n2026. 年份不是列表起点。\n3.14 是小数。\n   1.1 号也可能是小数。';
+check('T-63 plain leading years and decimals are retained in the note body and task-memory preview',
+  textOf(renderNote(numericProse)) === numericProse && test.memoryCardPreviewText(numericProse, 150, true).includes('2026. 年份不是列表起点。'));
+const fenceText = '## 代码\r\n   ~~~~md\r\n## 伪标题\r\n1. 代码中的编号  \r\n   ~~~~\r\n';
+const renderedFence = renderNote(fenceText);
+check('T-63 fenced text is rendered verbatim, with no pseudo headings or numbered points',
+  countElements(renderedFence, (node) => node.type === 'pre') === 1 && countElements(renderedFence, (node) => node.type === 'h4' || node.type === 'li') === 0
+  && textOf(renderedFence) === fenceText);
+const indentedCode = '    ## 伪标题\n    2026 命令  ';
+check('T-63 indented code keeps leading whitespace through the note wrapper',
+  textOf(test.MemoryStructuredText({ text: indentedCode, preserveNoteLines: true })) === indentedCode);
 
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);

@@ -109,7 +109,7 @@ function failWakeStatus(status, sessionId) {
 }
 
 try {
-  await cover('report commits before any resolve, and two waits for one session share a durable ID', async () => {
+  await cover('verbatim report commits before any resolve, and two waits for one session share a durable ID', async () => {
     const { id, waits: [first, second] } = await fixture('普通回传和历史合并', [c, d]);
     const fixtureState = await store.loadState(W.id);
     const task = fixtureState.tasks.find((item) => item.id === id);
@@ -117,6 +117,7 @@ try {
     const parallelWait = { ...first, id: 'WT-fixture-coalesced', resumeHint: '第二条继续提示' };
     task.collaborationWaits.push(parallelWait);
     await store.saveState(fixtureState);
+    const verbatimReport = '\r\n## 复核报告 2026\r\n```md\r\n### 围栏内标题\r\n1. 3.14 及尾部空格  \r\n```\r\n';
     const before = promptCalls.length;
     let observed = 0;
     onResolve = (sid) => {
@@ -124,12 +125,14 @@ try {
       if ([c.id, d.id].includes(sid)) {
         assert.equal(pending.length, 2);
         assert.equal(notesOf(id)[0].id, pending[0].noteId);
+        assert.equal(notesOf(id)[0].content, verbatimReport);
         assert.equal(pending.find((item) => item.sessionId === sid).status, 'sending');
         observed += 1;
       }
     };
-    const result = await report(id).finally(() => { onResolve = null; });
+    const result = await report(id, { report: verbatimReport }).finally(() => { onResolve = null; });
     assert.equal(observed, 2);
+    assert.equal(result.note.content, verbatimReport);
     assert.equal(result.receipt.saved, true);
     assert.equal(result.receipt.progressKey, 'ready');
     assert.equal(result.receipt.wakes, 2);

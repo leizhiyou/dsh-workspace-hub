@@ -1178,6 +1178,8 @@ window.__ModuleLoader__.load({
       .wh-desc-heading:first-child { margin-top: 0; }
       .wh-desc-para { margin: 0 0 6px; white-space: pre-wrap; }
       .wh-desc-para:last-child { margin-bottom: 0; }
+      .wh-desc-verbatim { margin: 0; white-space: pre-wrap; font-family: var(--wh-mono); }
+      .wh-desc-literal { white-space: pre-wrap; }
       .wh-desc-list { margin: 0 0 8px; padding: 0; list-style: none; }
       .wh-desc-item { margin: 0; padding: 0; }
       .wh-desc-item + .wh-desc-item { margin-top: 3px; }
@@ -2126,8 +2128,14 @@ window.__ModuleLoader__.load({
      * Lists accept `1.`, `1.1`, `1.1.1`, bullets (`- * •`) and indentation; every list is normalized
      * to numbered output. `items` stays available as a flat, in-order list for previews/search.
      */
-    function parseDescriptionBlocks(text) {
-      const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+    function parseDescriptionBlocks(text, preserveNoteLines = false) {
+      const source = String(text || '');
+      // Ambiguous or code-heavy notes can be shown verbatim. Never reinterpret
+      // headings and list-looking code inside a fence or an indented block.
+      if (preserveNoteLines && /(?:^|[\r\n])(?: {4}|\t|[ \t]*(?:>[ \t]*)*(?:(?:[-*+•·]|\d+(?:\.\d+)*[.、)]?)[ \t]+)?(?:`{3,}|~{3,}))/.test(source)) {
+        return [{ type: 'verbatim', text: source }];
+      }
+      const lines = source.replace(/\r\n?/g, '\n').split('\n');
       const indentWidth = (prefix) => {
         let width = 0;
         for (const ch of String(prefix || '')) width += ch === '\t' ? 2 : 1;
@@ -2135,6 +2143,12 @@ window.__ModuleLoader__.load({
       };
       const listItem = (line) => {
         const s = String(line || '');
+        if (preserveNoteLines) {
+          const nested = /^ {3}([1-9]\d*\.[1-9]\d*) (\S.*)$/.exec(s);
+          if (nested) return { indent: 3, numberParts: nested[1].split('.').map(Number), label: nested[1], text: nested[2] };
+          const top = /^([1-9]\d*)\. (\S.*)$/.exec(s);
+          return top ? { indent: 0, numberParts: [Number(top[1])], label: top[1] + '.', text: top[2] } : null;
+        }
         let m = s.match(/^([ \t]*)(\d+(?:\.\d+){0,8})(?:[.、)]\s+|\s+)(.+)$/);
         if (m) {
           const parts = m[2].split('.').map(Number);
@@ -2149,6 +2163,7 @@ window.__ModuleLoader__.load({
         return null;
       };
       const heading = (line) => {
+        if (preserveNoteLines) return /^#{1,6}[ \t]+(\S.*)$/.exec(line)?.[1] || null;
         const s = String(line || '').trim();
         if (!s) return null;
         if (listItem(s)) return null;
@@ -2162,6 +2177,10 @@ window.__ModuleLoader__.load({
         return null;
       };
       const blocks = [];
+      const startsList = (line) => {
+        const item = listItem(line);
+        return item && (!preserveNoteLines || item.label === '1.') ? item : null;
+      };
       let i = 0;
       while (i < lines.length) {
         if (!lines[i].trim()) { i += 1; continue; }
@@ -2171,12 +2190,19 @@ window.__ModuleLoader__.load({
           i += 1;
           continue;
         }
-        const first = listItem(lines[i]);
+        const first = startsList(lines[i]);
         if (first) {
           const flat = [];
+          let nextTop = 1;
+          let nextSub = 1;
           while (i < lines.length) {
             const item = listItem(lines[i]);
             if (!item) break;
+            if (preserveNoteLines) {
+              if (item.indent === 0 && item.label === nextTop + '.') { nextTop += 1; nextSub = 1; }
+              else if (item.indent === 3 && item.label === (nextTop - 1) + '.' + nextSub) nextSub += 1;
+              else break;
+            }
             flat.push(item);
             i += 1;
             while (i < lines.length && !lines[i].trim()) i += 1;
@@ -2191,6 +2217,7 @@ window.__ModuleLoader__.load({
             const level = Math.min(desired, stack.length);
             while (stack.length > 0 && stack[stack.length - 1].level >= level) stack.pop();
             const node = { text: item.text, level, number: item.numberParts ? item.numberParts[item.numberParts.length - 1] : null, children: [] };
+            if (preserveNoteLines) node.label = item.label;
             if (stack.length === 0) roots.push(node); else stack[stack.length - 1].children.push(node);
             stack.push(node);
           }
@@ -2211,8 +2238,8 @@ window.__ModuleLoader__.load({
         while (i < lines.length) {
           const line = lines[i];
           if (!line.trim()) break;
-          if (para.length > 0 && (heading(line) || listItem(line))) break;
-          para.push(line.trim());
+          if (para.length > 0 && (heading(line) || startsList(line))) break;
+          para.push(preserveNoteLines ? line : line.trim());
           i += 1;
         }
         if (para.length) blocks.push({ type: 'paragraph', text: para.join('\n') });
@@ -2229,8 +2256,9 @@ window.__ModuleLoader__.load({
       });
     }
 
-    function StructuredDescription({ text, sentenceReading }) {
-      const blocks = parseDescriptionBlocks(text);
+    function StructuredDescription({ text, sentenceReading, preserveNoteLines }) {
+      const blocks = parseDescriptionBlocks(text, preserveNoteLines);
+      const inline = preserveNoteLines ? (value) => value : inlineDescriptionText;
       const renderList = (nodes, prefix, key) => {
         const first = nodes[0] || {};
         const start = Number.isFinite(first.number) && first.number > 0 ? first.number : 1;
@@ -2239,12 +2267,12 @@ window.__ModuleLoader__.load({
             const label = (prefix ? prefix + '.' : '') + String(start + index);
             return h('li', { key: index, className: 'wh-desc-item' },
               h('div', { className: 'wh-desc-item-line' },
-                h('span', { className: 'wh-desc-num', 'aria-hidden': 'true' }, label + '.'),
-                sentenceReading
+                h('span', { className: 'wh-desc-num', 'aria-hidden': 'true' }, node.label || label + '.'),
+                sentenceReading && !preserveNoteLines
                   ? h('span', { className: 'wh-desc-item-text wh-readable-sentences' },
                       splitReadableSentences(node.text).map((line, lineIndex) => h('span', { key: lineIndex, className: 'wh-readable-line' }, inlineDescriptionText(line))),
                     )
-                  : h('span', { className: 'wh-desc-item-text' }, inlineDescriptionText(node.text)),
+                  : h('span', { className: 'wh-desc-item-text' + (preserveNoteLines ? ' wh-desc-literal' : '') }, inline(node.text)),
               ),
               node.children && node.children.length > 0 ? renderList(node.children, label, 'children-' + index) : null,
             );
@@ -2252,37 +2280,37 @@ window.__ModuleLoader__.load({
         );
       };
       return h('div', { className: 'wh-desc' }, blocks.map((block, i) => {
-        if (block.type === 'heading') return h('h4', { key: i, className: 'wh-desc-heading' }, inlineDescriptionText(block.text));
+        if (block.type === 'verbatim') return h('pre', { key: i, className: 'wh-desc-verbatim' }, block.text);
+        if (block.type === 'heading') return h('h4', { key: i, className: 'wh-desc-heading' + (preserveNoteLines ? ' wh-desc-literal' : '') }, inline(block.text));
         if (block.type === 'paragraph') {
-          if (sentenceReading) {
+          if (sentenceReading && !preserveNoteLines) {
             return h('div', { key: i, className: 'wh-readable-para' },
               splitReadableSentences(block.text).map((line, lineIndex) => h('p', { key: lineIndex, className: 'wh-readable-line' }, inlineDescriptionText(line))),
             );
           }
-          return h('p', { key: i, className: 'wh-desc-para' }, inlineDescriptionText(block.text));
+          return h('p', { key: i, className: 'wh-desc-para' }, inline(block.text));
         }
         return renderList(block.nodes || block.items.map((textValue) => ({ text: textValue, children: [] })), '', 'list-' + i);
       }));
     }
-    function memoryTextIsLong(text) {
+    function memoryTextIsLong(text, preserveNoteLines) {
       let lines = 0;
-      for (const block of parseDescriptionBlocks(text)) {
+      for (const block of parseDescriptionBlocks(text, preserveNoteLines)) {
         if (block.type === 'list') lines += (block.items || []).length;
+        else if (block.type === 'verbatim') lines += block.text.split(/\r\n?|\n/).length;
         else lines += 1;
       }
       return String(text || '').length > 220 || lines > 5;
     }
-    function memoryCardPreviewText(text, limit) {
+    function memoryCardPreviewText(text, limit, preserveNoteLines) {
       const max = limit || 150;
       const parts = [];
-      for (const block of parseDescriptionBlocks(text)) {
+      for (const block of parseDescriptionBlocks(text, preserveNoteLines)) {
         if (block.type === 'heading') continue;
-        const raw = block.type === 'paragraph' ? block.text : (block.items || []).join('；');
-        const clean = String(raw || '')
-          .replace(/\*\*([^*]+)\*\*/g, '$1')
-          .replace(/`([^`]+)`/g, '$1')
-          .replace(/\s+/g, ' ')
-          .trim();
+        const raw = block.type === 'list' ? (block.items || []).join('；') : block.text;
+        const value = String(raw || '');
+        const visible = preserveNoteLines ? value : value.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1');
+        const clean = visible.replace(/\s+/g, ' ').trim();
         if (clean) parts.push(clean);
       }
       let preview = parts.join('；').trim();
@@ -2360,111 +2388,13 @@ window.__ModuleLoader__.load({
     function memoryCardDomId(key) {
       return 'wh-mem-card-' + String(key == null ? '' : key).replace(/[^a-zA-Z0-9_-]/g, '-');
     }
-    function splitNoteClauses(text) {
-      const value = String(text || '').trim();
-      if (!value) return [];
-      const out = [];
-      let current = '';
-      let depth = 0;
-      let inCode = false;
-      for (let i = 0; i < value.length; i += 1) {
-        const ch = value[i];
-        current += ch;
-        if (ch === '`') { inCode = !inCode; continue; }
-        if (inCode) continue;
-        if (ch === '（' || ch === '(') { depth += 1; continue; }
-        if (ch === '）' || ch === ')') { depth = Math.max(0, depth - 1); continue; }
-        if (depth === 0 && '。！？；;!?'.includes(ch) && value.slice(i + 1).trim()) { out.push(current.trim()); current = ''; }
-      }
-      if (current.trim()) out.push(current.trim());
-      return out;
-    }
-    function expandNoteItems(items) {
-      const out = [];
-      for (const item of items) {
-        const clauses = splitNoteClauses(item.text);
-        if (clauses.length === 0) continue;
-        const topText = clauses.shift();
-        const subs = [];
-        for (const clause of clauses) subs.push(clause);
-        for (const sub of item.subs) for (const clause of splitNoteClauses(sub)) subs.push(clause);
-        out.push({ text: topText, subs });
-      }
-      return out;
-    }
-    function normalizeSharedNoteFormat(input) {
-      const raw = String(input == null ? '' : input).replace(/\r\n?/g, '\n').trim();
-      if (!raw) return '';
-      let lines = raw.split('\n').map((line) => line.replace(/[ \t]+$/g, ''));
-      const hasHeading = lines.some((line) => /^\s*#{1,6}\s+/.test(line));
-      const knownLabels = /^(?:本轮概要|关键点|下一步|结果|改动|验证|风险|风险与限制|遗留|交接|交付要点|验收样本|边界|说明|背景|处理|待确认)$/;
-      if (!hasHeading) {
-        let labelled = false;
-        lines = lines.map((line) => {
-          const label = line.trim();
-          if (knownLabels.test(label)) { labelled = true; return '## ' + label; }
-          return line;
-        });
-        const hasList = lines.some((line) => /^\s*(?:\d+[.)、]?\s+|[-*•·]\s+)/.test(line));
-        if (!labelled && !hasList) return raw;
-        if (!labelled) return raw;
-      }
-      const sections = [];
-      const preamble = [];
-      let current = null;
-      for (const line of lines) {
-        const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
-        if (heading) {
-          const text = heading[1].trim();
-          if (!text) continue;
-          current = { heading: text, body: [] };
-          sections.push(current);
-          continue;
-        }
-        if (current) current.body.push(line); else preamble.push(line);
-      }
-      if (sections.length === 0) return raw;
-      const out = [];
-      const pre = preamble.map((l) => l.trim()).filter(Boolean);
-      if (pre.length > 0) out.push(...pre, '');
-      let written = 0;
-      for (const section of sections) {
-        if (!section.body.some((line) => line.trim())) continue;
-        const items = [];
-        let top = null;
-        for (const rawLine of section.body) {
-          const line = rawLine.trim();
-          if (!line) continue;
-          const nested = rawLine.match(/^\s+(?:(\d+(?:\.\d+)+)[.)、]?\s+|[-*•·]\s+)(.*)$/);
-          if (nested) {
-            if (top) top.subs.push(nested[2].trim());
-            else { top = { text: line.replace(/^(?:\d+(?:\.\d+)*[.)、]?\s+|[-*•·]\s+)/, '').trim(), subs: [] }; items.push(top); }
-            continue;
-          }
-          const item = rawLine.match(/^\s*(?:(\d+)[.)、]?\s+|[-*•·]\s+)(.*)$/);
-          if (item) { top = { text: item[2].trim(), subs: [] }; items.push(top); continue; }
-          top = { text: line, subs: [] }; items.push(top);
-        }
-        if (items.length === 0) continue;
-        const expanded = expandNoteItems(items);
-        if (written > 0) out.push('');
-        out.push('## ' + section.heading);
-        expanded.forEach((it, index) => {
-          const n = index + 1;
-          out.push(n + '. ' + it.text);
-          it.subs.forEach((sub, subIndex) => out.push('   ' + n + '.' + (subIndex + 1) + ' ' + sub));
-        });
-        written += 1;
-      }
-      while (out.length > 0 && out[out.length - 1] === '') out.pop();
-      return out.join('\n');
-    }
     function sharedNoteTitleOf(note) {
       const content = String((note && note.content) || '');
-      const first = content.split(/\r?\n/).map((line) => line.trim()).find(Boolean) || '';
+      const first = content.split(/\r\n?|\n/).map((line) => line.trim()).find(Boolean) || '';
+      const heading = /^#{1,6}[ \t]+(\S.*)$/.exec(first);
+      if (heading) return clipDisplayTitle(heading[1], 64);
       const text = first
-        .replace(/^#{1,6}\s*/, '')
-        .replace(/^\s*(?:[-*•]|\d+[.、)])\s+/, '')
+        .replace(/^(?:[-*•]|1[.、)])[ \t]+/, '')
         .replace(/\*\*/g, '')
         .split(/[。！？；;]/)[0]
         .trim();
@@ -2474,9 +2404,9 @@ window.__ModuleLoader__.load({
      * Memory content rendered with the shared section/nested-list view. Long text collapses
      * behind a local expand control instead of clipping points; old plain paragraphs still render.
      */
-    function MemoryStructuredText({ text, collapsible, sentenceReading }) {
+    function MemoryStructuredText({ text, collapsible, sentenceReading, preserveNoteLines }) {
       const value = String(text || '');
-      const long = !!collapsible && memoryTextIsLong(value);
+      const long = !!collapsible && memoryTextIsLong(value, preserveNoteLines);
       const [expanded, setExpanded] = React.useState(!long);
       if (!value.trim()) return null;
       const toggle = (event) => {
@@ -2485,7 +2415,7 @@ window.__ModuleLoader__.load({
         setExpanded((current) => !current);
       };
       return h('div', { className: 'wh-mem-structured' + (long && !expanded ? ' collapsed' : '') },
-        h('div', { className: 'wh-mem-structured-body' }, h(StructuredDescription, { text: value, sentenceReading: !!sentenceReading })),
+        h('div', { className: 'wh-mem-structured-body' }, h(StructuredDescription, { text: value, sentenceReading: !!sentenceReading, preserveNoteLines })),
         long
           ? h('button', {
               type: 'button',
@@ -4172,12 +4102,12 @@ window.__ModuleLoader__.load({
         }
         const payload = {
           id: task.id,
-          result_summary: summary.trim(),
+          result_summary: summary,
           result_key_points: keyPoints.trim(),
-          result_changes: changes.trim(),
-          result_tests: tests.trim(),
-          result_risks: risks.trim(),
-          result_next: next.trim(),
+          result_changes: changes,
+          result_tests: tests,
+          result_risks: risks,
+          result_next: next,
         };
         if (candidates && candidates.length > 0) payload.memory_candidates = candidates;
         workingRef.current = true;
@@ -4893,9 +4823,8 @@ window.__ModuleLoader__.load({
         }
       };
       const addTaskSharedNote = async () => {
-        const content = noteDraft.trim();
-        if (!content) return;
-        const res = await act('task.add_note', { task_id: task.id, content }, '已添加任务共享笔记');
+        if (!noteDraft.trim()) return;
+        const res = await act('task.add_note', { task_id: task.id, content: noteDraft }, '已添加任务共享笔记');
         if (res) setNoteDraft('');
       };
       const roleLabelOf = (role) => role === 'executor' ? '执行者' : role === 'collaborator' ? '协作者' : role === 'user' ? '用户' : (role || '成员');
@@ -5227,7 +5156,7 @@ window.__ModuleLoader__.load({
                   visibility === 'hidden'
                     ? h('div', { className: 'wh-collab-row-meta' }, '不共享：其他协作者与任务记忆均不可见；作者保留原有查看权' + (n.reviewReason ? ' · 原因：' + n.reviewReason : ''))
                     : null,
-          h('div', { className: 'wh-collab-note-text' }, h(MemoryStructuredText, { text: normalizeSharedNoteFormat(n.content), collapsible: true, sentenceReading: true })),
+                  h('div', { className: 'wh-collab-note-text' }, h(MemoryStructuredText, { text: n.content, collapsible: true, preserveNoteLines: true })),
                   !task.archivedAt && visibility !== 'hidden'
                     ? h('div', { className: 'wh-collab-row-actions' },
                         visibility === 'pending'
@@ -7008,7 +6937,7 @@ window.__ModuleLoader__.load({
               h('section', { className: 'wh-sec' },
                 h('h3', { className: 'wh-sec-title' }, '任务记忆内容'),
                 tm.content
-                  ? h(MemoryStructuredText, { text: tm.content })
+                  ? h(MemoryStructuredText, { text: tm.content, preserveNoteLines: true })
                   : h('div', { className: 'wh-quote' }, h('span', { className: 'wh-muted' }, '暂无内容。')),
               ),
               tm.details ? h('section', { className: 'wh-sec' },
@@ -8060,7 +7989,7 @@ window.__ModuleLoader__.load({
             },
               h('span', { className: 'wh-mem-card-top' }, h(Chip, {}, '任务记忆'), h('span', { className: 'wh-mem-id' }, tm.id)),
               h('span', { className: 'wh-mem-card-title' }, tm.title),
-              tm.content ? h('span', { className: 'wh-mem-card-text' }, memoryCardPreviewText(tm.content, 150)) : null,
+              tm.content ? h('span', { className: 'wh-mem-card-text' }, memoryCardPreviewText(tm.content, 150, true)) : null,
               h('span', { className: 'wh-mem-card-src' }, '任务 ' + (tm.taskId || '—'), ' · ', tm.finalizedAt ? '自动定稿' : '自动维护', ' · ', fmtDateTime(tm.updatedAt || tm.createdAt)),
             );
           }
@@ -10709,9 +10638,8 @@ window.__ModuleLoader__.load({
         setV4Modal({ type: 'private-note' });
       };
       const submitPrivateNote = async () => {
-        const content = noteText.trim();
-        if (!content) { showToast('请填写私有笔记内容', true); return; }
-        const payload = { session_id: sessionId, content, kind: noteKind };
+        if (!noteText.trim()) { showToast('请填写私有笔记内容', true); return; }
+        const payload = { session_id: sessionId, content: noteText, kind: noteKind };
         if (noteTitle.trim()) payload.title = noteTitle.trim();
         if (noteTarget) payload.task_id = noteTarget;
         const res = await act('session.add_memory', payload, '已保存为会话私有笔记');
@@ -11405,7 +11333,6 @@ window.__ModuleLoader__.load({
         memoryCardDomId,
         MEMORY_FLOW_STATUS_LABELS,
         sharedNoteTitleOf,
-        normalizeSharedNoteFormat,
         splitReadableSentences,
         ReadableLines,
       },

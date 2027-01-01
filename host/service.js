@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as store from './store.js';
+import { normalizeSharedNoteFormat } from './note-format.js';
 import {
   TASK_TYPES,
   TASK_TYPE_KEYS,
@@ -800,6 +801,8 @@ export class HubService {
       state: {
         ...state,
         tasks: tasksWithProgress,
+        // Read-only compatibility for the existing user UI; do not rewrite old notes on load.
+        taskNotes: (state.taskNotes || []).map((note) => ({ ...note, content: normalizeSharedNoteFormat(note.content) })),
         sessionRecords,
         routing,
         dispatchMode: this.dispatchModeFor(settings, ws.id),
