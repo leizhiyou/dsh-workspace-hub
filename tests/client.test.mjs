@@ -826,5 +826,22 @@ check('T-51 session layout, archive snapshot and mobile styles exist',
   && source.includes('.wh-session-sec {') && source.includes('.wh-session-snap {') && source.includes('@media (max-width: 860px)')
   && source.includes('@media (max-width: 860px) {\n        .wh-sessions-master'));
 
+// runtime crash regression: the memory-flow banner must live only in MemoryDetailPanel, never in RequirementDetail
+function componentSource(name) {
+  const start = source.indexOf('    function ' + name + '(');
+  if (start < 0) return '';
+  const next = source.indexOf('\n    function ', start + 10);
+  return source.slice(start, next > 0 ? next : undefined);
+}
+const requirementDetailSource = componentSource('RequirementDetail');
+const memoryDetailSource = componentSource('MemoryDetailPanel');
+check('RequirementDetail renders only its own banners and never references memory-flow state',
+  requirementDetailSource.length > 1000 && requirementDetailSource.includes('banner ? h(\'div\', { className: \'wh-banners\' }, banner) : null')
+  && !requirementDetailSource.includes('flowInfo') && !requirementDetailSource.includes('onGoStatus'));
+check('MemoryDetailPanel renders the memory-flow banner and destination callback',
+  memoryDetailSource.includes("flowInfo ? h('div', { className: 'wh-banner ' + flowInfo.tone + ' wh-mem-flow-banner', role: 'status' }")
+  && memoryDetailSource.includes("onGoStatus(flowInfo.to, pKeyOf(mem.id))")
+  && memoryDetailSource.includes("const flowInfo = flow && flow.id === mem.id ? memoryFlowInfo(flow) : null;"));
+
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);
