@@ -719,3 +719,17 @@
 - **测试与边界**：
   - 全量 13 套件 **673 项通过**：acceptance 56、v4 117（+3）、archive 27、v05 31、v06 26、v07 15、collab 53、notes 42、coordination 59、inbox 41、dispatch 36、client 148（+1）、t46 22；`node --check`、`git diff --check` 通过；LF 与 CRLF 导出客户端均 148 项通过。
   - 非阻断项无回归；B7 的 200% 缩放/浅深主题/纯键盘实机仍按 TN-49/TN-51 边界列为用户对最终同版的必做核对，不记为已通过；R-07 未自动收口或验收。
+
+### 12.26 R-07 联合复核第五轮修订（T-53，待复审）
+
+第二评审方在 TN-53《R-07 实现第五轮复审》中确认证据标签（含空结果标题）已通过、慢恢复的顺序单路径已修；仅剩**并发恢复对账**一项：两个会话正常恢复重叠时，读侧对账绕过了工作区锁，旧快照可能回滚另一会话的恢复标记与审计事件。本轮修复如下。
+
+- **对账共享工作区串行边界**：
+  - 新增 `HubService.prepareStateForRead(ws)`：在与 `handleAction` 相同的 `withLock(ws.id, …)` 内读取最新状态、执行 `backfillSessionLedger`、`reconcileHostArchiveLedger`，有变化才 `store.saveState`，并返回这份状态。`getFullState`（UI 刷新/轮询）与 `boardForWorkspace`（看板/接口读取）都改为调用该函数；普通动作继续经 `handleAction` 的同一把锁串行执行。因此读侧对账不再用旧加载快照覆盖等待中的动作，动作也不会把已完成的对账结果回滚。
+  - 单路径行为保持不变：宿主仍未提交时不清标记；宿主集合已移除且 `hostArchived===true` 时清标记、写一次 `restored` 并保留快照；离线纯台账样本 `hostArchived:false` 不自动恢复。
+- **并发 A/B 回归**：
+  - v4 新增重叠样本：A、B 均已由任务中心归档且各有快照；模拟 DSH 已将 A 恢复（宿主集合移除 A），随后从任务中心恢复 B 并让宿主的 `unarchiveSession(B)` 挂起；在 B 等待期间启动 `getFullState` 读侧对账（A 应被对账、B 仍归档），再放行 B 的宿主恢复并等待两者完成。断言 `Promise.all` 完成后立即读取：A、B 均恢复、两份快照都在、A 与 B 各只有 1 条 `restored` 事件（不会出现 A 先被对账写事件后又随 B 的旧快照回滚、再被后续刷新重写第二条）；随后再调用一次 `getFullState`，断言状态不回滚、A/B 恢复事件仍各 1 条。
+  - 既有慢恢复顺序回归（1.6 秒时仍未提交、1.6 秒后提交、仅刷新对账）与宿主失败时保留归档/快照的断言继续通过。
+- **测试结果与边界**：
+  - 全量 13 套件 **675 项通过**：acceptance 56、v4 119（+2）、archive 27、v05 31、v06 26、v07 15、collab 53、notes 42、coordination 59、inbox 41、dispatch 36、client 148、t46 22；`node --check`、`git diff --check` 通过；LF/CRLF 导出客户端均 148 项通过。
+  - 本轮只改并发对账；TN-53 已关闭的证据标签与之前已关闭的 C4、收件箱真实窄屏、真实会话归档/恢复、非阻断项不重新打开。B7 的 200%/浅深主题/纯键盘仍为用户对最终同版必做核对，不记为已通过；R-07 未自动验收或收口。

@@ -803,6 +803,60 @@ if (typeof unarchivingHandler === 'function') {
     !refreshRec.archivedAt && Boolean(refreshRec.archiveSnapshot && refreshRec.archiveSnapshot.id)
     && refreshRestoredEvents.length === 1,
     { rec: refreshRec.archivedAt, restoredEvents: refreshRestoredEvents.length });
+
+  // Concurrent case: A is already restored in DSH while B is being restored
+  // through the Hub and the host call is slow. A read-side reconciliation must
+  // not run outside the workspace lock and save an old snapshot over B, nor
+  // allow B's action to roll A back and duplicate A's restored event.
+  const overlapA = 'session-overlap-a-c4';
+  const overlapB = 'session-overlap-b-c4';
+  const overlapAgentA = fakeAgent(overlapA);
+  const overlapAgentB = fakeAgent(overlapB);
+  await call(W1, 'session.turn', { messages: [{ id: 'u-overlap-a', text: '并发对账 A' }], turn: 1 }, overlapAgentA);
+  await call(W1, 'session.turn', { messages: [{ id: 'u-overlap-b', text: '并发对账 B' }], turn: 1 }, overlapAgentB);
+  await call(W1, 'session.set_archived', { session_id: overlapA, archived: true });
+  await call(W1, 'session.set_archived', { session_id: overlapB, archived: true });
+  const overlapAIndex = W1.archivedSessionIds.indexOf(overlapA);
+  if (overlapAIndex >= 0) W1.archivedSessionIds.splice(overlapAIndex, 1);
+  let releaseOverlapB;
+  const overlapGate = new Promise((resolve) => { releaseOverlapB = resolve; });
+  ctx.workspaceRegistry.unarchiveSession = async (id) => {
+    if (id === overlapB) {
+      await overlapGate;
+      const idx = W1.archivedSessionIds.indexOf(id);
+      if (idx >= 0) W1.archivedSessionIds.splice(idx, 1);
+      return { archivedSessionIds: [...W1.archivedSessionIds] };
+    }
+    return originalUnarchiveSession(id);
+  };
+  const bRestorePromise = call(W1, 'session.restore', { session_id: overlapB });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const overlapRefreshPromise = service.getFullState(W1.id);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  releaseOverlapB();
+  await Promise.all([bRestorePromise, overlapRefreshPromise]);
+  ctx.workspaceRegistry.unarchiveSession = originalUnarchiveSession;
+  state = await store.loadState(W1.id);
+  let overlapARec = state.sessionRecords.find((rec) => rec.id === overlapA);
+  let overlapBRec = state.sessionRecords.find((rec) => rec.id === overlapB);
+  let overlapRestoredA = state.events.filter((ev) => ev.type === 'session' && ev.action === 'restored' && ev.sessionId === overlapA);
+  let overlapRestoredB = state.events.filter((ev) => ev.type === 'session' && ev.action === 'restored' && ev.sessionId === overlapB);
+  check('T-53: overlapping host restore and read reconciliation serialize without rollback or duplicate restored events',
+    !overlapARec.archivedAt && !overlapBRec.archivedAt
+    && Boolean(overlapARec.archiveSnapshot && overlapARec.archiveSnapshot.id)
+    && Boolean(overlapBRec.archiveSnapshot && overlapBRec.archiveSnapshot.id)
+    && overlapRestoredA.length === 1 && overlapRestoredB.length === 1,
+    { a: overlapARec.archivedAt, b: overlapBRec.archivedAt, restoredA: overlapRestoredA.length, restoredB: overlapRestoredB.length });
+  await service.getFullState(W1.id);
+  state = await store.loadState(W1.id);
+  overlapARec = state.sessionRecords.find((rec) => rec.id === overlapA);
+  overlapBRec = state.sessionRecords.find((rec) => rec.id === overlapB);
+  overlapRestoredA = state.events.filter((ev) => ev.type === 'session' && ev.action === 'restored' && ev.sessionId === overlapA);
+  overlapRestoredB = state.events.filter((ev) => ev.type === 'session' && ev.action === 'restored' && ev.sessionId === overlapB);
+  check('T-53: a repeated refresh after the overlapping restore keeps both entries restored and neither restored event is rewritten',
+    !overlapARec.archivedAt && !overlapBRec.archivedAt
+    && overlapRestoredA.length === 1 && overlapRestoredB.length === 1,
+    { restoredA: overlapRestoredA.length, restoredB: overlapRestoredB.length });
 }
 const c4Task = await call(W1, 'task.create', { title: 'C4 归档只读任务' }, agent1);
 await call(W1, 'task.claim', { id: c4Task.task.id }, agent1);

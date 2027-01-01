@@ -733,15 +733,25 @@ export class HubService {
     return changed;
   }
 
+  async prepareStateForRead(ws) {
+    // Read-side reconciliation must share the same workspace serialization
+    // boundary as normal actions; otherwise a refresh can save an older state
+    // snapshot while an action is waiting on a slow host call.
+    return this.withLock(ws.id, async () => {
+      const state = await store.loadState(ws.id);
+      const backfilled = typeof this.backfillSessionLedger === 'function' && this.backfillSessionLedger(state, ws.id);
+      const reconciled = await this.reconcileHostArchiveLedger(ws, state);
+      if (backfilled || reconciled) {
+        await store.saveState(state);
+      }
+      return state;
+    });
+  }
+
   async getFullState(workspaceId) {
     const ws = this.findWorkspace(workspaceId);
     this.requireManagedWorkspace(ws.id);
-    const state = await store.loadState(ws.id);
-    const backfilled = typeof this.backfillSessionLedger === 'function' && this.backfillSessionLedger(state, ws.id);
-    const reconciled = await this.reconcileHostArchiveLedger(ws, state);
-    if (backfilled || reconciled) {
-      await store.saveState(state);
-    }
+    const state = await this.prepareStateForRead(ws);
     const settings = await store.loadSettings();
     const sessions = await this.listSessions(ws);
     const agentStatus = await this.agentStatuses(ws, state, sessions);
@@ -1277,12 +1287,7 @@ export class HubService {
 
   async boardForWorkspace(ws, args = {}, viewer = {}) {
     this.requireManagedWorkspace(ws.id);
-    const state = await store.loadState(ws.id);
-    const backfilled = typeof this.backfillSessionLedger === 'function' && this.backfillSessionLedger(state, ws.id);
-    const reconciled = await this.reconcileHostArchiveLedger(ws, state);
-    if (backfilled || reconciled) {
-      await store.saveState(state);
-    }
+    const state = await this.prepareStateForRead(ws);
     const view = str(args.view) || 'summary';
     const id = str(args.id);
     const sessionId = viewer.sessionId || '';
