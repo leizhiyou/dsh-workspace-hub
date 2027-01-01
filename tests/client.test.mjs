@@ -368,8 +368,10 @@ check('wait cards show conditions, mode, times, attempts, resume hint, failure/c
 check('session panel renders a waiting card with retry and cancel actions for the waiting session', /const waitsForMe = collaborationWaitsForSession\(state, sessionId\)/.test(source)
   && /'本会话正在等待（'/.test(source) && /'取消等待'/.test(source) && /'重试唤醒'/.test(source) && /'投递失败：'/.test(source)
   && /等待者本人、执行者或用户可重试唤醒或取消等待/.test(source) && /waitForMe/.test(source) === false);
-check('manual shared-note input explains the T-47/T-49/T-50 style H2 groups with numbered topics and 1.x details',
-  /'共享笔记统一格式（参考 T-47\/T-49\/T-50）：用若干 `## 短分组标题` 分段，每组内是 1\.、2\. 平铺要点，或 `1\. 主题` 下缩进 `1\.1`、`1\.2` 细项；不要用 `###` 小节标题，不要写“记录（版本）”总标题再混排多个分组，也不要整段粘贴或只按句子换行。'/.test(source));
+check('manual shared-note input explains the T-47/T-49/T-50 style H2 groups, numbered topics and one short statement per numbered item',
+  source.includes('共享笔记统一格式（参考 T-47/T-49/T-50）：用若干 `## 短分组标题` 分段')
+  && source.includes('不要用 `###` 小节标题') && source.includes('不要写“记录（版本）”总标题再混排多个分组')
+  && source.includes('每个 `1.` 或 `1.1` 只写一句短要点，不要把多句或分号连接的多件事塞进同一编号项'));
 
 check('inbox message kind labels distinguish milestones, coordinator reports and requirement completion', test.INBOX_MESSAGE_KIND_LABEL['requirement-milestone'] === '任务里程碑'
   && test.INBOX_MESSAGE_KIND_LABEL['requirement-report'] === '协调汇报' && test.INBOX_MESSAGE_KIND_LABEL['requirement-complete'] === '需求收口'

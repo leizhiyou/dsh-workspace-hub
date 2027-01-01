@@ -2349,6 +2349,38 @@ window.__ModuleLoader__.load({
     function memoryCardDomId(key) {
       return 'wh-mem-card-' + String(key == null ? '' : key).replace(/[^a-zA-Z0-9_-]/g, '-');
     }
+    function splitNoteClauses(text) {
+      const value = String(text || '').trim();
+      if (!value) return [];
+      const out = [];
+      let current = '';
+      let depth = 0;
+      let inCode = false;
+      for (let i = 0; i < value.length; i += 1) {
+        const ch = value[i];
+        current += ch;
+        if (ch === '`') { inCode = !inCode; continue; }
+        if (inCode) continue;
+        if (ch === '（' || ch === '(') { depth += 1; continue; }
+        if (ch === '）' || ch === ')') { depth = Math.max(0, depth - 1); continue; }
+        if (depth === 0 && '。！？；;!?'.includes(ch) && value.slice(i + 1).trim()) { out.push(current.trim()); current = ''; }
+      }
+      if (current.trim()) out.push(current.trim());
+      return out;
+    }
+    function expandNoteItems(items) {
+      const out = [];
+      for (const item of items) {
+        const clauses = splitNoteClauses(item.text);
+        if (clauses.length === 0) continue;
+        const topText = clauses.shift();
+        const subs = [];
+        for (const clause of clauses) subs.push(clause);
+        for (const sub of item.subs) for (const clause of splitNoteClauses(sub)) subs.push(clause);
+        out.push({ text: topText, subs });
+      }
+      return out;
+    }
     function normalizeSharedNoteFormat(input) {
       const raw = String(input == null ? '' : input).replace(/\r\n?/g, '\n').trim();
       if (!raw) return '';
@@ -2403,9 +2435,10 @@ window.__ModuleLoader__.load({
           top = { text: line, subs: [] }; items.push(top);
         }
         if (items.length === 0) continue;
+        const expanded = expandNoteItems(items);
         if (written > 0) out.push('');
         out.push('## ' + section.heading);
-        items.forEach((it, index) => {
+        expanded.forEach((it, index) => {
           const n = index + 1;
           out.push(n + '. ' + it.text);
           it.subs.forEach((sub, subIndex) => out.push('   ' + n + '.' + (subIndex + 1) + ' ' + sub));
@@ -5192,7 +5225,7 @@ window.__ModuleLoader__.load({
         task.archivedAt ? null : h('div', { className: 'wh-collab-add' },
           h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: noteDraft, placeholder: '添加任务共享笔记（用户）…', 'aria-label': '添加任务共享笔记', onChange: (e) => setNoteDraft(e.target.value), style: { flex: '1 1 220px' } }),
           h('button', { type: 'button', className: 'wh-btn sm', disabled: busy || !noteDraft.trim(), onClick: addTaskSharedNote }, '添加共享笔记'),
-          h('div', { className: 'wh-form-note', style: { flexBasis: '100%', fontSize: '10px', lineHeight: 1.55 } }, '共享笔记统一格式（参考 T-47/T-49/T-50）：用若干 `## 短分组标题` 分段，每组内是 1.、2. 平铺要点，或 `1. 主题` 下缩进 `1.1`、`1.2` 细项；不要用 `###` 小节标题，不要写“记录（版本）”总标题再混排多个分组，也不要整段粘贴或只按句子换行。'),
+          h('div', { className: 'wh-form-note', style: { flexBasis: '100%', fontSize: '10px', lineHeight: 1.55 } }, '共享笔记统一格式（参考 T-47/T-49/T-50）：用若干 `## 短分组标题` 分段，每组内是 1.、2. 平铺要点，或 `1. 主题` 下缩进 `1.1`、`1.2` 细项；不要用 `###` 小节标题，不要写“记录（版本）”总标题再混排多个分组，也不要整段粘贴或只按句子换行；每个 `1.` 或 `1.1` 只写一句短要点，不要把多句或分号连接的多件事塞进同一编号项；需要多条就拆成各自的 `1.1`、`1.2`。'),
         ),
       );
       sections.push(h('section', { key: 'accept', className: 'wh-sec' },

@@ -55,6 +55,9 @@ check('plain unstructured note text is left unchanged', normalizeSharedNoteForma
 const memoryStyle = '本轮概要\n1. 结果已提交。\n\n关键点\n1. 回归通过。\n2. 文档已更新。\n\n下一步\n1. 等待验收。';
 check('shared-memory label lines become H2 groups with numbered points',
   normalizeSharedNoteFormat(memoryStyle) === '## 本轮概要\n1. 结果已提交。\n\n## 关键点\n1. 回归通过。\n2. 文档已更新。\n\n## 下一步\n1. 等待验收。', normalizeSharedNoteFormat(memoryStyle));
+const multiClause = '## 交付范围\n1. A1：先授权；再做回传。\n2. 单句要点保留。\n3. 括号内分号（甲；乙）不拆。';
+check('multi-clause numbered items are split into one numbered clause per line, keeping parentheses intact',
+  normalizeSharedNoteFormat(multiClause) === ['## 交付范围', '1. A1：先授权；', '   1.1 再做回传。', '2. 单句要点保留。', '3. 括号内分号（甲；乙）不拆。'].join('\n'), normalizeSharedNoteFormat(multiClause));
 check('all seven shared-note sources are registered',
   Object.keys(TASK_NOTE_SOURCES).join(',') === 'ai,collaborator,shared-memory,submit-fallback,user,collaborator-report,manual-transcription',
   Object.keys(TASK_NOTE_SOURCES));

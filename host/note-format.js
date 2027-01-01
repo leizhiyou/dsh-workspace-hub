@@ -12,6 +12,45 @@
  */
 const KNOWN_SECTION_LABELS = /^(?:本轮概要|关键点|下一步|结果|改动|验证|风险|风险与限制|遗留|交接|交付要点|验收样本|边界|说明|背景|处理|待确认)$/;
 
+function splitClauses(text) {
+  const value = String(text || '').trim();
+  if (!value) return [];
+  const out = [];
+  let current = '';
+  let depth = 0;
+  let inCode = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    current += ch;
+    if (ch === '`') { inCode = !inCode; continue; }
+    if (inCode) continue;
+    if (ch === '（' || ch === '(') { depth += 1; continue; }
+    if (ch === '）' || ch === ')') { depth = Math.max(0, depth - 1); continue; }
+    if (depth === 0 && '。！？；;!?'.includes(ch) && value.slice(i + 1).trim()) {
+      out.push(current.trim());
+      current = '';
+    }
+  }
+  if (current.trim()) out.push(current.trim());
+  return out;
+}
+
+function expandItems(items) {
+  const out = [];
+  for (const item of items) {
+    const clauses = splitClauses(item.text);
+    if (clauses.length === 0) continue;
+    const topText = clauses.shift();
+    const subs = [];
+    for (const clause of clauses) subs.push(clause);
+    for (const sub of item.subs) {
+      for (const clause of splitClauses(sub)) subs.push(clause);
+    }
+    out.push({ text: topText, subs });
+  }
+  return out;
+}
+
 export function normalizeSharedNoteFormat(input) {
   const raw = String(input ?? '').replace(/\r\n?/g, '\n').trim();
   if (!raw) return '';
@@ -79,9 +118,10 @@ export function normalizeSharedNoteFormat(input) {
       items.push(top);
     }
     if (items.length === 0) continue;
+    const expanded = expandItems(items);
     if (written > 0) out.push('');
     out.push(`## ${section.heading}`);
-    items.forEach((it, index) => {
+    expanded.forEach((it, index) => {
       const n = index + 1;
       out.push(`${n}. ${it.text}`);
       it.subs.forEach((sub, subIndex) => out.push(`   ${n}.${subIndex + 1} ${sub}`));
