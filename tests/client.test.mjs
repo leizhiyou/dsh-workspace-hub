@@ -618,9 +618,9 @@ check('fixed user-marked progress receipts are not presented as arrival evidence
   test.progressNoteEvidenceText({ reachedNote: '由用户在任务详情标记到达。' }) === ''
   && test.progressNoteEvidenceText({ reachedNote: '真实到达说明：接口已返回 200' }) === '真实到达说明：接口已返回 200'
   && !source.includes("progress_note: '由用户在任务详情标记到达。'"));
-check('submission version derives from explicit version or history without guessing by time',
-  test.resultSubmissionVersionOf({ evidenceHistory: [{ submissionVersion: 1 }, { submissionVersion: 2 }] }, {}) === 3
-  && test.resultSubmissionVersionOf({ evidenceHistory: [{ submissionVersion: 9 }] }, { submissionVersion: 4 }) === 4);
+check('submission bindings never infer a legacy version from history',
+  test.submissionVersionOf({}) === null
+  && test.submissionVersionOf({ submissionVersion: 4 }) === 4);
 
 const resultTree = test.ResultFields({
   result: {
@@ -683,7 +683,8 @@ check('task detail wires separate evidence and result, late evidence dialog and 
   && /'补录验证证据…'/.test(source) && /'关键要点'/.test(source) && /'风险与限制'/.test(source)
   && /result_key_points/.test(source) && /includeTests: true/.test(source));
 check('multi-entry acceptance reminders share helper and conversation card no longer quick-accepts without step state',
-  (source.match(/h\(AcceptanceStepsNote, \{/g) || []).length >= 2
+  (source.match(/h\(TaskAcceptanceDialog, \{/g) || []).length === 2
+  && /h\(AcceptanceStepsNote, \{ task, snapshot, bulk \}\)/.test(source)
   && /本卡片不显示实时勾选进度/.test(source) && /'前往验收'/.test(source)
   && !/action: 'task\.accept', payload: \{ id: taskId \}/.test(source));
 
