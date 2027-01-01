@@ -1441,6 +1441,7 @@ export function installTaskActions(HubService) {
         nextSteps: result.nextSteps,
         submittedAt: now,
         submittedByLabel: result.submittedByLabel,
+        submissionVersion: result.submissionVersion || null,
       };
       const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
       const targets = [];

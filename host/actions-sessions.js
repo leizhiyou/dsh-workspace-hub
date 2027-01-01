@@ -750,11 +750,19 @@ export function installSessionActions(HubService) {
           if (archived) {
             if (!(registry.archivedSessionIds || []).includes(sessionId)) {
               if (typeof registry.archiveSession !== 'function') throw new Error('宿主未提供归档接口');
-              await registry.archiveSession(sessionId, { stopActivity: true });
+              const hostResult = await registry.archiveSession(sessionId, { stopActivity: true });
+              const hostIds = hostResult && Array.isArray(hostResult.archivedSessionIds)
+                ? hostResult.archivedSessionIds
+                : (registry.archivedSessionIds || null);
+              if (Array.isArray(hostIds) && !hostIds.includes(sessionId)) throw new Error('宿主未确认归档状态');
             }
           } else if ((registry.archivedSessionIds || []).includes(sessionId)) {
             if (typeof registry.unarchiveSession !== 'function') throw new Error('宿主未提供恢复接口');
-            await registry.unarchiveSession(sessionId);
+            const hostResult = await registry.unarchiveSession(sessionId);
+            const hostIds = hostResult && Array.isArray(hostResult.archivedSessionIds)
+              ? hostResult.archivedSessionIds
+              : (registry.archivedSessionIds || null);
+            if (Array.isArray(hostIds) && hostIds.includes(sessionId)) throw new Error('宿主未确认恢复状态');
           }
           hostSynced = true;
         } catch (error) {

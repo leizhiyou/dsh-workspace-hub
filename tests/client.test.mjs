@@ -453,6 +453,17 @@ check('inbox dialog supports keyboard escape, native buttons and an explicit nar
   && source.includes('document.contains(previousFocus) ? previousFocus : inboxTriggerRef.current')
   && /wh-inbox-mobile-back/.test(source) && /@media \(max-width: 960px\)/.test(source)
   && /className: 'wh-inbox-split' \+ \(inboxMobilePane === 'detail' \? ' mobile-detail' : ''\)/.test(source));
+check('inbox narrow detail focuses its back control and returning restores focus to the selected list item',
+  source.includes('const backToInboxList = () =>')
+  && source.includes("root.querySelector('.wh-inbox-detail .wh-inbox-mobile-back')")
+  && source.includes("document.getElementById('wh-inbox-report-' + pending.messageId)")
+  && source.includes('document.getElementById(inboxPendingDomId(pending.pendingKey))')
+  && source.includes("if (!inboxOpen || inboxMobilePane !== 'list') return undefined;")
+  && source.includes("if (!inboxOpen || inboxMobilePane !== 'detail') return undefined;"));
+check('conversation task result cards label old unstructured evidence and use per-segment evidence tags',
+  source.includes("!Number(card.submissionVersion) ? '验证记录（旧版混合）· 来源未分项' : '自动化验证证据 · 提交时记录'")
+  && /h\(EvidenceLines, \{ text: card\.tests \}\)/.test(source)
+  && /h\(EvidenceLines, \{ text: ev\.content \|\| '' \}\)/.test(source));
 const pendingFallbackDetail = test.inboxPendingDetail({ kind: 'review' });
 check('pending items expose a concrete handling hint even without server detail',
   test.inboxPendingKey({ kind: 'review', taskId: 'T-9' }) === 'review:T-9'
@@ -536,6 +547,18 @@ check('negated real-environment wording never produces a real-environment badge 
   && !negatedRealTags.includes('实机/真实环境')
   && negatedRealTags.includes('混合来源（分项）') && negatedRealTags.includes('分项：未实机验证')
   && negatedRealTags.includes('分项：模拟/组件替身'));
+const unperformedRealTags = test.evidenceScopeTags('未做实机验证');
+const uncertainRealTags = test.evidenceScopeTags('是否实机验证仍待确认');
+check('common negated and uncertain real-environment wording is never marked as a real-environment pass',
+  unperformedRealTags.includes('未实机验证') && !unperformedRealTags.includes('实机/真实环境')
+  && !uncertainRealTags.includes('实机/真实环境') && uncertainRealTags.includes('未验证/未知'),
+  { unperformedRealTags, uncertainRealTags });
+const mixedSegments = test.evidenceSegments('node tests/x.test.mjs 3/3 通过（模拟/组件替身）；实机复测通过。');
+check('mixed-source evidence binds each source tag to its own original segment',
+  mixedSegments.length >= 2
+  && mixedSegments.some((s) => s.text.includes('模拟/组件替身') && s.tags.includes('模拟/组件替身') && !s.tags.includes('实机/真实环境'))
+  && mixedSegments.some((s) => s.text.includes('实机复测通过') && s.tags.includes('实机/真实环境') && !s.tags.includes('模拟/组件替身')),
+  mixedSegments);
 const mixedEvidenceTree = test.AutomationEvidenceSection({
   task: {
     id: 'T-101', status: 'done',
@@ -547,9 +570,9 @@ const mixedEvidenceTree = test.AutomationEvidenceSection({
   },
 });
 check('mixed-source evidence itemizes each source and does not imply the whole record is real-environment',
-  textOf(mixedEvidenceTree).includes('混合来源已逐项标注')
-  && textOf(mixedEvidenceTree).includes('分项：模拟/组件替身')
-  && textOf(mixedEvidenceTree).includes('分项：实机/真实环境'));
+  textOf(mixedEvidenceTree).includes('不同来源已按原文条目分别标注')
+  && textOf(mixedEvidenceTree).includes('模拟/组件替身')
+  && textOf(mixedEvidenceTree).includes('实机/真实环境'));
 const legacyEvidenceTree = test.AutomationEvidenceSection({
   task: {
     id: 'T-102', status: 'done',
@@ -675,7 +698,7 @@ check('structured shared notes render each paragraph/list sentence on its own re
 check('shared note and result renderers use sentence-level readable lines',
   /h\(ReadableLines, \{ text: result\.summary \}\)/.test(source)
   && /h\(ReadableLines, \{ text: result\.changes \}\)/.test(source)
-  && /h\(ReadableLines, \{ text: result\.tests, className: 'wh-evidence-lines' \}\)/.test(source)
+  && /h\(EvidenceLines, \{ text: result\.tests \}\)/.test(source)
   && /sentenceReading: true/.test(source) && /splitReadableSentences\(block\.text\)/.test(source));
 
 // T-50: candidate confirmation destination, draft/supersede separation and archive/restore state

@@ -639,12 +639,48 @@ const c4MemoryOwner = JSON.parse(await c4MemoryTool.execute({ action: 'search', 
 check('C4: hub_memory search hides an unconfirmed candidate from other sessions and keeps it for its source session',
   !JSON.stringify(c4MemoryOther).includes('C4-CANDIDATE') && JSON.stringify(c4MemoryOwner).includes('C4-CANDIDATE-TITLE'),
   { other: c4MemoryOther, ownerMatched: JSON.stringify(c4MemoryOwner).includes('C4-CANDIDATE-TITLE') });
+const c4MemoryTask = await call(W1, 'task.create', { title: 'C4 任务派生记忆样本' }, agent1);
+await call(W1, 'task.claim', { id: c4MemoryTask.task.id }, agent1);
+state = await store.loadState(W1.id);
+const c4MemoryTaskRaw = state.tasks.find((task) => task.id === c4MemoryTask.task.id);
+c4MemoryTaskRaw.memoryRefs = {
+  cited: [c4Candidate.memory.id, c4Active.memory.id],
+  produced: [c4Candidate.memory.id, c4Active.memory.id],
+};
+await store.saveState(state);
+const c4OtherTaskView = await service.board(agent2, { view: 'task', id: c4MemoryTask.task.id });
+const c4OwnerTaskView = await service.board(c4Agent, { view: 'task', id: c4MemoryTask.task.id });
+check('C4: task detail cited/produced memories hide unconfirmed candidate title and body from other sessions while approved memory remains visible',
+  !JSON.stringify(c4OtherTaskView).includes('C4-CANDIDATE-TITLE')
+  && !JSON.stringify(c4OtherTaskView).includes('C4-CANDIDATE-BODY')
+  && JSON.stringify(c4OtherTaskView).includes('C4-PUBLIC-ACTIVE')
+  && JSON.stringify(c4OwnerTaskView).includes('C4-CANDIDATE-TITLE'),
+  { other: c4OtherTaskView.citedMemories, owner: c4OwnerTaskView.citedMemories });
+await expectError('C4: a non-source session cannot edit a hidden unconfirmed candidate',
+  () => call(W1, 'memory.edit', { id: c4Candidate.memory.id, title: '越权编辑' }, agent2), 'memory/candidate-forbidden');
+await expectError('C4: a non-source session cannot archive a hidden unconfirmed candidate',
+  () => call(W1, 'memory.archive', { id: c4Candidate.memory.id }, agent2), 'memory/candidate-forbidden');
+await call(W1, 'memory.archive', { id: c4Candidate.memory.id });
+await expectError('C4: a non-source session cannot restore a hidden archived candidate',
+  () => call(W1, 'memory.restore', { id: c4Candidate.memory.id }, agent2), 'memory/candidate-forbidden');
+await call(W1, 'memory.restore', { id: c4Candidate.memory.id });
+await expectError('C4: an agent session cannot confirm a project candidate; activation stays with the user',
+  () => call(W1, 'memory.confirm', { id: c4Candidate.memory.id }, c4Agent), 'memory/user-only');
+await expectError('C4: an agent session cannot bypass user confirmation with direct supersede',
+  () => call(W1, 'memory.supersede', { id: c4Candidate.memory.id, content: '越权替代' }, c4Agent), 'memory/user-only');
 const originalGetForC4 = ctx.get;
 ctx.get = (name) => (name === 'sessionSearch'
   ? {
       search: async () => ({
         complete: true, hasMore: false,
-        items: [{ sessionId: c4Sid, title: 'C4 hit', cwd: tempRoot, match: { field: 'prompt', snippet: 'C4 检索片段', highlights: [], time: null, seq: 1 } }],
+        items: [{
+          sessionId: c4Sid, title: 'C4 hit', cwd: tempRoot,
+          match: {
+            field: 'tool-call',
+            snippet: '工具调用参数：' + c4Private.memory.content + ' / ' + c4Candidate.memory.content,
+            highlights: [c4Candidate.memory.title], time: null, seq: 1,
+          },
+        }],
       }),
     }
   : originalGetForC4(name));
@@ -659,9 +695,42 @@ try {
     && c4HistoryOther.items?.[0]?.relations?.memories?.some((m) => m.id === c4Active.memory.id)
     && !(c4HistoryOther.items?.[0]?.relations?.memories || []).some((m) => m.id === c4Candidate.memory.id),
     { other: c4HistoryOther, owner: c4HistoryOwner });
+  check('C4: hub_history hides raw snippets and highlights that contain private notes or unconfirmed candidates from other sessions',
+    c4HistoryOther.items?.[0]?.match?.snippet === '[摘要已按笔记权限隐藏]'
+    && !c4HistoryOtherJson.includes('C4-PRIVATE-BODY') && !c4HistoryOtherJson.includes('C4-CANDIDATE-BODY')
+    && Array.isArray(c4HistoryOther.items?.[0]?.match?.highlights) && c4HistoryOther.items[0].match.highlights.length === 0
+    && c4HistoryOwner.items?.[0]?.match?.snippet?.includes('C4-PRIVATE-BODY'),
+    { otherMatch: c4HistoryOther.items?.[0]?.match, ownerMatch: c4HistoryOwner.items?.[0]?.match });
 } finally {
   ctx.get = originalGetForC4;
 }
+const originalArchiveSession = ctx.workspaceRegistry.archiveSession;
+const originalUnarchiveSession = ctx.workspaceRegistry.unarchiveSession;
+const archiveFailSid = 'session-archive-fail-c4';
+const archiveFailAgent = fakeAgent(archiveFailSid);
+await call(W1, 'session.turn', { messages: [{ id: 'u-archive-fail', text: '归档失败分支样本' }], turn: 1 }, archiveFailAgent);
+ctx.workspaceRegistry.archiveSession = async () => { throw new Error('archive write failed'); };
+await expectError('T-53: host archive failure leaves the Hub ledger and snapshot unchanged',
+  () => call(W1, 'session.set_archived', { session_id: archiveFailSid, archived: true }), 'session/host-archive-failed');
+state = await store.loadState(W1.id);
+let archiveFailRec = state.sessionRecords.find((rec) => rec.id === archiveFailSid);
+check('T-53: after host archive failure the session is still unarchived with no snapshot in the Hub',
+  !archiveFailRec.archivedAt && !archiveFailRec.archiveSnapshot && !W1.archivedSessionIds.includes(archiveFailSid),
+  archiveFailRec);
+ctx.workspaceRegistry.archiveSession = originalArchiveSession;
+await call(W1, 'session.set_archived', { session_id: archiveFailSid, archived: true });
+ctx.workspaceRegistry.unarchiveSession = async () => { throw new Error('restore write failed'); };
+await expectError('T-53: host restore failure leaves the Hub ledger archived',
+  () => call(W1, 'session.restore', { session_id: archiveFailSid }), 'session/host-restore-failed');
+state = await store.loadState(W1.id);
+archiveFailRec = state.sessionRecords.find((rec) => rec.id === archiveFailSid);
+check('T-53: after host restore failure the Hub keeps the archived marker and preserved snapshot, matching the host list',
+  Boolean(archiveFailRec.archivedAt) && Boolean(archiveFailRec.archiveSnapshot) && W1.archivedSessionIds.includes(archiveFailSid),
+  archiveFailRec);
+ctx.workspaceRegistry.unarchiveSession = originalUnarchiveSession;
+check('T-53: the pre-restore workspace/session-unarchiving event has no bridge handler that could clear the Hub ledger early',
+  !(eventHandlers.get('workspace/session-unarchiving') || []).length);
+await call(W1, 'session.restore', { session_id: archiveFailSid });
 const c4Task = await call(W1, 'task.create', { title: 'C4 归档只读任务' }, agent1);
 await call(W1, 'task.claim', { id: c4Task.task.id }, agent1);
 state = await store.loadState(W1.id);

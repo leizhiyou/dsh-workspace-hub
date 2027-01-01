@@ -1715,6 +1715,9 @@ window.__ModuleLoader__.load({
       const notes = asArray(item.noteIds).join(',');
       return String(item.kind || '') + ':' + String(target) + (notes ? ':' + notes : '');
     }
+    function inboxPendingDomId(key) {
+      return 'wh-inbox-pending-' + String(key || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    }
     function inboxPendingDetail(item) {
       if (!item) return '';
       if (item.detail) return item.detail;
@@ -2886,20 +2889,32 @@ window.__ModuleLoader__.load({
         .slice(0, 8);
     }
     function evidenceScopeTags(text) {
+      const source = String(text || '').trim();
+      if (!source) return [];
+      const clauses = source.split(/[。；;！!？?\n]+/).map((part) => part.trim()).filter(Boolean);
       const tags = [];
-      const t = String(text || '');
-      if (!t.trim()) return tags;
-      const simulated = /模拟|组件替身|mock|stub|替身/i.test(t);
-      const unverified = /未实机|未验证|未运行/.test(t);
-      // Do not read "未实机" as a positive real-environment claim.
-      const withoutNegatedReal = t.replace(/(?:未|尚未|没有|没|非|无)\s*(?:在)?\s*(?:实机|真实环境|真实库)/g, '');
-      const real = /实机|真实环境|真实库/.test(withoutNegatedReal);
-      const raw = [];
-      if (simulated) raw.push('模拟/组件替身');
-      if (unverified) raw.push('未实机验证');
-      if (real) raw.push('实机/真实环境');
-      if (raw.length > 1) return ['混合来源（分项）', ...raw.map((tag) => '分项：' + tag)];
-      return raw;
+      const push = (tag) => { if (!tags.includes(tag)) tags.push(tag); };
+      for (const clause of clauses) {
+        if (/模拟|组件替身|mock|stub|替身/i.test(clause)) push('模拟/组件替身');
+        const realMatches = [...clause.matchAll(/实机|真实环境|真实库/g)];
+        let positiveReal = false;
+        for (const match of realMatches) {
+          const before = clause.slice(Math.max(0, match.index - 18), match.index);
+          const after = clause.slice(match.index + match[0].length, match.index + match[0].length + 14);
+          const negBefore = /(未|尚未|没有|没|非|无|不|别|免|禁止|无法|不能|未能|未经|勿|莫)/.test(before);
+          const negAfter = /(未|尚未|没有|没|非|不|无法|不能|待|未验证|未测|未做|未执行|未知)/.test(after);
+          const modalBefore = /(需|需要|应|应当|计划|拟|待|是否|可能|若|如果|假如|希望|建议|准备)/.test(before);
+          if (!negBefore && !negAfter && !modalBefore) positiveReal = true;
+        }
+        if (positiveReal) push('实机/真实环境');
+        else if (realMatches.length > 0) {
+          if (/(未|尚未|没有|没|非|无|不|无法|不能|未能|未经|未做|未进行|未完成)/.test(clause)) push('未实机验证');
+          else push('未验证/未知');
+        }
+        if (/(未实机|未验证|未运行|未实测|尚未|没有做|没做|未做|未进行|未完成|不能验证|无法验证)/.test(clause)) push('未实机验证');
+      }
+      if (tags.length > 1) return ['混合来源（分项）', ...tags.map((tag) => '分项：' + tag)];
+      return tags;
     }
     function progressNoteEvidenceText(signal) {
       const raw = String((signal && signal.reachedNote) || '').trim();
@@ -2962,15 +2977,31 @@ window.__ModuleLoader__.load({
         lines.map((line, i) => h('li', { key: i }, inlineDescriptionText(line))),
       );
     }
+    function evidenceSegments(text) {
+      return splitReadableSentences(text).map((line) => ({ text: line, tags: evidenceScopeTags(line) }));
+    }
+    function EvidenceLines({ text }) {
+      const segments = evidenceSegments(text);
+      if (!segments.length) return null;
+      return h('ul', { className: 'wh-readable-lines wh-evidence-lines' },
+        segments.map((segment, index) => h('li', { key: index, className: 'wh-evidence-line' },
+          h('span', { className: 'wh-evidence-line-text' }, inlineDescriptionText(segment.text)),
+          segment.tags.length
+            ? h('span', { className: 'wh-evidence-line-tags' },
+                segment.tags.map((tag, tagIndex) => h(Chip, { key: 'tag-' + tagIndex, tone: 'amber' }, tag)))
+            : null,
+        )),
+      );
+    }
     function AutomationEvidenceSection({ task, onAddLate }) {
       const result = task && task.result;
       if (!result) return null;
       const history = asArray(task && task.evidenceHistory).filter((item) => item && (item.tests || asArray(item.lateEvidence).length));
       const version = resultSubmissionVersionOf(task, result);
       const late = asArray(result.lateEvidence);
-      const tags = evidenceScopeTags(result.tests);
       const legacyUnstructured = Boolean(result.tests) && !Number(result.submissionVersion);
-      const mixedSources = tags.includes('混合来源（分项）');
+      const allTags = new Set(evidenceSegments(result.tests).flatMap((segment) => segment.tags));
+      const mixedSources = allTags.has('混合来源（分项）') || ['实机/真实环境', '模拟/组件替身', '未实机验证', '未验证/未知'].filter((tag) => allTags.has(tag)).length > 1;
       return h('section', { key: 'evidence', className: 'wh-sec' },
         h('div', { className: 'wh-sec-head' },
           h('h3', { className: 'wh-sec-title' }, legacyUnstructured ? '验证记录（旧版混合）' : '自动化验证证据'),
@@ -2983,15 +3014,14 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'wh-evidence-card current' },
               h('div', { className: 'wh-evidence-top' },
                 h(Chip, { tone: 'accent' }, legacyUnstructured ? '旧版混合记录 · 来源未分项' : '绑定当前提交 · 第 ' + version + ' 稿'),
-                tags.map((tag, idx) => h(Chip, { key: 'tag-' + idx, tone: 'amber' }, tag)),
               ),
               legacyUnstructured
                 ? h('div', { className: 'wh-form-note' }, '旧版混合记录未按来源分项，原文保留；不作为结构化自动化验证结果。')
                 : null,
               mixedSources
-                ? h('div', { className: 'wh-form-note' }, '混合来源已逐项标注；每个标签只对应原文中说明的部分，不能整体视为实机或自动化通过。')
+                ? h('div', { className: 'wh-form-note' }, '不同来源已按原文条目分别标注；每个标签只对应其所在条目，不能整体视为实机或自动化通过。')
                 : null,
-              h('div', { className: 'wh-evidence-text' }, h(ReadableLines, { text: result.tests, className: 'wh-evidence-lines' })),
+              h('div', { className: 'wh-evidence-text' }, h(EvidenceLines, { text: result.tests })),
               h('div', { className: 'wh-evidence-meta' },
                 '提交于 ' + fmtDateTime(result.submittedAt || task.submittedAt)
                 + (result.submittedByLabel ? ' · ' + result.submittedByLabel : '')
@@ -3001,15 +3031,13 @@ window.__ModuleLoader__.load({
           : (!late.length ? h('div', { className: 'wh-form-note' }, '本次提交未记录自动化验证证据。') : null),
         late.length
           ? h('div', { className: 'wh-evidence-late' },
-              late.map((ev, idx) => {
-                const lateTags = evidenceScopeTags(ev.content || '');
+            late.map((ev, idx) => {
                 return h('div', { key: ev.id || ('late-' + idx), className: idx ? 'wh-evidence-history-item' : '' },
                 h('div', { className: 'wh-evidence-top' },
                   h(Chip, { tone: 'amber' }, '提交后补录'),
                   h(Chip, {}, '未绑定本次提交'),
-                  lateTags.map((tag, ti) => h(Chip, { key: 'late-tag-' + ti, tone: 'amber' }, tag)),
                 ),
-                h('div', { className: 'wh-evidence-text' }, h(ReadableLines, { text: ev.content || '', className: 'wh-evidence-lines' })),
+                h('div', { className: 'wh-evidence-text' }, h(EvidenceLines, { text: ev.content || '' })),
                 h('div', { className: 'wh-evidence-meta' },
                   (ev.addedAt ? fmtDateTime(ev.addedAt) : '未记录时间')
                   + (ev.addedByLabel ? ' · ' + ev.addedByLabel : '')
@@ -3029,10 +3057,10 @@ window.__ModuleLoader__.load({
                     h(Chip, { tone: 'plain' }, '历史记录 · 第 ' + (item.submissionVersion || idx + 1) + ' 稿'),
                     item.submittedAt ? h('span', { className: 'wh-muted', style: { fontSize: '10.5px' } }, '提交于 ' + fmtDateTime(item.submittedAt)) : null,
                   ),
-                  item.tests ? h('div', { className: 'wh-evidence-text' }, h(ReadableLines, { text: item.tests, className: 'wh-evidence-lines' })) : null,
+                  item.tests ? h('div', { className: 'wh-evidence-text' }, h(EvidenceLines, { text: item.tests })) : null,
                   histLate.map((ev, j) => h('div', { key: 'hl-' + j, style: { marginTop: '5px' } },
                     h(Chip, { tone: 'amber' }, '当时提交后补录'),
-                    h('div', { className: 'wh-evidence-text' }, h(ReadableLines, { text: ev.content || '', className: 'wh-evidence-lines' })),
+                    h('div', { className: 'wh-evidence-text' }, h(EvidenceLines, { text: ev.content || '' })),
                   )),
                 );
               }),
@@ -4677,7 +4705,10 @@ window.__ModuleLoader__.load({
               const cancelled = wait.status === 'cancelled';
               const attempts = Number(wait.wakeAttempts) || 0;
               const modeLabel = wait.mode === 'any' ? '任一到达' : wait.mode === 'all' ? '全部到达' : '模式未记录';
-              const createdByLabel = wait.createdByLabel || (wait.createdBy === 'user' ? '用户' : wait.createdBy ? sessionNameOf(wait.createdBy, '未命名会话') : '未记录');
+              const createdByLabel = wait.createdBy === 'user'
+                ? '用户'
+                : (wait.createdBy ? (sessionTitleOrEmpty(wait.createdBy) || wait.createdByLabel || '未命名会话') : '未记录');
+              const createdByTitle = wait.createdByLabel ? '记录标签：' + wait.createdByLabel : '';
               const deliveryText = wait.wokenAt
                 ? fmtDateTime(wait.wokenAt)
                 : (wait.lastWakeAt ? '尚未成功投递（最近尝试 ' + fmtDateTime(wait.lastWakeAt) + '）' : '尚未投递');
@@ -4691,7 +4722,7 @@ window.__ModuleLoader__.load({
                 ),
                 h('div', { className: 'wh-collab-row-meta' }, '条件：' + progressConditionsText(wait)),
                 h('div', { className: 'wh-wait-meta' },
-                  h('span', {}, '登记时间：' + (wait.createdAt ? fmtDateTime(wait.createdAt) : '未记录') + ' · 登记人：' + createdByLabel),
+                  h('span', { title: createdByTitle }, '登记时间：' + (wait.createdAt ? fmtDateTime(wait.createdAt) : '未记录') + ' · 登记人：' + createdByLabel),
                   h('span', {}, '条件满足时间：' + (wait.satisfiedAt ? fmtDateTime(wait.satisfiedAt) : '尚未满足')),
                   h('span', {}, '投递时间：' + deliveryText),
                   h('span', {}, '尝试次数：' + attempts + ' 次'),
@@ -9142,24 +9173,39 @@ window.__ModuleLoader__.load({
       }, [inboxOpen]);
 
       React.useEffect(() => {
-        if (!inboxOpen) return undefined;
+        if (!inboxOpen || inboxMobilePane !== 'list') return undefined;
         const pending = inboxRestoreRef.current;
         if (!pending) return undefined;
         inboxRestoreRef.current = null;
         const apply = () => {
           if (inboxListRef.current) inboxListRef.current.scrollTop = pending.scrollTop || 0;
-          const narrow = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 960px)').matches;
-          if (narrow) {
-            const back = document.querySelector('.wh-inbox-mobile-back');
-            if (back && back.focus) back.focus();
-          } else {
-            const target = document.getElementById('wh-inbox-report-' + pending.messageId) || document.querySelector('.wh-inbox-report.on .wh-inbox-card-main');
-            if (target && target.focus) target.focus();
+          const target = pending.messageId
+            ? document.getElementById('wh-inbox-report-' + pending.messageId)
+            : pending.pendingKey
+              ? document.getElementById(inboxPendingDomId(pending.pendingKey))
+              : document.querySelector('.wh-inbox-report.on .wh-inbox-card-main');
+          if (target) {
+            try { target.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
+            try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
           }
         };
         const timer = setTimeout(apply, 30);
         return () => clearTimeout(timer);
-      }, [inboxOpen, inboxTab, inboxReportId, inboxMessages.length, inboxDismissedMessages.length]);
+      }, [inboxOpen, inboxMobilePane, inboxTab, inboxReportId, inboxPendingId, inboxMessages.length, inboxDismissedMessages.length]);
+
+      React.useEffect(() => {
+        if (!inboxOpen || inboxMobilePane !== 'detail') return undefined;
+        const narrow = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 960px)').matches;
+        if (!narrow) return undefined;
+        const timer = setTimeout(() => {
+          const root = inboxPopRef.current;
+          const back = root && root.querySelector('.wh-inbox-detail .wh-inbox-mobile-back');
+          if (back && typeof back.focus === 'function') {
+            try { back.focus(); } catch (e) { /* ignore */ }
+          }
+        }, 30);
+        return () => clearTimeout(timer);
+      }, [inboxOpen, inboxMobilePane, inboxTab, inboxReportId, inboxPendingId]);
 
       React.useEffect(() => {
         if (inboxContentRef.current) inboxContentRef.current.scrollTop = 0;
@@ -9195,7 +9241,7 @@ window.__ModuleLoader__.load({
             const active = selectedPendingKey === key;
             return h('div', { key, className: 'wh-inbox-report wh-inbox-pending-card' + (active ? ' on' : '') },
               h('button', {
-                type: 'button', className: 'wh-inbox-card-main', 'aria-pressed': active,
+                id: inboxPendingDomId(key), type: 'button', className: 'wh-inbox-card-main', 'aria-pressed': active,
                 onClick: () => selectPendingItem(it),
               },
                 h('div', { className: 'wh-inbox-report-top' },
@@ -9207,6 +9253,14 @@ window.__ModuleLoader__.load({
             );
           }),
         ));
+      };
+
+      const backToInboxList = () => {
+        const pending = { scrollTop: inboxListRef.current ? inboxListRef.current.scrollTop : 0 };
+        if (inboxTab === 'reports' && selectedReport) pending.messageId = selectedReport.id;
+        else if (inboxTab === 'pending' && selectedPending) pending.pendingKey = selectedPendingKey;
+        inboxRestoreRef.current = pending;
+        setInboxMobilePane('list');
       };
 
       const renderInboxReportCard = (message, dismissed) => {
@@ -9295,7 +9349,7 @@ window.__ModuleLoader__.load({
         const fullText = inboxReportFullText(message);
         return h(React.Fragment, null,
           h('div', { className: 'wh-inbox-detail-head' },
-            h('button', { type: 'button', className: 'wh-btn xs wh-inbox-mobile-back', onClick: () => setInboxMobilePane('list') }, '← 返回汇报列表'),
+            h('button', { type: 'button', className: 'wh-btn xs wh-inbox-mobile-back', onClick: backToInboxList }, '← 返回汇报列表'),
             h('div', { className: 'wh-inbox-detail-top' },
               h(Chip, { tone: message.kind === 'requirement-complete' ? 'good' : message.kind === 'requirement-report' ? 'accent' : 'amber' }, kindLabel),
               message.requirementId ? h('span', { className: 'wh-inbox-mono-tag', title: '关联需求' }, message.requirementId) : null,
@@ -9342,7 +9396,7 @@ window.__ModuleLoader__.load({
         const pendingInfo = inboxPendingPresentation(item, state);
         return h(React.Fragment, null,
           h('div', { className: 'wh-inbox-detail-head' },
-            h('button', { type: 'button', className: 'wh-btn xs wh-inbox-mobile-back', onClick: () => setInboxMobilePane('list') }, '← 返回待处理列表'),
+            h('button', { type: 'button', className: 'wh-btn xs wh-inbox-mobile-back', onClick: backToInboxList }, '← 返回待处理列表'),
             h('div', { className: 'wh-inbox-detail-top' },
               h(Chip, { tone: item.kind === 'failed' ? 'red' : 'amber' }, kindLabel),
               objId ? h('span', { className: 'wh-inbox-mono-tag' }, objId) : null,
@@ -9815,9 +9869,11 @@ window.__ModuleLoader__.load({
                 : h('div', { className: 'wh-muted', style: { fontSize: '11px' } }, '没有更多结果字段。'),
               card.tests
                 ? h('div', { className: 'wh-evidence-card', style: { marginTop: '8px' } },
-                    h('div', { className: 'wh-evidence-top' }, h(Chip, { tone: 'accent' }, '自动化验证证据 · 提交时记录')),
-                    h('div', { className: 'wh-evidence-text' }, h(ReadableLines, { text: card.tests, className: 'wh-evidence-lines' })),
-                    h('div', { className: 'wh-evidence-meta' }, '只读，无需人工执行；不计入人工验收步骤。'),
+                    h('div', { className: 'wh-evidence-top' }, h(Chip, { tone: 'accent' }, !Number(card.submissionVersion) ? '验证记录（旧版混合）· 来源未分项' : '自动化验证证据 · 提交时记录')),
+                    h('div', { className: 'wh-evidence-text' }, h(EvidenceLines, { text: card.tests })),
+                    h('div', { className: 'wh-evidence-meta' }, !Number(card.submissionVersion)
+                      ? '旧版原文保留，来源未分项，不作为结构化自动化验证结果；不计入人工验收步骤。'
+                      : '只读，无需人工执行；不计入人工验收步骤。'),
                   )
                 : null,
               card.submittedAt
@@ -10912,9 +10968,11 @@ window.__ModuleLoader__.load({
         acceptanceReminderInfo,
         resultKeyPointsOf,
         evidenceScopeTags,
+        evidenceSegments,
         progressNoteEvidenceText,
         whDialogFocusables,
         whTrapDialogTab,
+        inboxPendingDomId,
         resultSubmissionVersionOf,
         ResultFields,
         AutomationEvidenceSection,

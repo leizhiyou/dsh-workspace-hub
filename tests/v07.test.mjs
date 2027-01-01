@@ -125,6 +125,11 @@ const pendingDecision = await call('memory.propose', {
   content: '## 规则\n1. 仍待用户确认。',
   source_requirement_id: reqId,
 });
+const unapprovedProduced = await call('memory.propose', {
+  kind: 'decision',
+  title: 'V07 未获准产出候选',
+  content: 'V07-UNCONFIRMED-PRODUCED-BODY 未获用户确认',
+});
 
 // Close five tasks, cancel one, attach references and bounded-field inputs.
 let archivedConclusion = null;
@@ -153,6 +158,7 @@ let archivedConclusion = null;
       submittedByLabel: 'test',
     };
     live.memoryRefs = { cited: [background.memory.id], produced: memories.map((m) => m.id) };
+    if (index === 0) live.memoryRefs.produced.push(unapprovedProduced.memory.id);
     if (index === 0) live.worktree = { branch: 'feat/v07-summary', path: path.join(tempRoot, 'kept-worktree') };
   });
   const archivedSession = {
@@ -223,6 +229,8 @@ check('archived related sessions are cited as a permission-safe source index wit
   && !archiveSources.includes('私有正文'), archiveSources);
 check('leftovers are one point per line, capped at six, and state where the rest can be found', leftoverLines.length === 6 && content.includes('其余遗留项请在任务中心查看。') && content.includes('T-06'), leftoverLines);
 check('the old goal/decision/leftover headings and the old raw decision blobs are not copied', !content.includes('W-03「需求 R-02 总结：') && !content.includes('W-02「v4 实现进度') && !content.includes('【完整需求描述不应被复制】'), content.slice(0, 1200));
+check('unconfirmed task-produced candidates are not copied into requirement summary decisions or background',
+  !content.includes('V07 未获准产出候选') && !content.includes('V07-UNCONFIRMED-PRODUCED-BODY'), content);
 
 const plainReq = await call('requirement.create', { title: '没有范围清单的需求', description: '背景描述\n1. 这里只有背景，没有本轮范围。' });
 await call('requirement.confirm', { id: plainReq.requirement.id });

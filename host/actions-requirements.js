@@ -718,13 +718,13 @@ export function installRequirementActions(HubService) {
       for (const t of doneTasks) {
         for (const id of t.memoryRefs?.cited || []) {
           const m = state.memories.find((x) => x.id === id);
-          if (!m) continue;
+          if (!m || m.status !== 'active' || m.archivedAt) continue;
           if (!decisionMap.has(m.id)) decisionMap.set(m.id, { m, roles: new Set() });
           decisionMap.get(m.id).roles.add('引用');
         }
         for (const id of t.memoryRefs?.produced || []) {
           const m = state.memories.find((x) => x.id === id);
-          if (!m) continue;
+          if (!m || m.status !== 'active' || m.archivedAt) continue;
           if (!decisionMap.has(m.id)) decisionMap.set(m.id, { m, roles: new Set() });
           decisionMap.get(m.id).roles.add('产出');
         }

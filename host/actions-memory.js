@@ -38,6 +38,13 @@ function tagsOf(value) {
 
 export function installMemoryActions(HubService) {
   Object.assign(HubService.prototype, {
+    assertMemoryActionAccess(c, memory) {
+      if (!c.agent) return;
+      if (!this.canViewProjectMemory(memory, c.agent.id)) {
+        throw new HubError('尚未生效的候选记忆仅来源会话与用户可见，当前会话不能操作它', 'memory/candidate-forbidden', 403);
+      }
+    },
+
     requireProjectMemory(state, id) {
       const key = String(id ?? '').trim().toUpperCase();
       const memory = state.memories.find((m) => m.id === key);
@@ -127,6 +134,7 @@ export function installMemoryActions(HubService) {
     },
 
     async confirmMemory(c) {
+      if (c.agent) throw new HubError('项目记忆候选的确认生效只能由用户操作', 'memory/user-only', 403);
       const state = c.state;
       const memory = this.requireProjectMemory(state, c.payload.id);
       if (memory.status === 'active') return { memory: this.compactProjectMemory(memory), already: true };
@@ -158,6 +166,7 @@ export function installMemoryActions(HubService) {
       const state = c.state;
       const p = c.payload;
       const memory = this.requireProjectMemory(state, p.id);
+      this.assertMemoryActionAccess(c, memory);
       if (memory.archivedAt) throw new HubError('记忆已归档，请先恢复再编辑', 'memory/archived', 400);
       if (has(p, 'kind')) {
         const kind = clean(p.kind).toLowerCase();
@@ -202,6 +211,7 @@ export function installMemoryActions(HubService) {
     },
 
     async supersedeMemory(c) {
+      if (c.agent) throw new HubError('项目记忆的标记替代（直接生效）只能由用户操作', 'memory/user-only', 403);
       const state = c.state;
       const p = c.payload;
       const old = this.requireProjectMemory(state, p.id);
@@ -255,6 +265,7 @@ export function installMemoryActions(HubService) {
     async archiveMemory(c) {
       const state = c.state;
       const memory = this.requireProjectMemory(state, c.payload.id);
+      this.assertMemoryActionAccess(c, memory);
       if (memory.archivedAt) return { memory: this.compactProjectMemory(memory), already: true };
       memory.statusBeforeArchive = memory.status;
       memory.status = 'archived';
@@ -274,6 +285,7 @@ export function installMemoryActions(HubService) {
     async restoreMemory(c) {
       const state = c.state;
       const memory = this.requireProjectMemory(state, c.payload.id);
+      this.assertMemoryActionAccess(c, memory);
       if (!memory.archivedAt) return { memory: this.compactProjectMemory(memory), already: true };
       const before = memory.statusBeforeArchive;
       memory.status = before === 'candidate' || before === 'superseded' ? before : 'active';

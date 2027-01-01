@@ -124,10 +124,6 @@ export function installSessionBridge(ctx, service) {
     void syncArchived(request.sessionId, true);
   });
 
-  on('workspace/session-unarchiving', (request = {}) => {
-    void syncArchived(request.sessionId, false);
-  });
-
   on('agent/pre-step', async (payload, next) => {
     const agent = payload?.agent;
     const info = agent ? boxes.get(agent.id) : null;

@@ -1088,6 +1088,61 @@ export class HubService {
     return !memory.sourceSessionId || memory.sourceSessionId === sessionId;
   }
 
+  projectMemoryForViewer(memory, sessionId) {
+    if (this.canViewProjectMemory(memory, sessionId)) return this.compactProjectMemory(memory);
+    return {
+      id: memory.id,
+      kind: memory.kind,
+      title: '未生效候选（仅来源会话与用户可见）',
+      content: '',
+      status: memory.status,
+      scope: memory.scope,
+      moduleId: memory.moduleId || null,
+      sourceTaskId: memory.sourceTaskId || null,
+      sourceRequirementId: memory.sourceRequirementId || null,
+      restricted: true,
+    };
+  }
+
+  historySensitiveText(state, sessionId) {
+    if (!sessionId) return '';
+    const parts = [];
+    const add = (text) => {
+      const clean = String(text || '').replace(/\\[nrt"\\/]/g, '').replace(/\s+/g, '');
+      if (clean.length >= 4) parts.push(clean);
+    };
+    for (const memory of state.sessionMemories || []) {
+      if (memory.sessionId === sessionId) continue;
+      add(memory.title);
+      add(memory.content);
+    }
+    for (const note of state.taskNotes || []) {
+      const task = (state.tasks || []).find((item) => item.id === note.taskId) || null;
+      if (!this.canViewTaskNoteContent(task, note, sessionId)) {
+        add(note.title);
+        add(note.content);
+      }
+    }
+    for (const memory of state.memories || []) {
+      if (!this.canViewProjectMemory(memory, sessionId)) {
+        add(memory.title);
+        add(memory.content);
+      }
+    }
+    return parts.join('\u0000');
+  }
+
+  historyTextLeaksSensitive(text, corpus) {
+    if (!text || !corpus) return false;
+    const compact = String(text).replace(/\\[nrt"\\/]/g, '').replace(/\s+/g, '');
+    if (compact.length < 4) return false;
+    const window = Math.min(8, compact.length);
+    for (let i = 0; i + window <= compact.length; i += 2) {
+      if (corpus.includes(compact.slice(i, i + window))) return true;
+    }
+    return false;
+  }
+
   filterEvents(state, filters = {}) {
     let items = [...state.events];
     if (filters.sessionId) {
@@ -1257,11 +1312,11 @@ export class HubService {
         requirement: req ? this.compactRequirement(state, req) : null,
         citedMemories: (task.memoryRefs?.cited || []).map((mid) => {
           const m = state.memories.find((x) => x.id === mid);
-          return m ? { id: m.id, kind: m.kind, title: m.title, content: truncate(m.content, 900), status: m.status } : { id: mid };
+          return m ? { ...this.projectMemoryForViewer(m, sessionId), content: this.canViewProjectMemory(m, sessionId) ? truncate(m.content, 900) : '' } : { id: mid };
         }),
         producedMemories: (task.memoryRefs?.produced || []).map((mid) => {
           const m = state.memories.find((x) => x.id === mid);
-          return m ? { id: m.id, kind: m.kind, title: m.title, content: truncate(m.content, 900), status: m.status } : { id: mid };
+          return m ? { ...this.projectMemoryForViewer(m, sessionId), content: this.canViewProjectMemory(m, sessionId) ? truncate(m.content, 900) : '' } : { id: mid };
         }),
         events: this.filterEvents({ ...state, events: state.events.filter((e) => e.taskId === task.id) }, { limit: 30, sessionId }),
       };
@@ -1400,6 +1455,7 @@ export class HubService {
     const limit = Math.min(Math.max(parseIntArg(options.limit, 20), 1), 50);
     const viewerSessionId = str(options.sessionId);
     const state = await store.loadState(ws.id);
+    const historySensitive = this.historySensitiveText(state, viewerSessionId);
     const searchFields = ['title', 'prompt', 'response', 'thinking', 'tool-call', 'tool-result'];
     const fields = Array.isArray(options.fields) ? options.fields.filter((f) => searchFields.includes(f)) : [];
     const range = {};
@@ -1510,22 +1566,30 @@ export class HubService {
         available: true,
         complete: result.complete,
         hasMore: result.hasMore,
-        items: result.items.map((i) => ({
-          sessionId: i.sessionId,
-          title: titles.get(i.sessionId) || i.title || `会话 ${shortId(i.sessionId)}`,
-          cwd: i.cwd || '',
-          createdAt: i.createdAt || null,
-          parentSessionId: i.parentSession || null,
-          archived: archivedIds.includes(i.sessionId),
-          relations: relationsFor(i.sessionId),
-          match: {
-            field: i.match.field,
-            snippet: i.match.snippet,
-            highlights: i.match.highlights || [],
-            time: i.match.time,
-            seq: i.match.seq ?? null,
-          },
-        })),
+        items: result.items.map((i) => {
+          const rawMatch = i.match || {};
+          const highl = Array.isArray(rawMatch.highlights) ? rawMatch.highlights : [];
+          const matchLeak = Boolean(viewerSessionId) && (
+            this.historyTextLeaksSensitive(rawMatch.snippet || '', historySensitive)
+            || highl.some((part) => this.historyTextLeaksSensitive(part, historySensitive))
+          );
+          return {
+            sessionId: i.sessionId,
+            title: titles.get(i.sessionId) || i.title || `会话 ${shortId(i.sessionId)}`,
+            cwd: i.cwd || '',
+            createdAt: i.createdAt || null,
+            parentSessionId: i.parentSession || null,
+            archived: archivedIds.includes(i.sessionId),
+            relations: relationsFor(i.sessionId),
+            match: {
+              field: rawMatch.field,
+              snippet: matchLeak ? '[摘要已按笔记权限隐藏]' : rawMatch.snippet,
+              highlights: matchLeak ? [] : highl,
+              time: rawMatch.time,
+              seq: rawMatch.seq ?? null,
+            },
+          };
+        }),
       };
     } catch (error) {
       this.warn(`session search failed: ${String(error)}`);
