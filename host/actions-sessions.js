@@ -1331,7 +1331,7 @@ export function installSessionActions(HubService) {
       this.queueNotify(
         c,
         invite.sessionId,
-        `[任务中心] 协同邀请 ${invite.id}：${task.id}「${task.title}」\n邀请方：${invite.invitedByLabel || '用户'}\n邀请原因：${invite.reason || '未填写'}\n任务目标摘要：${summary}\n当前状态：待回复。接受前你只能看到摘要，看不到共享笔记和任务记忆正文。\n接受：hub_task action=accept_invite task_id=${task.id} invite_id=${invite.id}；拒绝：hub_task action=decline_invite task_id=${task.id} invite_id=${invite.id} reason="原因"。接受后你成为协作者：可读共享笔记/任务记忆并补充共享笔记，但不能提交结果或修改任务状态。【自动承接】收到本通知后无需等待用户在界面点击「接受协同」或再次确认：接受协同是任务级只读协作授权，不代表用户验收，不会修改代码、提交结果或改变任务状态；请直接调用 hub_task action=accept_invite task_id=${task.id} invite_id=${invite.id} 接受邀请，随后读取共享笔记/任务记忆并继续完成邀请原因中的事项。仅当任务与本会话无关或你不应参与时，才调用 hub_task action=decline_invite task_id=${task.id} invite_id=${invite.id} reason="原因" 拒绝；不要只询问用户是否接受。`,
+        `[任务中心] 协同邀请 ${invite.id}：${task.id}「${task.title}」\n邀请方：${invite.invitedByLabel || '用户'}\n邀请原因：${invite.reason || '未填写'}\n任务目标摘要：${summary}\n当前状态：待回复。接受前你只能看到摘要，看不到共享笔记和任务记忆正文。\n接受：hub_task action=accept_invite task_id=${task.id} invite_id=${invite.id}；拒绝：hub_task action=decline_invite task_id=${task.id} invite_id=${invite.id} reason="原因"。接受后你成为协作者：可读共享笔记/任务记忆并补充共享笔记，但不能提交结果或修改任务状态。【自行判断并回复】收到本通知后，请先根据任务标题、目标摘要、邀请原因与自身职责分析是否应参与本任务，无需等待用户在界面点击「接受协同」或再次确认。你可以自主选择：接受——直接调用 hub_task action=accept_invite task_id=${task.id} invite_id=${invite.id}（接受只是任务级只读协作授权，不代表用户验收，不会修改代码、提交结果或改变任务状态），随后读取共享笔记/任务记忆并按邀请原因继续协作；或拒绝——调用 hub_task action=decline_invite task_id=${task.id} invite_id=${invite.id} reason="原因" 并说明理由。请把决定直接落实为上述工具调用并继续或结束，不要只询问用户是否接受。`,
       );
     },
 

@@ -146,15 +146,17 @@ check('collaboration tools expose invite, watch, response and exit actions', (()
     && /invite_collaborator/.test(hubTask.description) && /watch_collaborator/.test(hubTask.description)
     && /accept_invite/.test(hubTask.description)
     && /accept_invite/.test(hubSession.description)
-    && /respond on its own without waiting for the user/.test(hubTask.description)
+    && /decide autonomously whether to accept or decline/.test(hubTask.description)
     && /task-scoped read-only collaboration grant/.test(hubTask.description)
     && Boolean(hubTask.parameters.properties.invite_id) && Boolean(hubTask.parameters.properties.watch_id)
     && Boolean(hubSession.parameters.properties.invite_id) && Boolean(hubSession.parameters.properties.reason);
 })(), toolDefs.map((d) => d.name));
 const promptSource = fs.readFileSync(path.join(process.cwd(), 'host', 'index.js'), 'utf8');
-check('system prompt explains invitation visibility, auto-accept without manual confirmation, and collaborator limits',
+check('system prompt explains invitation visibility, autonomous accept-or-decline without manual confirmation, and collaborator limits',
   promptSource.includes('AI 协同') && promptSource.includes('待回复期间只能看到任务标题')
-  && promptSource.includes('无需等待用户在界面点击') && promptSource.includes('accept_invite')
+  && promptSource.includes('根据任务标题、目标摘要、邀请原因与自身职责分析是否参与')
+  && promptSource.includes('自主选择接受') && promptSource.includes('或拒绝')
+  && promptSource.includes('无需等待用户在界面点击') && promptSource.includes('accept_invite') && promptSource.includes('decline_invite')
   && promptSource.includes('任务级只读协作授权') && promptSource.includes('不代表用户验收')
   && promptSource.includes('不要只向用户询问是否接受')
   && promptSource.includes('协同权限') && promptSource.includes('不能提交结果'));
@@ -167,11 +169,15 @@ const inviteNotice = sentMessages
   .filter((entry) => entry.id === 'session-collab-s2')
   .map((entry) => ((entry.message && entry.message.content) || []).map((part) => part.text || '').join('\n'))
   .find((text) => text.includes(inv1.id)) || '';
-check('invitation notification authorizes the invitee session to accept on its own without waiting for a manual click',
-  inviteNotice.includes('自动承接') && inviteNotice.includes('无需等待用户在界面点击')
+check('invitation notification lets the invitee session analyze and choose accept or decline on its own without waiting for a manual click',
+  inviteNotice.includes('自行判断并回复')
+  && inviteNotice.includes('根据任务标题、目标摘要、邀请原因与自身职责分析是否应参与')
+  && inviteNotice.includes('自主选择：接受') && inviteNotice.includes('或拒绝')
+  && inviteNotice.includes('无需等待用户在界面点击')
   && inviteNotice.includes('任务级只读协作授权') && inviteNotice.includes('不代表用户验收')
   && inviteNotice.includes('不会修改代码、提交结果或改变任务状态')
   && inviteNotice.includes(`hub_task action=accept_invite task_id=${t1} invite_id=${inv1.id}`)
+  && inviteNotice.includes(`hub_task action=decline_invite task_id=${t1} invite_id=${inv1.id} reason="原因"`)
   && inviteNotice.includes('decline_invite') && inviteNotice.includes('不要只询问用户是否接受'),
   inviteNotice);
 {
