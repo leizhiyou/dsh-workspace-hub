@@ -559,6 +559,12 @@ const bareTitleRealTags = test.evidenceScopeTags('实机验证');
 check('planned, illustrative and bare-title real-environment mentions are not marked as real-environment passes',
   [plannedRealTags, exampleRealTags, bareTitleRealTags].every((tags) => !tags.includes('实机/真实环境') && tags.includes('未验证/未知')),
   { plannedRealTags, exampleRealTags, bareTitleRealTags });
+const emptyResultRealTags = test.evidenceScopeTags('实机验证结果：—');
+const passedResultRealTags = test.evidenceScopeTags('实机验证结果：通过');
+check('an empty real-environment result heading is not treated as a pass while an explicit passed result remains evidence',
+  !emptyResultRealTags.includes('实机/真实环境') && emptyResultRealTags.includes('未验证/未知')
+  && passedResultRealTags.includes('实机/真实环境'),
+  { emptyResultRealTags, passedResultRealTags });
 const mixedSegments = test.evidenceSegments('node tests/x.test.mjs 3/3 通过（模拟/组件替身）；实机复测通过。');
 check('mixed-source evidence binds each source tag to its own original segment',
   mixedSegments.length >= 2

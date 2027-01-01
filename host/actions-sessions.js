@@ -777,12 +777,14 @@ export function installSessionActions(HubService) {
       let snapshotCreated = false;
       if (archived) {
         rec.archivedAt = rec.archivedAt || nowIso();
+        rec.hostArchived = hostSynced === true;
         if (!wasArchived) {
           const result = this.ensureSessionArchiveSnapshot(c.state, rec, 'archive', rec.archivedAt);
           snapshotCreated = result.created;
         }
       } else {
         rec.archivedAt = null;
+        rec.hostArchived = false;
       }
       rec.updatedAt = nowIso();
       this.log(c.state, c, {

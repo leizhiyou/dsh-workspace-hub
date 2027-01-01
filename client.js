@@ -2909,7 +2909,7 @@ window.__ModuleLoader__.load({
           const actionWindow = clause.slice(Math.max(0, match.index - 4), match.index + match[0].length + 12);
           const outcomeWindow = clause.slice(Math.max(0, match.index - 8), match.index + match[0].length + 24);
           const actionOk = /(复测|复验|实测|测试|核对|验证|检查|走查|运行|操作|确认)/.test(actionWindow);
-          const outcomeOk = /(通过|正常|成功|完成|无异常|结果|已实测|已复测|已核对|已验证)/.test(outcomeWindow);
+          const outcomeOk = /(通过|正常|成功|完成|无异常|已实测|已复测|已核对|已验证)/.test(outcomeWindow);
           if (actionOk && outcomeOk) positiveReal = true;
         }
         if (positiveReal) push('实机/真实环境');

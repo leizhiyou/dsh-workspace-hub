@@ -764,6 +764,45 @@ if (typeof unarchivingHandler === 'function') {
     !archiveFailRec.archivedAt && Boolean(archiveFailRec.archiveSnapshot && archiveFailRec.archiveSnapshot.id)
     && !W1.archivedSessionIds.includes(archiveFailSid) && restoredEvents.length === 1,
     { rec: archiveFailRec.archivedAt, restoredEvents: restoredEvents.length });
+
+  // Slow host restore: the durable archive set may change well after 1.51s.
+  const slowSid = 'session-slow-restore-c4';
+  const slowAgent = fakeAgent(slowSid);
+  await call(W1, 'session.turn', { messages: [{ id: 'u-slow-restore', text: '慢恢复样本' }], turn: 1 }, slowAgent);
+  await call(W1, 'session.set_archived', { session_id: slowSid, archived: true });
+  await unarchivingHandler({ sessionId: slowSid });
+  await new Promise((resolve) => setTimeout(resolve, 1600));
+  state = await store.loadState(W1.id);
+  let slowRec = state.sessionRecords.find((rec) => rec.id === slowSid);
+  check('T-53: a host restore still pending after 1.6s leaves the Hub archived with its snapshot',
+    Boolean(slowRec.archivedAt) && W1.archivedSessionIds.includes(slowSid) && Boolean(slowRec.archiveSnapshot));
+  const slowIndex = W1.archivedSessionIds.indexOf(slowSid);
+  if (slowIndex >= 0) W1.archivedSessionIds.splice(slowIndex, 1);
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  state = await store.loadState(W1.id);
+  slowRec = state.sessionRecords.find((rec) => rec.id === slowSid);
+  const slowRestoredEvents = state.events.filter((ev) => ev.type === 'session' && ev.action === 'restored' && ev.sessionId === slowSid);
+  check('T-53: a host restore that becomes durable after 1.6s is reconciled later with one restored event and the snapshot retained',
+    !slowRec.archivedAt && Boolean(slowRec.archiveSnapshot) && !W1.archivedSessionIds.includes(slowSid)
+    && slowRestoredEvents.length === 1,
+    { rec: slowRec.archivedAt, restoredEvents: slowRestoredEvents.length });
+
+  // Even when no unarchive event/timer reaches completion, normal state refresh
+  // reconciles against the durable host archive set.
+  const refreshSid = 'session-refresh-restore-c4';
+  const refreshAgent = fakeAgent(refreshSid);
+  await call(W1, 'session.turn', { messages: [{ id: 'u-refresh-restore', text: '刷新对账样本' }], turn: 1 }, refreshAgent);
+  await call(W1, 'session.set_archived', { session_id: refreshSid, archived: true });
+  const refreshIndex = W1.archivedSessionIds.indexOf(refreshSid);
+  if (refreshIndex >= 0) W1.archivedSessionIds.splice(refreshIndex, 1);
+  await service.getFullState(W1.id);
+  state = await store.loadState(W1.id);
+  const refreshRec = state.sessionRecords.find((rec) => rec.id === refreshSid);
+  const refreshRestoredEvents = state.events.filter((ev) => ev.type === 'session' && ev.action === 'restored' && ev.sessionId === refreshSid);
+  check('T-53: normal state refresh reconciles a slow host restore from archivedSessionIds without losing the snapshot',
+    !refreshRec.archivedAt && Boolean(refreshRec.archiveSnapshot && refreshRec.archiveSnapshot.id)
+    && refreshRestoredEvents.length === 1,
+    { rec: refreshRec.archivedAt, restoredEvents: refreshRestoredEvents.length });
 }
 const c4Task = await call(W1, 'task.create', { title: 'C4 归档只读任务' }, agent1);
 await call(W1, 'task.claim', { id: c4Task.task.id }, agent1);

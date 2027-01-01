@@ -137,7 +137,11 @@ export function installSessionBridge(ctx, service) {
       void syncArchived(sessionId, false);
       return;
     }
-    const delays = [60, 150, 400, 900];
+    // Host persistence can complete later than the first few hundred ms.
+    // Keep a bounded reconciliation window here; normal state refreshes and
+    // board reads also reconcile against archivedSessionIds, so a slow host is
+    // picked up even after these timers have stopped.
+    const delays = [60, 150, 400, 900, 800, 1000, 1500, 2000, 5000, 10000, 15000];
     if (attempt < delays.length) {
       setTimeout(() => reconcileUnarchived(sessionId, attempt + 1), delays[attempt]);
     }

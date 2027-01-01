@@ -701,11 +701,45 @@ export class HubService {
     return map;
   }
 
+  async reconcileHostArchiveLedger(ws, state) {
+    const registry = this.ctx.workspaceRegistry;
+    if (!registry || !Array.isArray(registry.archivedSessionIds)) return false;
+    const hostArchived = new Set(registry.archivedSessionIds);
+    let changed = false;
+    for (const rec of state.sessionRecords || []) {
+      if (!rec) continue;
+      if (rec.archivedAt && rec.hostArchived === undefined && hostArchived.has(rec.id)) {
+        // Legacy record: it is still in the host archive set, so remember that
+        // future removals from that set are authoritative.
+        rec.hostArchived = true;
+        changed = true;
+      }
+      if (rec.archivedAt && rec.hostArchived === true && !hostArchived.has(rec.id)) {
+        rec.archivedAt = null;
+        rec.hostArchived = false;
+        rec.updatedAt = nowIso();
+        changed = true;
+        this.log(state, { actor: { kind: 'system', label: '宿主归档对账' } }, {
+          type: 'session',
+          action: 'restored',
+          level: 'detail',
+          label: '会话 · 恢复',
+          title: `恢复会话 ${shortId(rec.id)}`,
+          description: '宿主持久化归档集合已移除该会话；任务中心台账自动对账恢复，不重开关联任务、不改变快照与记忆状态。',
+          sessionId: rec.id,
+        });
+      }
+    }
+    return changed;
+  }
+
   async getFullState(workspaceId) {
     const ws = this.findWorkspace(workspaceId);
     this.requireManagedWorkspace(ws.id);
     const state = await store.loadState(ws.id);
-    if (typeof this.backfillSessionLedger === 'function' && this.backfillSessionLedger(state, ws.id)) {
+    const backfilled = typeof this.backfillSessionLedger === 'function' && this.backfillSessionLedger(state, ws.id);
+    const reconciled = await this.reconcileHostArchiveLedger(ws, state);
+    if (backfilled || reconciled) {
       await store.saveState(state);
     }
     const settings = await store.loadSettings();
@@ -1244,7 +1278,9 @@ export class HubService {
   async boardForWorkspace(ws, args = {}, viewer = {}) {
     this.requireManagedWorkspace(ws.id);
     const state = await store.loadState(ws.id);
-    if (typeof this.backfillSessionLedger === 'function' && this.backfillSessionLedger(state, ws.id)) {
+    const backfilled = typeof this.backfillSessionLedger === 'function' && this.backfillSessionLedger(state, ws.id);
+    const reconciled = await this.reconcileHostArchiveLedger(ws, state);
+    if (backfilled || reconciled) {
       await store.saveState(state);
     }
     const view = str(args.view) || 'summary';
