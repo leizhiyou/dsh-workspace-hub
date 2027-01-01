@@ -6,6 +6,9 @@ import {
   PRIORITIES,
   SIZES,
   TASK_STATUS_LABELS,
+  TASK_STALL_AFTER_MS,
+  TASK_NEXT_WAITING_FOR,
+  TASK_NEXT_WAITING_FOR_LABELS,
   REQUIREMENT_STATUS_LABELS,
   taskNoteVisibility,
   HubError,
@@ -847,6 +850,7 @@ export function installTaskActions(HubService) {
       task.queueNotifiedAt = null;
       task.startedAt = task.startedAt || now;
       task.blocked = null;
+      task.lastProgressAt = now;
       task.updatedAt = now;
       if (typeof this.recordTaskLink === 'function') {
         this.recordTaskLink(c, task, 'executing', { sessionId, turn: null, source: 'claim' });
@@ -907,6 +911,7 @@ export function installTaskActions(HubService) {
       task.executor = { kind: 'session', sessionId, label, createdByHub: false };
       task.attachedToTaskId = null;
       task.blocked = null;
+      task.nextStep = null;
       task.status = 'assigned';
       task.queueState = null;
       task.queueEnteredAt = null;
@@ -914,6 +919,7 @@ export function installTaskActions(HubService) {
       task.dispatchLock = true;
       task.dispatchSource = 'manual';
       task.dispatchReason = clean(p.reason) || '手动指派/改派，锁定执行者';
+      task.lastProgressAt = now;
       task.updatedAt = now;
       if (typeof this.recordTaskLink === 'function') {
         this.recordTaskLink(c, task, 'executing', { sessionId, turn: null, source: 'assign' });
@@ -1191,6 +1197,7 @@ export function installTaskActions(HubService) {
       task.executor = null;
       task.attachedToTaskId = null;
       task.blocked = null;
+      task.nextStep = null;
       task.status = 'unclaimed';
       task.queueState = null;
       task.queueEnteredAt = null;
@@ -1222,6 +1229,7 @@ export function installTaskActions(HubService) {
       const now = nowIso();
       task.blocked = { reason, since: now, previousStatus: task.status };
       task.status = 'blocked';
+      task.lastProgressAt = now;
       task.updatedAt = now;
       const blockedEvent = this.log(state, c, {
         type: 'task',
@@ -1242,6 +1250,7 @@ export function installTaskActions(HubService) {
       const now = nowIso();
       task.status = task.blocked?.previousStatus || 'in_progress';
       task.blocked = null;
+      task.lastProgressAt = now;
       task.updatedAt = now;
       this.log(c.state, c, {
         type: 'task',
@@ -1253,6 +1262,66 @@ export function installTaskActions(HubService) {
         requirementId: task.requirementId || undefined,
       });
       return { task: this.compactTask(c.state, task) };
+    },
+
+    async setTaskNextStep(c) {
+      const state = c.state;
+      const p = c.payload;
+      const task = this.requireTask(state, p.task_id || p.id);
+      if (task.archivedAt) throw new HubError('任务已归档，请先恢复再更新下一步', 'task/archived', 400);
+      this.assertExecutor(c, task, '更新下一步与推进信息');
+      if (!['assigned', 'in_progress', 'blocked'].includes(task.status)) {
+        throw new HubError(`只有已分派、进行中或阻塞的任务可以更新下一步；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
+      }
+      const hasAny = has(p, 'next_step') || has(p, 'next_owner') || has(p, 'waiting_for');
+      if (!hasAny) throw new HubError('需要提供下一步（next_step）、负责人（next_owner）或等待对象（waiting_for）', 'task/progress-empty', 400);
+      const existing = task.nextStep && typeof task.nextStep === 'object' ? task.nextStep : null;
+      let text = existing && typeof existing.text === 'string' ? existing.text : '';
+      let owner = existing && typeof existing.owner === 'string' ? existing.owner : '';
+      let waitingFor = existing && TASK_NEXT_WAITING_FOR.includes(existing.waitingFor) ? existing.waitingFor : '';
+      if (has(p, 'next_step')) text = clean(p.next_step).slice(0, 500);
+      if (has(p, 'next_owner')) owner = clean(p.next_owner).slice(0, 120);
+      if (has(p, 'waiting_for')) {
+        const rawWaiting = clean(p.waiting_for).toLowerCase();
+        if (['', 'none', '无'].includes(rawWaiting)) waitingFor = '';
+        else if (TASK_NEXT_WAITING_FOR.includes(rawWaiting)) waitingFor = rawWaiting;
+        else throw new HubError(`等待对象只能是 ${TASK_NEXT_WAITING_FOR.join(' / ')} 或 none`, 'task/progress-invalid', 400);
+      }
+      const now = nowIso();
+      if (!text && !waitingFor) {
+        task.nextStep = null;
+      } else {
+        if (!owner) {
+          if (waitingFor === 'user') owner = '用户';
+          else if (waitingFor === 'external') owner = '外部';
+          else owner = task.executor?.label || '执行者';
+        }
+        task.nextStep = {
+          text,
+          owner,
+          waitingFor,
+          updatedAt: now,
+          updatedBy: { sessionId: c.agent?.id || null, label: c.actor?.label || task.executor?.label || '你' },
+        };
+      }
+      task.lastProgressAt = now;
+      task.updatedAt = now;
+      const waitLabel = waitingFor ? TASK_NEXT_WAITING_FOR_LABELS[waitingFor] : '';
+      this.log(state, c, {
+        type: 'task',
+        action: 'next-step',
+        level: 'key',
+        label: '任务 · 下一步',
+        title: `${task.id} 更新推进信息`,
+        description: [
+          task.nextStep ? `下一步：${task.nextStep.text || '（未填写）'}` : '已清空下一步',
+          task.nextStep ? `由谁：${task.nextStep.owner}` : '',
+          waitLabel ? `等待对象：${waitLabel}` : '',
+        ].filter(Boolean).join('；'),
+        taskId: task.id,
+        requirementId: task.requirementId || undefined,
+      });
+      return { task: this.compactTask(state, task), nextStep: task.nextStep ? { ...task.nextStep } : null };
     },
 
     // ---------------- node / submit / accept ----------------
@@ -1271,7 +1340,8 @@ export function installTaskActions(HubService) {
       if (index === task.nodes.length - 1) throw new HubError('「验收」节点由提交结果和验收自动推进，不能手动设置。', 'task/node-fixed', 400);
       this.progressNodeTo(task, index);
       if (has(p, 'note')) node.note = clean(p.note);
-      task.updatedAt = nowIso();
+      task.lastProgressAt = nowIso();
+      task.updatedAt = task.lastProgressAt;
       this.log(state, c, {
         type: 'task',
         action: 'node',
@@ -1326,6 +1396,8 @@ export function installTaskActions(HubService) {
       task.status = 'review';
       task.submittedAt = now;
       task.blocked = null;
+      task.nextStep = null;
+      task.lastProgressAt = now;
       task.updatedAt = now;
       this.submitNodes(task);
       const visibleSharedNotes = (state.taskNotes || []).filter(
@@ -1557,6 +1629,7 @@ export function installTaskActions(HubService) {
       clearAcceptanceTicks(task);
       task.status = 'in_progress';
       task.completedAt = null;
+      task.lastProgressAt = now;
       task.updatedAt = now;
       this.returnNodes(task);
       this.log(state, c, {
@@ -1614,6 +1687,7 @@ export function installTaskActions(HubService) {
       if (task.status === 'done') {
         task.status = 'in_progress';
         task.completedAt = null;
+        task.lastProgressAt = now;
         task.updatedAt = now;
         this.submitNodes(task);
         await this.restoreTaskSession(c, task);

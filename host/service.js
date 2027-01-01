@@ -8,6 +8,9 @@ import {
   PRIORITIES,
   SIZES,
   TASK_STATUS_LABELS,
+  TASK_STALL_AFTER_MS,
+  TASK_NEXT_WAITING_FOR,
+  TASK_NEXT_WAITING_FOR_LABELS,
   TASK_ACTIVE_STATUSES,
   TASK_CLOSED_STATUSES,
   REQUIREMENT_STATUS_LABELS,
@@ -473,9 +476,10 @@ export class HubService {
       case 'task.dispatch_subagent': return this.dispatchSubagentTask(c);
       case 'task.attach': return this.attachTask(c);
       case 'task.release': return this.releaseTask(c);
-      case 'task.block': return this.blockTask(c);
-      case 'task.unblock': return this.unblockTask(c);
-      case 'task.update_node': return this.updateTaskNode(c);
+	case 'task.block': return this.blockTask(c);
+	case 'task.unblock': return this.unblockTask(c);
+	case 'task.set_next_step': return this.setTaskNextStep(c);
+	case 'task.update_node': return this.updateTaskNode(c);
       case 'task.submit': return this.submitTask(c);
       case 'task.add_evidence': return this.addTaskEvidence(c);
       case 'task.accept': return this.acceptTask(c);
@@ -769,6 +773,12 @@ export class HubService {
         routing[task.id] = this.routingSuggestions(state, task);
       }
     }
+    const nowMs = Date.now();
+    const tasksWithProgress = state.tasks.map((task) => ({
+      ...task,
+      progress: this.taskProgressInfo(state, task, nowMs),
+      nextStep: task.nextStep ? { ...task.nextStep } : null,
+    }));
     return {
       ok: true,
       workspaces: this.managedWorkspaces(),
@@ -777,6 +787,7 @@ export class HubService {
       workspace: this.workspaceInfo(ws),
       state: {
         ...state,
+        tasks: tasksWithProgress,
         sessionRecords,
         routing,
         dispatchMode: this.dispatchModeFor(settings, ws.id),
@@ -919,6 +930,138 @@ export class HubService {
         || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   }
 
+  taskProgressInfo(state, task, nowMs = Date.now()) {
+    const labels = TASK_NEXT_WAITING_FOR_LABELS;
+    const sessionLabel = (id) => {
+      const rec = (state.sessionRecords || []).find((r) => r.id === id);
+      const title = rec && typeof rec.title === 'string' ? rec.title.trim() : '';
+      return title || `会话 ${String(id || '').replace(/^session-/, '').slice(0, 8)}`;
+    };
+    const raw = task.nextStep && typeof task.nextStep === 'object' ? task.nextStep : null;
+    const stored = {
+      text: raw && typeof raw.text === 'string' ? raw.text.trim() : '',
+      owner: raw && typeof raw.owner === 'string' ? raw.owner.trim() : '',
+      waitingFor: raw && TASK_NEXT_WAITING_FOR.includes(raw.waitingFor) ? raw.waitingFor : '',
+      updatedAt: (raw && raw.updatedAt) || null,
+      updatedBy: raw && raw.updatedBy ? { ...raw.updatedBy } : null,
+    };
+    const explicit = Boolean(stored.text || stored.waitingFor);
+    const lastProgressAt = task.lastProgressAt || task.startedAt || task.updatedAt || task.createdAt || null;
+    const lastMs = Date.parse(lastProgressAt || '');
+    const idleMs = Number.isFinite(lastMs) ? Math.max(0, nowMs - lastMs) : null;
+    const waits = (task.collaborationWaits || []).filter((w) => w && ['waiting', 'satisfied'].includes(w.status));
+    const signals = task.collaborationSignals || [];
+    const signalTitle = (key) => {
+      const signal = signals.find((s) => s && s.key === key);
+      return (signal && signal.title) || key;
+    };
+    const waitSessionLabels = [...new Set(waits.map((w) => sessionLabel(w.sessionId)))];
+    const conditionTitles = [...new Set(waits.flatMap((w) => (Array.isArray(w.conditions) ? w.conditions : [])).map(signalTitle))];
+    const collaborators = (task.collaborators || []).filter((x) => x && x.sessionId);
+    const collaboratorLabels = [...new Set(collaborators.map((x) => sessionLabel(x.sessionId)))];
+
+    let waiting = null;
+    let derivedNext = null;
+    if (task.status === 'blocked' && task.blocked) {
+      const reason = task.blocked.reason || '未填写';
+      waiting = { kind: 'blocked', label: '阻塞', detail: reason };
+      derivedNext = {
+        text: '解除阻塞：' + reason,
+        owner: task.executor?.label || '执行者',
+        waitingFor: '',
+        updatedAt: task.blocked.since || null,
+        updatedBy: null,
+        source: 'block',
+      };
+    } else if (task.status === 'review' && task.result) {
+      waiting = { kind: 'user', label: '等待用户验收', detail: '结果已提交，等待用户验收' };
+      derivedNext = {
+        text: '等待用户验收结果',
+        owner: '用户',
+        waitingFor: 'user',
+        updatedAt: task.submittedAt || task.result.submittedAt || null,
+        updatedBy: null,
+        source: 'submit',
+      };
+    } else if (task.status === 'in_progress') {
+      if (waits.length > 0) {
+        const detail = '等待' + waitSessionLabels.join('、') + '的进度'
+          + (conditionTitles.length ? '：' + conditionTitles.join('、') : '');
+        waiting = { kind: 'collaborator', label: '等待协同复核', detail };
+        derivedNext = {
+          text: detail,
+          owner: waitSessionLabels.join('、'),
+          waitingFor: 'collaborator',
+          updatedAt: waits.reduce((latest, w) => String(w.updatedAt || w.createdAt || '') > latest ? String(w.updatedAt || w.createdAt || '') : latest, '') || null,
+          updatedBy: null,
+          source: 'wait',
+        };
+      } else if (stored.waitingFor === 'user') {
+        waiting = { kind: 'user', label: '等待用户', detail: stored.owner ? '等待用户：' + stored.owner : '等待用户推进' };
+      } else if (stored.waitingFor === 'collaborator') {
+        const detail = stored.waitingFor === 'collaborator' && stored.owner
+          ? '等待协作者：' + stored.owner
+          : (collaboratorLabels.length ? '已接受协作者：' + collaboratorLabels.join('、') : '等待协作者推进');
+        waiting = { kind: 'collaborator', label: '等待协同复核', detail };
+      } else if (stored.waitingFor === 'external') {
+        waiting = { kind: 'external', label: '等待外部', detail: stored.owner ? '等待外部：' + stored.owner : '等待外部条件或人员' };
+      }
+    }
+    const derivedHasPriority = (task.status === 'blocked' || task.status === 'review') && !!derivedNext;
+    const nextStep = derivedHasPriority
+      ? derivedNext
+      : (explicit ? { ...stored, source: 'explicit' } : derivedNext);
+
+    const reasons = [];
+    if (task.status === 'in_progress') {
+      const exempt = waits.length > 0 || collaborators.length > 0 || Boolean(stored.waitingFor);
+      if (!exempt) {
+        if (!stored.text) reasons.push({ code: 'missing_next_step', label: '未记录下一步' });
+        if (idleMs !== null && idleMs >= TASK_STALL_AFTER_MS) {
+          reasons.push({ code: 'no_recent_progress', label: `超过 ${Math.max(1, Math.round(TASK_STALL_AFTER_MS / 3600000))} 小时无推进`, hours: Math.floor(idleMs / 3600000) });
+        }
+      }
+    }
+    const stalled = reasons.length > 0;
+    let stateKey = task.status;
+    let stateLabel = TASK_STATUS_LABELS[task.status] || task.status;
+    if (task.status === 'in_progress') {
+      if (waiting && waiting.kind === 'collaborator') {
+        stateKey = 'waiting_collaborator';
+        stateLabel = '等待协同复核';
+      } else if (waiting && waiting.kind === 'user') {
+        stateKey = 'waiting_user';
+        stateLabel = '等待用户';
+      } else if (waiting && waiting.kind === 'external') {
+        stateKey = 'waiting_external';
+        stateLabel = '等待外部';
+      } else if (stalled) {
+        stateKey = 'possibly_stalled';
+        stateLabel = '可能停滞';
+      }
+    } else if (task.status === 'review') {
+      stateKey = 'waiting_user';
+      stateLabel = '等待用户验收';
+    } else if (task.status === 'unclaimed') {
+      stateKey = 'unclaimed';
+      stateLabel = '待认领';
+    } else if (task.status === 'assigned') {
+      stateKey = 'assigned';
+      stateLabel = '待接取';
+    }
+    return {
+      state: stateKey,
+      stateLabel,
+      stalled,
+      stalledReasons: reasons,
+      nextStep: nextStep ? { text: nextStep.text, owner: nextStep.owner, waitingFor: nextStep.waitingFor || '', updatedAt: nextStep.updatedAt || null, updatedBy: nextStep.updatedBy || null, source: nextStep.source } : null,
+      waiting,
+      lastProgressAt,
+      idleMs,
+      stallThresholdMs: TASK_STALL_AFTER_MS,
+    };
+  }
+
   compactTask(state, task) {
     const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
     const current = task.nodes.find((n) => n.status === 'active') || task.nodes.find((n) => n.status === 'pending');
@@ -974,6 +1117,8 @@ export class HubService {
       nodeCount: task.nodes.length,
       doneNodeCount: task.nodes.filter((n) => n.status === 'done').length,
       blocked: task.blocked ? { ...task.blocked } : null,
+      progress: this.taskProgressInfo(state, task),
+      nextStep: task.nextStep ? { ...task.nextStep } : null,
       failure: task.failure ? { ...task.failure } : null,
       worktree: task.worktree ? { ...task.worktree } : null,
       result: task.result ? { ...task.result } : null,

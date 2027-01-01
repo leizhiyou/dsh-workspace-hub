@@ -204,6 +204,24 @@ window.__ModuleLoader__.load({
       .wh-trow-l2 { display: flex; align-items: center; gap: 5px; margin-top: 5px; flex-wrap: wrap; }
       .wh-trow-sess { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: var(--wh-muted); white-space: nowrap; }
       .wh-trow-time { margin-left: auto; font-size: 9.5px; color: var(--wh-muted); white-space: nowrap; }
+      .wh-trow-l3 { display: flex; align-items: center; gap: 5px; margin-top: 4px; min-width: 0; font-size: 10px; line-height: 1.45; color: var(--wh-text2); }
+      .wh-trow-l3 .wh-flow-step { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .wh-trow-l3 .wh-flow-meta { color: var(--wh-muted); white-space: nowrap; flex-shrink: 0; }
+      .wh-flow-badge { display: inline-flex; align-items: center; flex-shrink: 0; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--wh-line); background: var(--wh-soft); font-size: 9.5px; font-weight: 600; line-height: 1.5; white-space: nowrap; }
+      .wh-flow-badge.is-run { color: var(--wh-accent-text); border-color: color-mix(in srgb, var(--wh-accent) 38%, transparent); background: var(--wh-accent-soft); }
+      .wh-flow-badge.is-amber { color: var(--wh-amber-text); border-color: color-mix(in srgb, var(--wh-amber) 38%, transparent); background: var(--wh-amber-soft); }
+      .wh-flow-badge.is-red { color: var(--wh-red-text); border-color: color-mix(in srgb, var(--wh-red) 42%, transparent); background: var(--wh-red-soft); }
+      .wh-flow-badge.is-good { color: var(--wh-green-text); border-color: color-mix(in srgb, var(--wh-green) 38%, transparent); background: var(--wh-green-soft); }
+      .wh-flow-badge.is-muted { color: var(--wh-muted); }
+      .wh-flow-card { margin: 0 22px 10px; padding: 10px 13px; border: 1px solid var(--wh-line); border-radius: 11px; background: var(--wh-panel); flex-shrink: 0; }
+      .wh-flow-card.is-stalled { border-color: color-mix(in srgb, var(--wh-red) 40%, transparent); background: color-mix(in srgb, var(--wh-red) 4%, var(--wh-panel)); }
+      .wh-flow-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+      .wh-flow-title { font-size: 11.5px; font-weight: 600; color: var(--wh-text); }
+      .wh-flow-note { font-size: 10.5px; color: var(--wh-muted); margin-left: auto; }
+      .wh-flow-grid { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 4px 10px; font-size: 11px; line-height: 1.55; }
+      .wh-flow-k { color: var(--wh-muted); }
+      .wh-flow-v { color: var(--wh-text2); min-width: 0; overflow-wrap: anywhere; }
+      .wh-flow-stall { margin-top: 7px; padding-top: 6px; border-top: 1px dashed color-mix(in srgb, var(--wh-red) 35%, transparent); font-size: 10.5px; line-height: 1.55; color: var(--wh-red-text); }
 
       /* ===== detail panes ===== */
       .wh-detail { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -554,6 +572,8 @@ window.__ModuleLoader__.load({
       .wh-bcard-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
       .wh-bcard-title { font-size: 12px; font-weight: 500; color: var(--wh-text); line-height: 1.45; word-break: break-word; }
       .wh-bcard-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 10px; color: var(--wh-muted); }
+      .wh-bcard-flow { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 10px; color: var(--wh-text2); }
+      .wh-bcard-flow .wh-flow-step { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .wh-board-wrap > .wh-detail.is-narrow { width: 480px; flex: 0 0 480px; min-width: 340px; border-left: 1px solid var(--wh-line); }
 
       /* ===== requirements ===== */
@@ -861,6 +881,7 @@ window.__ModuleLoader__.load({
         .wh-list-pane { width: 306px; }
         .wh-detail-head, .wh-banners { padding-left: 14px; padding-right: 14px; }
         .wh-meta-strip, .wh-node-track, .wh-collab-summary { margin-left: 14px; margin-right: 14px; }
+        .wh-flow-card { margin-left: 14px; margin-right: 14px; }
         .wh-detail-cols { padding-left: 14px; padding-right: 14px; }
         .wh-detail-foot { padding-left: 14px; padding-right: 14px; }
         .wh-history-body { padding-left: 14px; padding-right: 14px; }
@@ -1553,6 +1574,51 @@ window.__ModuleLoader__.load({
     }
     function taskCollabWaits(task) {
       return asArray(task && task.collaborationWaits);
+    }
+    function taskFlowInfo(task) {
+      return task && task.progress && typeof task.progress === 'object' ? task.progress : null;
+    }
+    const TASK_FLOW_WAIT_LABELS = { collaborator: '协作者', user: '用户', external: '外部' };
+    const TASK_FLOW_SOURCE_LABELS = { wait: '协作等待', block: '阻塞', submit: '提交' };
+    function taskFlowTone(progress) {
+      const key = progress && progress.state;
+      if (key === 'in_progress') return 'run';
+      if (['possibly_stalled', 'blocked', 'failed'].includes(key)) return 'red';
+      if (['waiting_collaborator', 'waiting_user', 'waiting_external', 'review'].includes(key)) return 'amber';
+      if (key === 'done') return 'good';
+      if (key === 'unclaimed' || key === 'assigned' || key === 'cancelled') return 'muted';
+      return 'muted';
+    }
+    function taskFlowNextText(progress) {
+      if (!progress) return '';
+      const next = progress.nextStep;
+      if (next && next.text) return next.text;
+      if (progress.waiting && progress.waiting.detail) return progress.waiting.detail;
+      if (progress.stalled) return asArray(progress.stalledReasons).map((r) => r && r.label).filter(Boolean).join('；') || '未记录下一步';
+      return '未记录下一步';
+    }
+    function taskFlowBadgeNode(progress, extraClass) {
+      if (!progress) return null;
+      return h('span', { className: 'wh-flow-badge is-' + taskFlowTone(progress) + (extraClass ? ' ' + extraClass : '') }, progress.stateLabel || progress.state || '状态未知');
+    }
+    function taskFlowIdleText(progress) {
+      if (!progress) return '';
+      const last = progress.lastProgressAt ? fmtDateTime(progress.lastProgressAt) : '未知';
+      if (progress.idleMs !== null && progress.idleMs !== undefined && progress.idleMs >= 3600000) {
+        return last + '（约 ' + Math.floor(progress.idleMs / 3600000) + ' 小时前）';
+      }
+      return last;
+    }
+    function taskFlowActiveForHint(task) {
+      return Boolean(task && !task.archivedAt && ['assigned', 'in_progress', 'blocked', 'review'].includes(task.status));
+    }
+    function taskFlowWaitingText(progress) {
+      if (!progress) return '';
+      if (progress.waiting && progress.waiting.label) {
+        return progress.waiting.label + (progress.waiting.detail ? ' · ' + progress.waiting.detail : '');
+      }
+      const wf = progress.nextStep && progress.nextStep.waitingFor;
+      return wf ? '等待' + (TASK_FLOW_WAIT_LABELS[wf] || wf) : '无';
     }
     function collabWaitStatusInfo(wait) {
       const status = wait && wait.status;
@@ -3318,6 +3384,60 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function NextStepDialog({ task, act, onClose }) {
+      const initial = task.nextStep || {};
+      const [text, setText] = React.useState(initial.text || '');
+      const [owner, setOwner] = React.useState(initial.owner || (task.executor && task.executor.label) || '');
+      const [waitingFor, setWaitingFor] = React.useState(initial.waitingFor || '');
+      const [working, setWorking] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const workingRef = React.useRef(false);
+      const submit = async () => {
+        if (workingRef.current) return;
+        workingRef.current = true;
+        setWorking(true);
+        setError('');
+        try {
+          const ok = await act('task.set_next_step', {
+            id: task.id,
+            next_step: text.trim(),
+            next_owner: owner.trim(),
+            waiting_for: waitingFor || 'none',
+          }, '已更新下一步');
+          if (ok) onClose();
+        } catch (e) {
+          setError(errText(e));
+        } finally {
+          workingRef.current = false;
+          setWorking(false);
+        }
+      };
+      return h(Dialog, {
+        title: '更新下一步 · ' + task.id,
+        onClose,
+        width: 520,
+        footer: [
+          h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: onClose, disabled: working }, '取消'),
+          h('button', { key: 'ok', type: 'button', className: 'wh-btn primary', onClick: submit, disabled: working }, working ? '保存中…' : '保存下一步'),
+        ],
+      },
+        h('div', { className: 'wh-dialog-text' }, '用一句人话说明接下来由谁做什么。这只显示推进状态：不会改派、不改变任务状态、不会唤醒会话或自动推进任务。'),
+        h(Field, { label: '下一步（由谁做什么）', hint: '例如：补齐并发恢复回归并提交结果。清空下一步且不选等待对象会清除记录。' },
+          h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: text, onChange: (e) => setText(e.target.value), 'data-autofocus': true }),
+        ),
+        h(Field, { label: '由谁推进（负责人）', hint: '可填写执行者、某个协作者、用户或外部角色；留空时默认当前执行者。' },
+          h('input', { className: 'wh-input', value: owner, onChange: (e) => setOwner(e.target.value) }),
+        ),
+        h(Field, { label: '等待对象' },
+          h('select', { className: 'wh-input', value: waitingFor, onChange: (e) => setWaitingFor(e.target.value) },
+            [['', '不等待：由负责人继续推进'], ['collaborator', '等待协作者（协同复核/回传）'], ['user', '等待用户'], ['external', '等待外部条件或人员']]
+              .map(([value, label]) => h('option', { key: value, value }, label)),
+          ),
+        ),
+        error ? h('div', { className: 'wh-form-err' }, error) : null,
+      );
+    }
+
     // ------------------------------------------------------------------
     // Form modals
     // ------------------------------------------------------------------
@@ -4536,6 +4656,8 @@ window.__ModuleLoader__.load({
       const waitCounts = collabWaitCounts(progressWaits);
       const progressSignalByKey = new Map(progressSignals.map((signal) => [signal.key, signal]));
       const progressActive = !task.archivedAt && ['assigned', 'in_progress', 'blocked'].includes(task.status);
+      const flow = taskFlowInfo(task);
+      const flowVisible = !!flow && taskFlowActiveForHint(task);
       const dispatchMode = state.dispatchMode || 'suggest';
       const dispatchModeLabel = DISPATCH_MODE_LABELS[dispatchMode] || dispatchMode;
       const collabHistory = collaborationInviteHistory(task);
@@ -5136,6 +5258,7 @@ window.__ModuleLoader__.load({
         addAction('标记失败', () => setDlg({ type: 'fail' }), { danger: true });
         addAction('取消', () => setDlg({ type: 'cancel' }), { danger: true });
       } else if (task.status === 'assigned') {
+        addAction('更新下一步…', () => setDlg({ type: 'next-step' }));
         addAction('改派…', () => setDlg({ type: 'assign' }), { primary: true });
         addAction('加入会话队列…', () => setDlg({ type: 'assign', queue: true }));
         addAction('退回待认领', () => setDlg({ type: 'release' }));
@@ -5144,6 +5267,7 @@ window.__ModuleLoader__.load({
         addAction('取消', () => setDlg({ type: 'cancel' }), { danger: true });
       } else if (task.status === 'in_progress') {
         addAction('提交结果…', () => setDlg({ type: 'submit' }), { primary: true });
+        addAction('更新下一步…', () => setDlg({ type: 'next-step' }));
         if (canAdvance) addAction('完成节点「' + nextNode.name + '」', advanceNode, { title: '推进当前中间节点' });
         addAction('标记阻塞', () => setDlg({ type: 'block' }));
         addAction('改派…', () => setDlg({ type: 'assign' }));
@@ -5151,6 +5275,7 @@ window.__ModuleLoader__.load({
         addAction('取消', () => setDlg({ type: 'cancel' }), { danger: true });
       } else if (task.status === 'blocked') {
         addAction('解除阻塞', () => act('task.unblock', { id: task.id }, '已解除阻塞'), { primary: true });
+        addAction('更新下一步…', () => setDlg({ type: 'next-step' }));
         addAction('改派…', () => setDlg({ type: 'assign' }));
         addAction('标记失败', () => setDlg({ type: 'fail' }), { danger: true });
         addAction('取消', () => setDlg({ type: 'cancel' }), { danger: true });
@@ -5200,6 +5325,8 @@ window.__ModuleLoader__.load({
             onClose: closeDlg,
             onSubmit: async (v) => !!(await act('task.add_evidence', { id: task.id, content: v.reason }, '已补录验证证据')),
           });
+        } else if (dlg.type === 'next-step') {
+          dialog = h(NextStepDialog, { task, act, onClose: closeDlg });
         } else if (dlg.type === 'assign') {
           dialog = h(AssignModal, { task, sessions, agentStatus, act, onClose: closeDlg, queueMode: !!dlg.queue });
         } else if (dlg.type === 'dispatch-session') {
@@ -5304,6 +5431,32 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const flowNode = flowVisible ? h('div', {
+        className: 'wh-flow-card' + (flow.stalled ? ' is-stalled' : ''),
+        role: 'status',
+        'aria-label': '推进状态',
+      },
+        h('div', { className: 'wh-flow-head' },
+          h('span', { className: 'wh-flow-title' }, '下一步与推进状态'),
+          taskFlowBadgeNode(flow),
+          h('span', { className: 'wh-flow-note' }, flow.nextStep && flow.nextStep.source && flow.nextStep.source !== 'explicit'
+            ? '由' + (TASK_FLOW_SOURCE_LABELS[flow.nextStep.source] || flow.nextStep.source) + '自动带出'
+            : ''),
+        ),
+        h('div', { className: 'wh-flow-grid' },
+          h('span', { className: 'wh-flow-k' }, '下一步'),
+          h('span', { className: 'wh-flow-v' }, flow.nextStep && flow.nextStep.text ? flow.nextStep.text : (flow.stalled ? '未记录下一步' : '暂无')),
+          h('span', { className: 'wh-flow-k' }, '由谁推进'),
+          h('span', { className: 'wh-flow-v' }, flow.nextStep && flow.nextStep.owner ? flow.nextStep.owner : '未指定'),
+          h('span', { className: 'wh-flow-k' }, '等待对象'),
+          h('span', { className: 'wh-flow-v' }, taskFlowWaitingText(flow)),
+          h('span', { className: 'wh-flow-k' }, '最近推进'),
+          h('span', { className: 'wh-flow-v' }, taskFlowIdleText(flow)),
+        ),
+        flow.stalled ? h('div', { className: 'wh-flow-stall' },
+          '可能停滞：' + asArray(flow.stalledReasons).map((r) => r && r.label).filter(Boolean).join('；') + '。请确认负责人、记录下一步，或改用等待/阻塞/提交；系统不会自动改派、唤醒或改变任务状态。') : null,
+      ) : null;
+
       const root = h('div', { className: 'wh-detail' + (narrow ? ' is-narrow' : '') },
         h('div', { className: 'wh-detail-head' },
           h('div', { className: 'wh-detail-titlewrap' },
@@ -5380,6 +5533,7 @@ window.__ModuleLoader__.load({
             : metaCell('执行位置', h('span', { className: 'wh-muted' }, '主工作区')),
           metaCell('需求', req ? h(Chip, { tone: 'purple', onClick: () => openReq(req.id), title: '打开需求' }, req.id + ' · ' + req.title) : h('span', { className: 'wh-muted' }, '未关联需求')),
         ),
+        flowNode,
         collabSummaryNode,
         h('div', { className: 'wh-node-track' },
           h('div', { className: 'wh-nt-label' }, h('div', { className: 'wh-nt-l' }, '处理节点'), h('div', { className: 'wh-nt-c' }, doneNodeCount + ' / ' + nodes.length)),
@@ -5469,7 +5623,8 @@ window.__ModuleLoader__.load({
       const matchesQuery = (t) => {
         if (!q) return true;
         const req = t.requirementId ? idx.reqMap.get(t.requirementId) : null;
-        const hay = [t.id, t.title, t.description, t.acceptance, tagsToText(t.tags), (TASK_TYPES[t.type] || {}).label, moduleName(t.moduleId), req ? req.id + ' ' + req.title : ''].join(' ').toLowerCase();
+        const next = t.progress && t.progress.nextStep ? (t.progress.nextStep.text || '') + ' ' + (t.progress.nextStep.owner || '') : '';
+        const hay = [t.id, t.title, t.description, t.acceptance, tagsToText(t.tags), (TASK_TYPES[t.type] || {}).label, moduleName(t.moduleId), req ? req.id + ' ' + req.title : '', next].join(' ').toLowerCase();
         return hay.indexOf(q) >= 0;
       };
       const baseFiltered = tasks.filter((t) => {
@@ -5547,6 +5702,8 @@ window.__ModuleLoader__.load({
         const execTone = t.attachedToTaskId ? 'amber' : (ex && ex.kind === 'subagent' ? 'purple' : 'accent');
         const accSteps = acceptanceStepsOf(t);
         const accDone = accSteps.filter((s) => s.done).length;
+        const flowInfo = taskFlowInfo(t);
+        const showFlow = !!flowInfo && taskFlowActiveForHint(t);
         const selectControl = bulkMode
           ? ((canBulkArchiveTask(t) || canBulkRestoreTask(t))
               ? h('input', {
@@ -5581,6 +5738,15 @@ window.__ModuleLoader__.load({
             accSteps.length ? h('span', { className: 'wh-acc-mini' + (accDone === accSteps.length ? ' ok' : ''), title: '验收步骤 ' + accDone + ' / ' + accSteps.length + ' 已确认' }, h('span', {}, '验收 '), h('b', {}, accDone + '/' + accSteps.length)) : null,
             h('span', { className: 'wh-trow-time' }, fmtDateTime(t.updatedAt)),
           ),
+          showFlow ? h('div', {
+            className: 'wh-trow-l3' + (flowInfo.stalled ? ' stalled' : ''),
+            title: '下一步：' + taskFlowNextText(flowInfo) + ' · 最近推进：' + taskFlowIdleText(flowInfo),
+          },
+            taskFlowBadgeNode(flowInfo),
+            h('span', { className: 'wh-flow-step' }, '下一步：' + taskFlowNextText(flowInfo)),
+            flowInfo.nextStep && flowInfo.nextStep.owner ? h('span', { className: 'wh-flow-meta' }, '· ' + flowInfo.nextStep.owner) : null,
+            h('span', { className: 'wh-flow-meta', style: { marginLeft: 'auto' } }, taskFlowIdleText(flowInfo)),
+          ) : null,
         );
       };
 
@@ -5751,6 +5917,8 @@ window.__ModuleLoader__.load({
           const ex = t.executor || null;
           const branch = t.worktree && t.worktree.branch;
           const stc = TASK_STATUS[t.status] || TASK_STATUS.unclaimed;
+          const flowInfo = taskFlowInfo(t);
+          const showFlow = !!flowInfo && taskFlowActiveForHint(t);
           const execTone = t.attachedToTaskId ? 'amber' : (ex && ex.kind === 'subagent' ? 'purple' : 'accent');
           const selectControl = bulkMode
             ? ((canBulkArchiveTask(t) || canBulkRestoreTask(t))
@@ -5786,6 +5954,13 @@ window.__ModuleLoader__.load({
               branch ? h('span', { className: 'wh-chip mono' }, branch) : null,
               t.status === 'review' || t.status === 'blocked' ? h('span', { style: { marginLeft: 'auto' } }, fmtDateTime(t.updatedAt)) : null,
             ),
+            showFlow ? h('div', {
+              className: 'wh-bcard-flow',
+              title: '下一步：' + taskFlowNextText(flowInfo) + ' · 最近推进：' + taskFlowIdleText(flowInfo),
+            },
+              taskFlowBadgeNode(flowInfo),
+              h('span', { className: 'wh-flow-step' }, taskFlowNextText(flowInfo)),
+            ) : null,
           );
         };
         return h(React.Fragment, null,
@@ -10975,6 +11150,12 @@ window.__ModuleLoader__.load({
         canBulkRestoreTask,
         acceptanceStepsOf,
         acceptanceReminderInfo,
+        taskFlowInfo,
+        taskFlowTone,
+        taskFlowNextText,
+        taskFlowWaitingText,
+        taskFlowIdleText,
+        taskFlowActiveForHint,
         resultKeyPointsOf,
         evidenceScopeTags,
         evidenceSegments,

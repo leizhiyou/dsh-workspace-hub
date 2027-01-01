@@ -743,3 +743,24 @@
 - **测试与边界**：
   - 全量 13 套件 **677 项通过**：acceptance 56、v4 121（+2）、archive 27、v05 31、v06 26、v07 15、collab 53、notes 42、coordination 59、inbox 41、dispatch 36、client 148、t46 22；`node --check`、`git diff --check` 通过；LF/CRLF 导出客户端均 148 项通过。
   - 本轮只改桥接恢复幂等；TN-55 已关闭的 C4、真实窄屏返回、证据标签、换行回归与锁内状态对账不重开。B7 的 200% 缩放/浅深主题/纯键盘仍为用户对最终同版的关键路径必查项，不记为已通过；R-07 未自动验收或收口。
+
+### 12.28 进行中任务的下一步、等待对象与停滞提示（R-08 / T-45）
+
+T-42/TN-24 暴露的流程问题：任务处于进行中，但没有下一步、负责人、等待对象或最近推进时间，执行者结束一轮后两个会话都空闲，用户无法判断该由谁推进。T-45 做轻量流程容错，不新增全局状态机，不强制所有任务双确认，也不自动改派、唤醒或推进。旧任务不需要迁移；新字段缺失时按原字段回退。
+
+- **进度动作与字段**：
+  - 新增 `hub_task action=set_next_step`，参数 `task_id`（或 `id`）、`next_step`、`next_owner`、`waiting_for`（`none | collaborator | user | external`，中文 `无` 按 `none` 处理）。只有当前执行者或用户可调用；任务必须未归档且处于 `assigned / in_progress / blocked`。没有任何参数、或等待对象不在允许值时报错。
+  - 任务新增 `nextStep: {text, owner, waitingFor, updatedAt, updatedBy}` 和 `lastProgressAt`。`text` 最多 500 字，`owner` 最多 120 字；新建时未填负责人则按等待对象默认“用户 / 外部 / 执行者”。`next_step` 为空且无等待对象时清空 `nextStep`。每次成功写入都会刷新 `lastProgressAt` 并记录 `task` 类型的 `next-step` 关键事件；任务状态、执行者、队列、需求/任务关联均不变。
+  - 任务详情新增「更新下一步…」弹窗（`NextStepDialog`），初始值读取 `task.nextStep`，提交调用 `task.set_next_step`；说明文字明确该操作只显示进度，不会改派、改状态、唤醒或自动推进。任务树行、看板卡片、详情头部下方「下一步与推进状态」卡片均展示状态徽标、下一步、负责人、等待对象与最近推进时间；任务列表搜索也纳入下一步文本与负责人。
+- **自动带出与时间刷新**：
+  - 最近的推进时间在认领、指派、节点推进、等待登记/取消、进度点到达、阻塞/解除、提交、退回、重新打开 done 任务以及 `set_next_step` 时刷新；返回紧凑任务时输出 `progress.lastProgressAt` 与 `progress.idleMs`。旧任务若没有 `lastProgressAt`，依次回退 `startedAt → updatedAt → createdAt`，不编造新时间。
+  - 阻塞时自动展示 `解除阻塞：<原因>`（来源 `block`），提交待验收时自动展示 `等待用户验收结果`（来源 `submit`）；存在协作等待时自动展示等待会话与条件（来源 `wait`）。阻塞/待验收的自动下一步优先于人工记录；取消等待后若人工记录仍为“等待用户”，会回退到该人工等待；人工下一步在普通进行中状态优先显示。提交并清空过期的人工 `nextStep`，指派/退回认领池也清空旧执行者的下一步。
+- **状态与停滞判定（展示层）**：
+  - `progress.state / stateLabel`：`in_progress` 进行中；协作等待或人工 `waiting_for=collaborator` → `waiting_collaborator` 等待协同复核；人工等待用户或待验收 → `waiting_user`（等待用户 / 等待用户验收）；人工等待外部 → `waiting_external` 等待外部；被阻塞 → `blocked` 阻塞；满足停滞条件 → `possibly_stalled` 可能停滞；已完成/取消/失败等保持原状态。
+  - 只有 `in_progress` 参与停滞判定。若存在活动协作等待（`waiting` 或条件已满足待投递）、已接受协作者或人工等待对象，则免除停滞提示（等待者/协作者应当推进）。否则：未记录下一步 → “可能停滞”并给出“未记录下一步”；或距 `lastProgressAt` 超过 4 小时 → 同样“可能停滞”并给出超时原因；两者可同时出现。4 小时定义在 `host/constants.js` 的 `TASK_STALL_AFTER_MS`。
+  - 停滞/等待只是展示与排序文案，不改变任务状态、不自动改派、不发送唤醒；`tests/t45.test.mjs` 明确断言 5 小时无推进提示后任务状态/执行者/下一步未变且无 `prompt` 调用。没有新增后台计时器或轮询任务。
+- **工具与系统提示**：
+  - `hub_task` 新增 `next_step` / `next_owner` / `waiting_for` 参数与 `set_next_step` 动作说明（`NEXT_STEP_GUIDE`），系统提示新增“进行中任务的下一步与停滞提示”，要求执行者结束一轮前为尚未提交、未阻塞且未等待的任务记录下一步，有实质推进后更新；等待/阻塞/提交自动带出，无需伪造；提示“可能停滞”不自动处理。
+- **验证**：
+  - 新增 `tests/t45.test.mjs` 24 项：hub_task 字段暴露；认领后缺下一步立即可能停滞；执行者记录下一步/负责人/无等待对象后转为进行中；持久化与审计事件；完整 UI 状态 `getFullState` 携带 `progress/nextStep`；协作者、无关会话被拒绝；空参数与非法等待对象校验；等待用户/协作等待/外部等待；取消等待回退人工等待；清空下一步；移除协作者后 5 小时无推进转为可能停滞，状态/执行者/下一步不变且无唤醒；重新记录后恢复；阻塞/解除阻塞/提交自动下一步与提交清空旧字段；旧任务缺字段回退；用户可更新；归档后拒绝更新。
+  - `tests/client.test.mjs` 新增 4 项：状态色调与下一步/等待/空闲时间文案、列表/看板/详情渲染与弹窗接线、弹窗非阻塞说明。全量 14 个套件 **705 项通过**（acceptance 56、v4 121、archive 27、v05 31、v06 26、v07 15、collab 53、notes 42、coordination 59、inbox 41、dispatch 36、client 152、t46 22、t45 24）；`node --check` 与 `git diff --check` 通过。未在真实任务上写入测试数据（仅创建 T-57 验收样本用于用户实机核对），真实界面由用户按 T-45 验收步骤核对。

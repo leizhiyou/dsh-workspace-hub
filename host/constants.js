@@ -76,6 +76,15 @@ export const TASK_STATUS_LABELS = {
   cancelled: '已取消',
 };
 export const TASK_STATUSES = Object.keys(TASK_STATUS_LABELS);
+/** In-progress tasks with no recorded next step, wait or collaborator are flagged as possibly stalled;
+ * even with a next step, four hours without progression triggers the same non-blocking hint. */
+export const TASK_STALL_AFTER_MS = 4 * 60 * 60 * 1000;
+export const TASK_NEXT_WAITING_FOR = ['collaborator', 'user', 'external'];
+export const TASK_NEXT_WAITING_FOR_LABELS = {
+  collaborator: '协作者',
+  user: '用户',
+  external: '外部',
+};
 /** Active work that has not reached a closed state (done / cancelled). Failed is not closed. */
 export const TASK_ACTIVE_STATUSES = ['unclaimed', 'assigned', 'in_progress', 'blocked', 'review'];
 export const TASK_CLOSED_STATUSES = ['done', 'cancelled'];

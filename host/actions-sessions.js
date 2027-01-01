@@ -2138,6 +2138,7 @@ export function installSessionActions(HubService) {
         if (ownerId && !signal.ownerSessionId) signal.ownerSessionId = ownerId;
         else if (!signal.ownerSessionId && c.agent) signal.ownerSessionId = c.agent.id;
         signal.updatedAt = now;
+        task.lastProgressAt = now;
         task.updatedAt = now;
         return { task: this.compactTask(state, task), signal: { ...signal }, created: false };
       }
@@ -2159,6 +2160,7 @@ export function installSessionActions(HubService) {
         reachedNote: '',
       };
       task.collaborationSignals.push(signal);
+      task.lastProgressAt = now;
       task.updatedAt = now;
       this.log(state, c, {
         type: 'task',
@@ -2220,6 +2222,7 @@ export function installSessionActions(HubService) {
       signal.reachedByLabel = this.actorLabelForProgress(c, c.agent?.id || '');
       signal.reachedNote = note;
       signal.updatedAt = now;
+      task.lastProgressAt = now;
       task.updatedAt = now;
 
       const satisfied = [];
@@ -2303,6 +2306,7 @@ export function installSessionActions(HubService) {
       const satisfiedNow = mode === 'any' ? reachedStates.some(Boolean) : reachedStates.every(Boolean);
       const signalViews = conditions.map((signal) => ({ key: signal.key, title: signal.title, status: signal.status }));
       if (satisfiedNow) {
+        task.lastProgressAt = now;
         task.updatedAt = now;
         this.log(state, c, {
           type: 'task',
@@ -2346,6 +2350,7 @@ export function installSessionActions(HubService) {
         lastWakeAt: null,
       };
       task.collaborationWaits.push(wait);
+      task.lastProgressAt = now;
       task.updatedAt = now;
       this.log(state, c, {
         type: 'task',
@@ -2392,6 +2397,7 @@ export function installSessionActions(HubService) {
       wait.cancelledAt = now;
       wait.cancelReason = reason;
       wait.updatedAt = now;
+      task.lastProgressAt = now;
       task.updatedAt = now;
       this.log(state, c, {
         type: 'task',
@@ -2425,7 +2431,8 @@ export function installSessionActions(HubService) {
       if (wait.status === 'woken') return { task: this.compactTask(state, task), wait: { ...wait }, already: true, woken: true };
       if (wait.status !== 'satisfied') throw new HubError('只有条件已满足但尚未唤醒的等待可以重试', 'task/wait-not-satisfied', 400);
       const wakes = await this.deliverTaskWakes(c, task, [wait]);
-      task.updatedAt = nowIso();
+      task.lastProgressAt = nowIso();
+      task.updatedAt = task.lastProgressAt;
       return { task: this.compactTask(state, task), wait: { ...wait }, already: false, woken: wait.status === 'woken', wakes };
     },
 

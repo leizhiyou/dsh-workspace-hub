@@ -929,5 +929,56 @@ check('MemoryDetailPanel renders the memory-flow banner and destination callback
   && memoryDetailSource.includes("onGoStatus(flowInfo.to, pKeyOf(mem.id))")
   && memoryDetailSource.includes("const flowInfo = flow && flow.id === mem.id ? memoryFlowInfo(flow) : null;"));
 
+// T-45 workflow hints: server-provided progress drives list/detail badges and the next-step dialog.
+const stalledFlow = {
+  state: 'possibly_stalled', stateLabel: '可能停滞', stalled: true,
+  stalledReasons: [{ code: 'missing_next_step', label: '未记录下一步' }, { code: 'no_recent_progress', label: '超过 4 小时无推进' }],
+  nextStep: null, waiting: null, lastProgressAt: '2027-01-01T00:00:00.000Z', idleMs: 5 * 3600 * 1000,
+};
+const waitingFlow = {
+  state: 'waiting_collaborator', stateLabel: '等待协同复核', stalled: false, stalledReasons: [],
+  nextStep: { text: '等待会话 t45-b 的进度：复核意见已回传', owner: '会话 t45-b', waitingFor: 'collaborator', source: 'wait' },
+  waiting: { kind: 'collaborator', label: '等待协同复核', detail: '等待会话 t45-b的进度：复核意见已回传' },
+  lastProgressAt: '2027-01-01T06:00:00.000Z', idleMs: 0,
+};
+const userFlow = {
+  state: 'waiting_user', stateLabel: '等待用户', stalled: false, stalledReasons: [],
+  nextStep: { text: '确认是否采用新布局', owner: '产品负责人', waitingFor: 'user', source: 'explicit' },
+  waiting: { kind: 'user', label: '等待用户', detail: '等待用户：产品负责人' },
+  lastProgressAt: '2027-01-01T06:00:00.000Z', idleMs: 0,
+};
+const progressFlow = {
+  state: 'in_progress', stateLabel: '进行中', stalled: false, stalledReasons: [],
+  nextStep: { text: '补齐回归并提交结果', owner: '会话 A', waitingFor: '', source: 'explicit' },
+  waiting: null, lastProgressAt: new Date().toISOString(), idleMs: 0,
+};
+check('T-45 flow helpers map stalled, waiting and running states to badges and next-step text',
+  test.taskFlowTone(stalledFlow) === 'red' && test.taskFlowTone(waitingFlow) === 'amber' && test.taskFlowTone(progressFlow) === 'run'
+  && test.taskFlowNextText(stalledFlow).includes('未记录下一步')
+  && test.taskFlowNextText(waitingFlow).includes('等待会话 t45-b')
+  && test.taskFlowWaitingText(userFlow).includes('等待用户')
+  && test.taskFlowWaitingText(progressFlow) === '无'
+  && test.taskFlowIdleText(stalledFlow).includes('5 小时前')
+  && test.taskFlowActiveForHint({ status: 'review', archivedAt: null }) === true
+  && test.taskFlowActiveForHint({ status: 'in_progress', archivedAt: '2027-01-01T00:00:00Z' }) === false,
+  { tones: [test.taskFlowTone(stalledFlow), test.taskFlowTone(waitingFlow), test.taskFlowTone(progressFlow)], idle: test.taskFlowIdleText(stalledFlow) });
+check('T-45 task list, board card and detail render the workflow state, next step, owner and recent progress',
+  source.includes("className: 'wh-trow-l3'") && source.includes("className: 'wh-bcard-flow'")
+  && source.includes("className: 'wh-flow-card'") && source.includes("'下一步与推进状态'")
+  && source.includes("h('span', { className: 'wh-flow-k' }, '等待对象')")
+  && source.includes("h('span', { className: 'wh-flow-k' }, '最近推进')")
+  && source.includes('可能停滞：')
+  && source.includes('.wh-flow-badge.is-red') && source.includes('.wh-flow-card.is-stalled'));
+check('T-45 next-step dialog posts task.set_next_step with text, owner and waiting object',
+  source.includes("function NextStepDialog({ task, act, onClose })")
+  && source.includes("act('task.set_next_step'")
+  && source.includes("next_step: text.trim()") && source.includes("next_owner: owner.trim()")
+  && source.includes("waiting_for: waitingFor || 'none'")
+  && source.includes("addAction('更新下一步…', () => setDlg({ type: 'next-step' }))")
+  && source.includes("dialog = h(NextStepDialog, { task, act, onClose: closeDlg })"));
+check('T-45 next-step dialog explains that the hint is non-blocking and never changes status',
+  source.includes('不会改派、不改变任务状态、不会唤醒会话或自动推进任务')
+  && source.includes('等待协作者（协同复核/回传）') && source.includes('等待外部条件或人员'));
+
 console.log(JSON.stringify({ passed, failed }));
 process.exit(failed ? 1 : 0);
