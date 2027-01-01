@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import * as store from './store.js';
+import { consensusSubmissionInfo, isPositiveVersion, makeConsensusBinding } from './consensus-submission.js';
 import { normalizeSharedNoteFormat, noteText } from './note-format.js';
 import { afterCoordinationCommit, replaceCoordinationExecutor, satisfyCoordinationWaits, stageCoordinationWakes } from './coordination-wakes.js';
 import {
@@ -133,6 +134,32 @@ function clearAcceptanceTicks(task) {
   }
 }
 
+function preservePreviousSubmission(task) {
+  const prior = Array.isArray(task.submissions) ? task.submissions : [];
+  let highest = prior.reduce((max, item) => Math.max(max, Number(item?.submissionVersion) || 0), 0);
+  if (!task.result) {
+    task.submissions = prior;
+    return highest;
+  }
+  const version = Number(task.result.submissionVersion);
+  const previous = isPositiveVersion(version) ? task.result : {
+    ...task.result,
+    submissionVersion: Math.max(prior.length + 1, highest + 1),
+  };
+  highest = Math.max(highest, Number(previous.submissionVersion));
+  task.submissions = [...prior, previous].slice(-20);
+  return highest;
+}
+
+function assertConsensusEditable(task) {
+  if (task.status === 'review') {
+    throw new HubError('待验收期间不能调整稿件、双方确认要求或登记新复核。请先撤回或退回修改。', 'task/consensus-frozen', 409);
+  }
+  if (isClosedStatus(task.status) || task.status === 'failed') {
+    throw new HubError('任务已结束，不能调整共识稿或登记新复核。请先重开或重试任务。', 'task/consensus-frozen', 409);
+  }
+}
+
 export function installTaskActions(HubService) {
   Object.assign(HubService.prototype, {
     // ---------------- dispatch / queue helpers ----------------
@@ -203,6 +230,7 @@ export function installTaskActions(HubService) {
       }
       const now = nowIso();
       const label = clean(opts.label) || (task.executor?.sessionId === sid ? task.executor?.label : '') || `会话 ${short(sid)}`;
+      const newDraft = this.resumeFailedSubmission(c, task, now);
       replaceCoordinationExecutor(task, { kind: 'session', sessionId: sid, label, createdByHub: false }, now);
       task.attachedToTaskId = null;
       task.blocked = null;
@@ -229,7 +257,7 @@ export function installTaskActions(HubService) {
         level: 'key',
         label: opts.logLabel || '任务 · 加入队列',
         title: opts.logTitle || `${task.id} 加入会话 ${short(sid)} 的队列`,
-        description: `${opts.description || task.dispatchReason}；队列位置：第 ${position || 1} 位`,
+        description: `${opts.description || task.dispatchReason}；队列位置：第 ${position || 1} 位${newDraft ? `；已发布修改稿 ${newDraft.draftId}，旧稿同意不继承。` : ''}`,
         taskId: task.id,
         requirementId: task.requirementId || undefined,
         sessionId: sid,
@@ -917,6 +945,7 @@ export function installTaskActions(HubService) {
           throw new HubError(`目标会话无法进入任务既有 worktree：${error?.message || error}。请先恢复或清理该 worktree。`, 'task/worktree-reuse-failed', 400);
         }
       }
+      const newDraft = this.resumeFailedSubmission(c, task, now);
       replaceCoordinationExecutor(task, { kind: 'session', sessionId, label, createdByHub: false }, now);
       task.attachedToTaskId = null;
       task.blocked = null;
@@ -944,7 +973,7 @@ export function installTaskActions(HubService) {
         level: 'key',
         label: '任务 · 指派',
         title: `${task.id} 指派给 ${label}`,
-        description: `执行者：${label}`,
+        description: `执行者：${label}${newDraft ? `；已发布修改稿 ${newDraft.draftId}，旧稿同意不继承。` : ''}`,
         taskId: task.id,
         requirementId: task.requirementId || undefined,
       });
@@ -1313,8 +1342,14 @@ export function installTaskActions(HubService) {
 
     rotateConsensusDraft(task, label, now, actor) {
       const raw = task.consensus && typeof task.consensus === 'object' ? task.consensus : { required: false, reviews: [] };
-      const previousVersion = raw.draft && Number(raw.draft.draftVersion) ? Number(raw.draft.draftVersion) : 0;
+      const reviews = Array.isArray(raw.reviews) ? raw.reviews : [];
+      const submissions = Array.isArray(task.submissions) ? task.submissions : [];
+      const versions = [raw.draft?.draftVersion, task.result?.consensusBinding?.draftVersion,
+        ...reviews.map((review) => review?.draftVersion),
+        ...submissions.map((result) => result?.consensusBinding?.draftVersion)];
+      const previousVersion = versions.reduce((max, v) => isPositiveVersion(Number(v)) ? Math.max(max, Number(v)) : max, 0);
       const version = previousVersion + 1;
+      if (!isPositiveVersion(version)) throw new HubError('共识稿版本已达到上限，不能发布新稿。', 'task/consensus-version-limit', 409);
       const draft = {
         draftId: `${task.id}-D${version}`,
         draftVersion: version,
@@ -1323,9 +1358,24 @@ export function installTaskActions(HubService) {
         createdBy: actor || null,
       };
       raw.draft = draft;
-      raw.reviews = Array.isArray(raw.reviews) ? raw.reviews : [];
+      raw.reviews = reviews;
       task.consensus = raw;
       return draft;
+    },
+
+    openConsensusRevision(c, task, label, now) {
+      const { required, draft } = this.taskConsensusInfo(task);
+      if (!required && !(task.result && consensusSubmissionInfo(task, required, draft).state === 'unverifiable')) return null;
+      // An ambiguous legacy submission can't establish that it was ordinary
+      // when submitted. Give it a fresh draft rather than guessing a binding.
+      task.consensus = { ...task.consensus, required: true };
+      return this.rotateConsensusDraft(task, label, now, { sessionId: c.agent?.id || null, label: c.actor?.label || '你' });
+    },
+
+    resumeFailedSubmission(c, task, now) {
+      if (task.status !== 'failed') return null;
+      if (task.result) clearAcceptanceTicks(task);
+      return this.openConsensusRevision(c, task, '失败后修改稿', now);
     },
 
     async setTaskDelivery(c) {
@@ -1537,10 +1587,12 @@ export function installTaskActions(HubService) {
       const task = this.requireTask(state, p.task_id || p.id);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复再调整双方确认', 'task/archived', 400);
       this.assertExecutor(c, task, '设置双方确认');
+      assertConsensusEditable(task);
       const hasAny = has(p, 'required') || has(p, 'new_draft') || has(p, 'draft_label');
       if (!hasAny) throw new HubError('需要提供 required（是否要求双方确认）、new_draft（是否发布新稿）或 draft_label（稿件名称）', 'task/consensus-empty', 400);
       const now = nowIso();
       const raw = task.consensus && typeof task.consensus === 'object' ? task.consensus : { required: false, reviews: [] };
+      const wasRequired = raw.required === true;
       raw.reviews = Array.isArray(raw.reviews) ? raw.reviews : [];
       if (has(p, 'required')) raw.required = asBool(p.required, false);
       task.consensus = raw;
@@ -1548,8 +1600,8 @@ export function installTaskActions(HubService) {
       let createdDraft = null;
       if (asBool(p.new_draft, false)) {
         createdDraft = this.rotateConsensusDraft(task, p.draft_label, now, actor);
-      } else if (raw.required && !raw.draft) {
-        createdDraft = this.rotateConsensusDraft(task, p.draft_label || '初稿', now, actor);
+      } else if (raw.required && (!raw.draft || !wasRequired)) {
+        createdDraft = this.rotateConsensusDraft(task, p.draft_label || (raw.draft ? '重新要求确认稿' : '初稿'), now, actor);
       } else if (has(p, 'draft_label') && raw.draft) {
         raw.draft.draftLabel = clean(p.draft_label).slice(0, 120) || raw.draft.draftLabel;
         task.consensus = raw;
@@ -1583,6 +1635,7 @@ export function installTaskActions(HubService) {
       if (this.sessionRoleInTask(task, c.agent.id) !== 'collaborator') {
         throw new HubError('只有该任务已接受的协作者可以提交复核意见；执行者或无关会话不能代替复核。', 'task/consensus-forbidden', 403);
       }
+      assertConsensusEditable(task);
       const info = this.taskConsensusInfo(task);
       if (!info.required) throw new HubError('任务未要求双方确认，无需登记共识复核。', 'task/consensus-not-required', 400);
       if (!info.draft) throw new HubError('尚未建立当前稿，无法登记复核意见。', 'task/consensus-no-draft', 400);
@@ -1590,13 +1643,20 @@ export function installTaskActions(HubService) {
       if (typeof decision !== 'string' || !has(CONSENSUS_DECISIONS, decision)) throw new HubError('复核结论只能是 agree（同意）或 changes_requested（要求修改）', 'task/consensus-decision-invalid', 400);
       const comment = clean(p.comment || p.note).slice(0, 2000);
       if (decision === 'changes_requested' && !comment) throw new HubError('要求修改需要填写意见（comment）', 'task/consensus-comment-required', 400);
+      if (typeof p.draft_id !== 'string' || !p.draft_id.trim() || !isPositiveVersion(p.draft_version)) {
+        throw new HubError('请提供实际审阅的稿件标识（draft_id）和正整数版本（draft_version）。', 'task/consensus-draft-ref-required', 400);
+      }
+      if (p.draft_id !== info.draft.id || p.draft_version !== info.draft.version) {
+        throw new HubError('复核所指稿件已不是当前稿。本次意见未登记；请先重新查看并复核当前稿。', 'task/consensus-draft-stale', 409);
+      }
       const now = nowIso();
       const raw = task.consensus && typeof task.consensus === 'object' ? task.consensus : { required: true, draft: null, reviews: [] };
       raw.reviews = Array.isArray(raw.reviews) ? raw.reviews : [];
       const review = {
         id: store.nextId(state, 'RV'),
-        draftId: info.draft.id,
-        draftVersion: info.draft.version,
+        draftId: p.draft_id,
+        draftVersion: p.draft_version,
+        explicitDraft: true,
         decision,
         comment,
         reviewerSessionId: c.agent.id,
@@ -1640,6 +1700,7 @@ export function installTaskActions(HubService) {
       if (!task.result) throw new HubError('任务没有待撤回的提交结果', 'task/no-result', 400);
       const now = nowIso();
       const withdrawnVersion = Number(task.result.submissionVersion) || (Array.isArray(task.submissions) ? task.submissions.length + 1 : 1);
+      const newDraft = this.openConsensusRevision(c, task, '撤回后修改稿', now);
       clearAcceptanceTicks(task);
       task.status = 'in_progress';
       task.completedAt = null;
@@ -1648,10 +1709,6 @@ export function installTaskActions(HubService) {
       task.lastProgressAt = now;
       task.updatedAt = now;
       this.returnNodes(task);
-      let newDraft = null;
-      if (task.consensus && task.consensus.required) {
-        newDraft = this.rotateConsensusDraft(task, '撤回后修改稿', now, { sessionId: c.agent?.id || null, label: c.actor?.label || '你' });
-      }
       this.log(state, c, {
         type: 'task',
         action: 'withdrawn',
@@ -1772,17 +1829,7 @@ export function installTaskActions(HubService) {
         throw new HubError(consensus.blocker || '当前稿尚未获得协作者同意，不能提交用户验收。', 'task/consensus-required', 409);
       }
       const now = nowIso();
-      const priorSubmissions = Array.isArray(task.submissions) ? task.submissions : [];
-      let highestSubmissionVersion = priorSubmissions.reduce((max, item) => Math.max(max, Number(item && item.submissionVersion) || 0), 0);
-      if (task.result) {
-        if (!Number.isFinite(Number(task.result.submissionVersion)) || Number(task.result.submissionVersion) < 1) {
-          task.result.submissionVersion = Math.max(priorSubmissions.length + 1, highestSubmissionVersion + 1, 1);
-        }
-        task.submissions = [...priorSubmissions, task.result].slice(-20);
-        highestSubmissionVersion = Math.max(highestSubmissionVersion, Number(task.result.submissionVersion) || 0);
-      } else {
-        task.submissions = priorSubmissions;
-      }
+      const highestSubmissionVersion = preservePreviousSubmission(task);
       const submissionVersion = Math.max(highestSubmissionVersion + 1, (task.submissions.length || 0) + 1);
       const result = {
         summary,
@@ -1793,6 +1840,7 @@ export function installTaskActions(HubService) {
         nextSteps: noteText(p.result_next),
         submittedAt: now,
         submissionVersion,
+        consensusBinding: makeConsensusBinding(consensus),
         submittedBySessionId: c.agent?.id || c.sessionId || task.executor?.sessionId || null,
         submittedByLabel: c.actor?.label || task.executor?.label || null,
         lateEvidence: [],
@@ -1983,6 +2031,15 @@ export function installTaskActions(HubService) {
         throw new HubError(`只有待验收的任务可以验收；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
       }
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const submissionVersion = Number(task.result?.submissionVersion);
+      if (has(c.payload, 'expected_submission_version')
+          && c.payload.expected_submission_version !== (isPositiveVersion(submissionVersion) ? submissionVersion : null)) {
+        throw new HubError('待验收的提交已变化。请关闭验收窗口并重新查看本次提交。', 'task/submission-stale', 409);
+      }
+      const submission = this.taskConsensusInfo(task).submission;
+      if (submission.state === 'unverifiable') {
+        throw new HubError(submission.blocker, 'task/consensus-submission-unverifiable', 409);
+      }
       const blocking = state.tasks.filter((t) => t.attachedToTaskId === task.id && !isClosedStatus(t.status));
       if (blocking.length > 0) {
         throw new HubError(
@@ -2028,13 +2085,14 @@ export function installTaskActions(HubService) {
       const p = c.payload;
       const task = this.requireTask(state, p.id);
       if (c.agent && task.executor?.sessionId !== c.agent.id) {
-        throw new HubError('协作者只能提交“要求修改”的复核意见并提醒，不能直接退回任务或改变状态；请由执行者或用户处理。', 'task/return-forbidden', 403);
+        throw new HubError('协作者不能直接退回任务或改变状态；请在会话中提醒执行者或用户。', 'task/return-forbidden', 403);
       }
       if (task.status !== 'review') {
         throw new HubError(`只有待验收的任务可以退回修改；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
       }
       const reason = clean(p.reason) || '需要修改';
       const now = nowIso();
+      const newDraft = this.openConsensusRevision(c, task, '退回后修改稿', now);
       clearAcceptanceTicks(task);
       task.status = 'in_progress';
       task.completedAt = null;
@@ -2047,6 +2105,7 @@ export function installTaskActions(HubService) {
         level: 'key',
         label: '任务 · 退回修改',
         title: `${task.id} 退回修改：${reason}`,
+        description: newDraft ? `双方确认稿已转为 ${newDraft.draftId}，旧稿同意不继承。` : undefined,
         taskId: task.id,
         requirementId: task.requirementId || undefined,
       });
@@ -2056,7 +2115,7 @@ export function installTaskActions(HubService) {
       } else if (task.executor?.kind === 'subagent' && task.executor.parentSessionId) {
         this.queueNotify(c, task.executor.parentSessionId, notice);
       }
-      return { task: this.compactTask(state, task) };
+      return { task: this.compactTask(state, task), newDraft };
     },
 
     async reopenTask(c) {
@@ -2094,6 +2153,8 @@ export function installTaskActions(HubService) {
           });
         }
       }
+      const newDraft = this.openConsensusRevision(c, task, '重开后修改稿', now);
+      const auditReason = newDraft ? `${reason ? `${reason}；` : ''}双方确认稿已转为 ${newDraft.draftId}，旧稿同意不继承。` : reason;
       if (task.status === 'done') {
         task.status = 'in_progress';
         task.completedAt = null;
@@ -2107,7 +2168,7 @@ export function installTaskActions(HubService) {
           level: 'key',
           label: '任务 · 重开',
           title: `${task.id} 重新打开：${task.title}`,
-          description: reason,
+          description: auditReason,
           taskId: task.id,
           requirementId: task.requirementId || undefined,
         });
@@ -2126,6 +2187,7 @@ export function installTaskActions(HubService) {
       task.blocked = null;
       task.failure = null;
       task.cancelledAt = null;
+      if (task.result) preservePreviousSubmission(task);
       task.result = null;
       task.submittedAt = null;
       task.completedAt = null;
@@ -2137,7 +2199,7 @@ export function installTaskActions(HubService) {
         level: 'key',
         label: '任务 · 重开',
         title: `${task.id} 重新打开，回到待认领`,
-        description: reason,
+        description: auditReason,
         taskId: task.id,
         requirementId: task.requirementId || undefined,
       });
@@ -2215,6 +2277,7 @@ export function installTaskActions(HubService) {
       if (task.status !== 'failed') throw new HubError('只有失败的任务可以重试', 'task/invalid-state', 400);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
       const now = nowIso();
+      const newDraft = this.resumeFailedSubmission(c, task, now);
       task.status = 'unclaimed';
       task.failure = null;
       replaceCoordinationExecutor(task, null, now);
@@ -2232,6 +2295,7 @@ export function installTaskActions(HubService) {
         level: 'key',
         label: '任务 · 重试',
         title: `${task.id} 重试，回到待认领`,
+        description: newDraft ? `双方确认稿已转为 ${newDraft.draftId}，旧稿同意不继承。` : undefined,
         taskId: task.id,
         requirementId: task.requirementId || undefined,
       });

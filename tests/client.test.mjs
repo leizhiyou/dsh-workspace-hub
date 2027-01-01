@@ -1025,6 +1025,17 @@ check('T-60 session panel keeps private memory sharing scoped to the active exec
 check('T-44 consensus UI shows current draft state, draft rotation and user-facing boundaries', t44Checks[2]);
 check('T-44 review detail exposes executor self-withdraw with clear consequences', t44Checks[3]);
 
+const visibleSubmission = { id: 'T-62-fixture', status: 'review', result: { submissionVersion: 2 } };
+const snapshotMatches = test.isAcceptanceSnapshotCurrent;
+check('T-62 both acceptance views reject stale versions, other tasks, closed and archived tasks on refresh',
+  snapshotMatches(visibleSubmission, visibleSubmission.id, 2)
+  && !snapshotMatches(visibleSubmission, visibleSubmission.id, 1)
+  && !snapshotMatches(visibleSubmission, 'another-task', 2)
+  && !snapshotMatches({ ...visibleSubmission, archivedAt: 'archived' }, visibleSubmission.id, 2)
+  && !snapshotMatches({ ...visibleSubmission, status: 'done' }, visibleSubmission.id, 2)
+  && !snapshotMatches(undefined, visibleSubmission.id, 2)
+  && snapshotMatches({ ...visibleSubmission, result: {} }, visibleSubmission.id, null));
+
 const legacyNestedNote = ['## 发布记录；保留版本 3.14', '### 交付范围', '1. 交付授权。', '2. 回传与唤醒。', '### 验证', '1. 744 项通过。'].join('\n');
 const renderNote = (text) => test.StructuredDescription({ text, preserveNoteLines: true });
 const legacyRender = renderNote(normalizeSharedNoteFormat(legacyNestedNote));

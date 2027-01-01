@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as store from './store.js';
+import { consensusSubmissionInfo, isPositiveVersion } from './consensus-submission.js';
 import { normalizeSharedNoteFormat } from './note-format.js';
 import {
   TASK_TYPES,
@@ -1102,7 +1103,7 @@ export class HubService {
   taskConsensusInfo(task) {
     const raw = task.consensus && typeof task.consensus === 'object' ? task.consensus : null;
     const required = Boolean(raw && raw.required === true);
-    const draftRaw = raw && raw.draft && raw.draft.draftVersion ? raw.draft : null;
+    const draftRaw = hasText(raw?.draft?.draftId) && isPositiveVersion(Number(raw.draft.draftVersion)) ? raw.draft : null;
     const draft = draftRaw ? {
       id: draftRaw.draftId,
       version: Number(draftRaw.draftVersion),
@@ -1117,6 +1118,7 @@ export class HubService {
         id: r.id,
         draftId: r.draftId,
         draftVersion: r.draftVersion,
+        explicitDraft: r.explicitDraft === true,
         decision: r.decision,
         decisionLabel: has(CONSENSUS_DECISIONS, r.decision) ? CONSENSUS_DECISIONS[r.decision] : r.decision,
         comment: r.comment || '',
@@ -1132,7 +1134,8 @@ export class HubService {
       if (!prev || String(review.createdAt || '') >= String(prev.createdAt || '')) latestByReviewer.set(review.reviewerSessionId, review);
     }
     const latestReviews = [...latestByReviewer.values()];
-    const agreed = latestReviews.filter((r) => r.decision === 'agree');
+    // Earlier approvals are history, not proof their callers saw this draft.
+    const agreed = latestReviews.filter((r) => r.decision === 'agree' && r.explicitDraft);
     const changes = latestReviews.filter((r) => r.decision === 'changes_requested');
     const ready = !required || Boolean(draft && agreed.length > 0 && changes.length === 0);
     let state = 'not_required';
@@ -1167,6 +1170,7 @@ export class HubService {
       state,
       stateLabel,
       blocker,
+      submission: task.status === 'review' ? consensusSubmissionInfo(task, required, draft) : null,
     };
   }
 
@@ -1239,6 +1243,7 @@ export class HubService {
           submittedByLabel: (sub && sub.submittedByLabel) || null,
           tests: (sub && sub.tests) || '',
           keyPoints: (sub && sub.keyPoints) || '',
+          consensusBinding: sub?.consensusBinding?.required === true ? { ...sub.consensusBinding } : null,
           lateEvidence: Array.isArray(sub && sub.lateEvidence) ? sub.lateEvidence.map((x) => ({ ...x })) : [],
         }))
         .slice(-20),
