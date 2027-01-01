@@ -174,6 +174,7 @@ check('a normal task with no bilateral requirement submits to review exactly as 
 
 // ---------------------------------------------------------------- A3 consensus required
 const draft1 = await call('task.set_consensus', { task_id: t1, required: true, draft_label: '合并稿 v1' }, agentA);
+const seenDraft1 = { draft_id: draft1.consensus.draft.id, draft_version: draft1.consensus.draft.version };
 check('requiring bilateral confirmation creates a current draft and blocks submission until reviewed',
   draft1.consensus.required === true && draft1.consensus.draft?.version === 1 && draft1.consensus.draft?.label === '合并稿 v1'
   && draft1.consensus.ready === false && draft1.consensus.state === 'pending',
@@ -181,14 +182,14 @@ check('requiring bilateral confirmation creates a current draft and blocks submi
 await expectError('submission is blocked when the current draft has no collaborator agreement',
   () => call('task.submit', { id: t1, result_summary: '尚未达成共识就提交' }, agentA), 'task/consensus-required');
 await expectError('a changes_requested review requires a comment',
-  () => call('task.review_consensus', { task_id: t1, decision: 'changes_requested' }, agentB), 'task/consensus-comment-required');
-const changes = await call('task.review_consensus', { task_id: t1, decision: 'changes_requested', comment: '请补充失败分支与回滚说明' }, agentB);
+  () => call('task.review_consensus', { task_id: t1, ...seenDraft1, decision: 'changes_requested' }, agentB), 'task/consensus-comment-required');
+const changes = await call('task.review_consensus', { task_id: t1, ...seenDraft1, decision: 'changes_requested', comment: '请补充失败分支与回滚说明' }, agentB);
 check('a collaborator change request is bound to the current draft and leaves task status unchanged',
   changes.review.draftId === draft1.consensus.draft.id && changes.review.draftVersion === 1
   && changes.consensus.state === 'changes_requested' && changes.consensus.ready === false
   && (await rawTask(t1)).task.status === 'in_progress',
   changes.review);
-const agree1 = await call('task.review_consensus', { task_id: t1, decision: 'agree', comment: '同意当前稿' }, agentB);
+const agree1 = await call('task.review_consensus', { task_id: t1, ...seenDraft1, decision: 'agree', comment: '同意当前稿' }, agentB);
 check('a later agreement on the same draft makes consensus ready when no reviewer still requests changes',
   agree1.consensus.state === 'agreed' && agree1.consensus.ready === true && agree1.consensus.agreedCount === 1,
   agree1.consensus);
@@ -223,7 +224,7 @@ const withdrawn = await call('task.withdraw_submission', { task_id: t1, reason: 
 }
 await expectError('the resubmission after withdrawal is blocked until the new draft is reviewed',
   () => call('task.submit', { id: t1, result_summary: '新稿未复核直接再次提交' }, agentA), 'task/consensus-required');
-const agree2 = await call('task.review_consensus', { task_id: t1, decision: 'agree', comment: '同意新稿' }, agentB);
+const agree2 = await call('task.review_consensus', { task_id: t1, draft_id: withdrawn.newDraft.draftId, draft_version: withdrawn.newDraft.draftVersion, decision: 'agree', comment: '同意新稿' }, agentB);
 check('the new draft has its own independent review and agreement',
   agree2.consensus.draft.version === 2 && agree2.consensus.state === 'agreed' && agree2.consensus.ready === true
   && agree2.review.draftId === agree2.consensus.draft.id,

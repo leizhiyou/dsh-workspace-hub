@@ -196,18 +196,19 @@ assert.equal((await mark('hold', null)).signal.reachedBy, 'user');
 assert.equal((await mark('peer-owned', executor)).signal.reachedBy, executor.id);
 pass('legitimate execution/user notes, private sharing and progress work without any collaborator grant');
 
-await taskAction('set_consensus', { required: true }, executor);
+const { consensus: { draft } } = await taskAction('set_consensus', { required: true }, executor);
+const seenDraft = { draft_id: draft.id, draft_version: draft.version };
 await deny('a non-collaborator cannot review the current draft',
-  () => taskAction('review_consensus', { decision: 'agree' }, outsider), 'task/consensus-forbidden');
-const review = await taskAction('review_consensus', { decision: 'agree' }, reviewer);
+  () => taskAction('review_consensus', { ...seenDraft, decision: 'agree' }, outsider), 'task/consensus-forbidden');
+const review = await taskAction('review_consensus', { ...seenDraft, decision: 'agree' }, reviewer);
 assert.equal(review.review.decision, 'agree');
 assert.equal(review.review.reviewerSessionId, reviewer.id);
 assert.equal(review.task.status, 'in_progress');
 pass('read-only reviewer may register a valid decision under its own identity');
 await deny('unknown review decision leaves the earlier review and audit intact',
-  () => taskAction('review_consensus', { decision: 'comment' }, reviewer), 'task/consensus-decision-invalid');
+  () => taskAction('review_consensus', { ...seenDraft, decision: 'comment' }, reviewer), 'task/consensus-decision-invalid');
 await deny('missing review decision is not treated as a default',
-  () => taskAction('review_consensus', {}, reviewer), 'task/consensus-decision-invalid');
+  () => taskAction('review_consensus', seenDraft, reviewer), 'task/consensus-decision-invalid');
 
 const historical = await load();
 const historicalPolicy = { mode: 'task_delivery', allowedActions: ['post_report', 'legacy_action'], grantedBy: { sessionId: null, label: '用户' }, grantedAt: new Date().toISOString() };

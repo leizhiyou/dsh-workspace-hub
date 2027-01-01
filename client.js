@@ -2811,6 +2811,37 @@ window.__ModuleLoader__.load({
         text: '提交后人工验收步骤正文已锁定；' + (remaining > 0 ? '还有 ' + remaining + ' 项待确认。' : '全部已确认。'),
       };
     }
+    function displayedSubmissionVersion(task) {
+      const version = Number(task?.result?.submissionVersion);
+      return Number.isSafeInteger(version) && version > 0 ? version : null;
+    }
+
+    function acceptanceConsensusOf(task) {
+      if (task?.status !== 'review') return null;
+      return task.consensus?.submission || (task.consensus?.required ? {
+        state: 'unverifiable',
+        blocker: '无法核对这次提交绑定的共识稿件。请撤回或退回修改，重新复核后再提交。',
+      } : null);
+    }
+
+    function ConsensusBindingText({ binding }) {
+      const people = asArray(binding.approvals).map((approval) => approval.reviewerLabel || '协作者');
+      return h('div', { className: 'wh-form-note' },
+        '提交时的共识稿：' + (binding.draftLabel || binding.draftId) + '（' + binding.draftId + ' · 版本 ' + binding.draftVersion + '）',
+        people.length ? h('div', {}, '提交时已同意：' + people.join('、') + '。后续协作者身份变化不改变这次提交的复核证据。') : null,
+      );
+    }
+
+    function AcceptanceConsensusNote({ task }) {
+      const submission = acceptanceConsensusOf(task);
+      if (submission?.state === 'unverifiable') return h('div', { className: 'wh-form-err' }, submission.blocker);
+      if (submission?.state !== 'bound') return null;
+      return h(ConsensusBindingText, { binding: {
+        draftId: submission.draft.id, draftVersion: submission.draft.version,
+        draftLabel: submission.draft.label, approvals: submission.approvals,
+      } });
+    }
+
     function AcceptanceStepsNote({ task }) {
       const steps = acceptanceStepsOf(task);
       const info = acceptanceReminderInfo(task);
@@ -3398,12 +3429,12 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ConfirmDialog({ title, children, confirmLabel, danger, onConfirm, onClose }) {
+    function ConfirmDialog({ title, children, confirmLabel, danger, confirmDisabled, onConfirm, onClose }) {
       const [working, setWorking] = React.useState(false);
       const [error, setError] = React.useState('');
       const workingRef = React.useRef(false);
       const click = async () => {
-        if (workingRef.current) return;
+        if (workingRef.current || confirmDisabled) return;
         workingRef.current = true;
         setWorking(true);
         setError('');
@@ -3425,7 +3456,7 @@ window.__ModuleLoader__.load({
           width: 480,
           footer: [
             h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: onClose, disabled: working }, '取消'),
-            h('button', { key: 'ok', type: 'button', className: 'wh-btn ' + (danger ? 'danger-solid' : 'primary'), onClick: click, disabled: working }, working ? '处理中…' : (confirmLabel || '确认')),
+            h('button', { key: 'ok', type: 'button', className: 'wh-btn ' + (danger ? 'danger-solid' : 'primary'), onClick: click, disabled: working || !!confirmDisabled }, working ? '处理中…' : (confirmLabel || '确认')),
           ],
         },
         h('div', { className: 'wh-confirm-body' }, children || null, error ? h('div', { className: 'wh-form-err' }, error) : null),
@@ -4814,6 +4845,9 @@ window.__ModuleLoader__.load({
       const delivery = task.delivery || { mode: 'read_only', modeLabel: '只读（在会话回复）', allowedActions: [], allowedActionLabels: [], isExplicit: false };
       const hasFiledReport = taskNotes.some((note) => ['collaborator-report', 'manual-transcription'].includes(taskNoteSource(note)));
       const consensus = task.consensus || { required: false, draft: null, reviews: [], latestReviews: [], state: 'not_required', stateLabel: '普通流程（无需双方确认）', ready: true };
+      const consensusEditable = !task.archivedAt && !['review', 'done', 'cancelled', 'failed'].includes(task.status);
+      const acceptanceConsensus = acceptanceConsensusOf(task);
+      const consensusHistory = asArray(task.evidenceHistory || task.submissions).filter((item) => item?.consensusBinding?.required);
       const dispatchMode = state.dispatchMode || 'suggest';
       const dispatchModeLabel = DISPATCH_MODE_LABELS[dispatchMode] || dispatchMode;
       const collabHistory = collaborationInviteHistory(task);
@@ -5074,17 +5108,30 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'wh-delivery-row' },
             h('b', {}, '双方确认'),
-            h(Chip, { tone: consensus.required ? (consensus.ready ? 'good' : 'amber') : undefined }, consensus.required ? consensus.stateLabel : '未要求（普通流程）'),
-            consensus.draft ? h('span', {}, consensus.draft.label + '（' + consensus.draft.id + ' · 版本 ' + consensus.draft.version + '）') : null,
-            !task.archivedAt ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => act('task.set_consensus', { id: task.id, required: !consensus.required }, consensus.required ? '已取消双方确认要求' : '已要求双方确认，当前稿需协作者同意') }, consensus.required ? '取消双方确认' : '要求双方确认') : null,
-            consensus.required && !task.archivedAt ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => setDlg({ type: 'new-draft' }) }, '发布新稿…') : null,
+            acceptanceConsensus?.state === 'bound' ? h(Chip, { tone: 'good' }, '提交稿已冻结')
+              : acceptanceConsensus?.state === 'unverifiable' ? h(Chip, { tone: 'amber' }, '需重新提交')
+              : task.status === 'done' && task.result?.consensusBinding?.required ? h(Chip, { tone: 'good' }, '已验收提交稿')
+              : h(Chip, { tone: consensus.required ? (consensus.ready ? 'good' : 'amber') : undefined }, consensus.required ? consensus.stateLabel : '未要求（普通流程）'),
+            consensus.draft && task.status !== 'review' && task.status !== 'done' ? h('span', {}, consensus.draft.label + '（' + consensus.draft.id + ' · 版本 ' + consensus.draft.version + '）') : null,
+            consensusEditable ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => act('task.set_consensus', { id: task.id, required: !consensus.required }, consensus.required ? '已取消双方确认要求' : '已要求双方确认，当前稿需协作者同意') }, consensus.required ? '取消双方确认' : '要求双方确认') : null,
+            consensus.required && consensusEditable ? h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => setDlg({ type: 'new-draft' }) }, '发布新稿…') : null,
           ),
-          consensus.required ? h('div', { className: 'wh-muted', style: { fontSize: '10.5px', lineHeight: 1.55 } },
+          h(AcceptanceConsensusNote, { task }),
+          acceptanceConsensus?.state === 'bound' ? h('div', { className: 'wh-form-note' }, '待验收期间不接受改稿、变更确认要求或新复核；请先撤回或退回修改。') : null,
+          consensus.required && consensusEditable ? h('div', { className: 'wh-muted', style: { fontSize: '10.5px', lineHeight: 1.55 } },
             consensus.ready ? '当前稿已获已接受协作者同意；可提交用户验收。' : (consensus.blocker || '当前稿尚未获得协作者同意。'),
-            ' 协作者使用 review_consensus 对当前稿登记同意/要求修改；新稿不继承旧稿同意，用户不能代替协作者确认。',
+            ' 协作者使用 review_consensus 登记同意/要求修改，须填写实际审阅的 draft_id 和 draft_version；新稿不继承旧稿同意，用户不能代替协作者确认。',
           ) : null,
-          consensus.reviews && consensus.reviews.length ? h('div', { className: 'wh-muted', style: { fontSize: '10px', lineHeight: 1.55, marginTop: '3px' } },
-            '当前稿复核：' + consensus.reviews.slice(-3).map((r) => r.reviewerLabel + ' · ' + r.decisionLabel + (r.comment ? '（' + r.comment.slice(0, 80) + '）' : '')).join('；'),
+          task.status !== 'review' && task.result?.consensusBinding?.required ? h(ConsensusBindingText, { binding: task.result.consensusBinding }) : null,
+          consensusHistory.length ? h('details', { className: 'wh-evidence-history' },
+            h('summary', {}, '历史提交的共识稿（' + consensusHistory.length + '）'),
+            consensusHistory.map((item) => h(ConsensusBindingText, { key: item.submissionVersion, binding: item.consensusBinding })),
+          ) : null,
+          consensusEditable && consensus.reviews && consensus.reviews.length ? h('div', { className: 'wh-muted', style: { fontSize: '10px', lineHeight: 1.55, marginTop: '3px' } },
+            '当前稿复核：' + consensus.reviews.slice(-3).map((r) => r.reviewerLabel + ' · ' + r.decisionLabel
+              + (!r.explicitDraft && r.decision === 'agree' ? '（旧记录，待重新确认）' : '')
+              + (r.reviewerStillCollaborator === false ? '（已不在协作者中）' : '')
+              + (r.comment ? '（' + r.comment.slice(0, 80) + '）' : '')).join('；'),
           ) : null,
         ),
         h('div', { className: 'wh-collab-people' },
@@ -5467,7 +5514,9 @@ window.__ModuleLoader__.load({
         addAction('标记失败', () => setDlg({ type: 'fail' }), { danger: true });
         addAction('取消', () => setDlg({ type: 'cancel' }), { danger: true });
       } else if (task.status === 'review') {
-        addAction('验收并归集', () => setDlg({ type: 'accept' }), { primary: true });
+        addAction('验收并归集', () => setDlg({ type: 'accept', taskId: task.id, submissionVersion: displayedSubmissionVersion(task) }), {
+          primary: true, disabled: acceptanceConsensus?.state === 'unverifiable', title: acceptanceConsensus?.blocker,
+        });
         addAction('撤回提交…', () => setDlg({ type: 'withdraw' }));
         addAction('退回修改…', () => setDlg({ type: 'return' }));
         addAction('取消', () => setDlg({ type: 'cancel' }), { danger: true });
@@ -5517,7 +5566,7 @@ window.__ModuleLoader__.load({
           dialog = h(NextStepDialog, { task, act, onClose: closeDlg });
         } else if (dlg.type === 'delivery') {
           dialog = h(DeliveryDialog, { task, act, onClose: closeDlg });
-        } else if (dlg.type === 'new-draft') {
+        } else if (dlg.type === 'new-draft' && consensusEditable) {
           dialog = h(ReasonDialog, {
             title: '发布新稿 · ' + task.id,
             label: '新稿名称',
@@ -5539,12 +5588,16 @@ window.__ModuleLoader__.load({
         } else if (dlg.type === 'submit') {
           dialog = h(SubmitResultModal, { task, act, onClose: closeDlg });
         } else if (dlg.type === 'accept') {
+          const stale = dlg.taskId !== task.id || task.status !== 'review' || dlg.submissionVersion !== displayedSubmissionVersion(task);
           dialog = h(ConfirmDialog, {
             title: '验收并归集 · ' + task.id, confirmLabel: '确认验收并归集', onClose: closeDlg,
-            onConfirm: async () => !!(await act('task.accept', { id: task.id }, '已验收并归集')),
+            confirmDisabled: stale || acceptanceConsensus?.state === 'unverifiable',
+            onConfirm: async () => !!(await act('task.accept', { id: dlg.taskId, expected_submission_version: dlg.submissionVersion }, '已验收并归集')),
           },
-            h('div', { className: 'wh-dialog-text' }, '确认验收任务「' + task.title + '」？'),
-            task.result && task.result.summary ? h('div', { className: 'wh-quote' }, task.result.summary) : null,
+            stale ? h('div', { className: 'wh-form-err' }, '提交已变化，请关闭后重新查看本次提交。')
+              : h('div', { className: 'wh-dialog-text' }, '确认验收任务「' + task.title + '」？'),
+            !stale && task.result && task.result.summary ? h('div', { className: 'wh-quote' }, task.result.summary) : null,
+            !stale ? h(AcceptanceConsensusNote, { task }) : null,
             h(AcceptanceStepsNote, { task }),
             h(IncompleteChecklistNote, { task }),
             h('ul', { className: 'wh-bullets' },
@@ -5569,7 +5622,7 @@ window.__ModuleLoader__.load({
         } else if (dlg.type === 'return') {
           dialog = h(ReasonDialog, {
             title: '退回修改 · ' + task.id, label: '退回原因', placeholder: '哪些地方需要修改？', confirmLabel: '退回修改',
-            intro: '退回后任务回到「进行中」，验收节点回到进行中；上次结果与提交记录保留；已确认的验收步骤勾选将清空。', onClose: closeDlg,
+            intro: '退回后任务回到「进行中」，保留上次提交并清空验收勾选；若需要双方确认，将另开新稿，旧稿同意不继承。', onClose: closeDlg,
             onSubmit: async (v) => !!(await act('task.return', { id: task.id, reason: v.reason }, '已退回修改')),
           });
         } else if (dlg.type === 'reopen') {
@@ -10822,7 +10875,7 @@ window.__ModuleLoader__.load({
             t.status === 'review'
               ? [
                   h('button', { key: 'return', type: 'button', className: 'wh-btn sm ghost', disabled: busy, onClick: () => setModal({ type: 'return', task: t }) }, '退回修改'),
-                  h('button', { key: 'accept', type: 'button', className: 'wh-btn sm primary', disabled: busy, onClick: () => setModal({ type: 'accept', task: t }) }, '验收并归集'),
+                   h('button', { key: 'accept', type: 'button', className: 'wh-btn sm primary', disabled: busy || acceptanceConsensusOf(t)?.state === 'unverifiable', onClick: () => setModal({ type: 'accept', task: t, submissionVersion: displayedSubmissionVersion(t) }) }, '验收并归集'),
                 ]
               : null,
             t.status === 'done' && !t.archivedAt
@@ -10830,6 +10883,7 @@ window.__ModuleLoader__.load({
               : null,
             h('button', { key: 'detail', type: 'button', className: 'wh-btn sm linklike', style: { marginLeft: 'auto' }, onClick: () => jumpTask(t.id) }, '详情 ↗'),
           ),
+          h(AcceptanceConsensusNote, { task: t }),
         );
       };
 
@@ -10865,17 +10919,19 @@ window.__ModuleLoader__.load({
         } else if (modal.type === 'return') {
           modalNode = h(ReasonDialog, {
             title: '退回修改 · ' + mt.id, label: '退回原因', placeholder: '哪些地方需要修改？', confirmLabel: '退回修改',
-            intro: '退回后任务回到「进行中」，上次结果保留；执行者修改后可重新提交。',
+            intro: '退回后任务回到「进行中」，保留上次提交并清空验收勾选；若需要双方确认，将另开新稿，旧稿同意不继承。',
             onClose: closeModal,
             onSubmit: async (v) => !!(await act('task.return', { id: mt.id, reason: v.reason }, '已退回修改')),
           });
         } else if (modal.type === 'accept') {
           modalNode = h(ConfirmDialog, {
             title: '验收并归集 · ' + mt.id, confirmLabel: '确认验收并归集', onClose: closeModal,
-            onConfirm: async () => !!(await act('task.accept', { id: mt.id }, '已验收并归集')),
+            confirmDisabled: acceptanceConsensusOf(mt)?.state === 'unverifiable',
+            onConfirm: async () => !!(await act('task.accept', { id: mt.id, expected_submission_version: modal.submissionVersion }, '已验收并归集')),
           },
             h('div', { className: 'wh-dialog-text' }, '确认验收任务「' + mt.title + '」？'),
             mt.result && mt.result.summary ? h('div', { className: 'wh-quote' }, mt.result.summary) : null,
+            h(AcceptanceConsensusNote, { task: mt }),
             h(AcceptanceStepsNote, { task: mt }),
             h(IncompleteChecklistNote, { task: mt }),
             h('ul', { className: 'wh-bullets' },
