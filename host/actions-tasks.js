@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import * as store from './store.js';
-import { normalizeSharedNoteFormat } from './note-format.js';
+import { normalizeSharedNoteFormat, noteText } from './note-format.js';
 import {
   TASK_TYPES,
   TASK_TYPE_KEYS,
@@ -1288,8 +1288,6 @@ export function installTaskActions(HubService) {
         changed.push(note.id);
       }
       if (changed.length > 0) {
-        task.lastProgressAt = now;
-        task.updatedAt = now;
         if (typeof this.refreshTaskMemoryFromNotes === 'function') this.refreshTaskMemoryFromNotes(state, task);
         this.log(state, c, {
           type: 'task',
@@ -1297,7 +1295,7 @@ export function installTaskActions(HubService) {
           level: 'key',
           label: '任务 · 笔记格式',
           title: `${task.id} 整理共享笔记格式：${changed.join('、')}`,
-          description: '按 T-58 统一规范整理既有共享笔记的标题层级与编号（仅格式，不改语义）；已刷新任务记忆，原始措辞与结论保持不变。',
+          description: '仅对可安全识别的结构整理共享笔记，不改原始措辞与结论；如有派生任务记忆则同步刷新。',
           taskId: task.id,
           requirementId: task.requirementId || undefined,
         });
@@ -1374,7 +1372,7 @@ export function installTaskActions(HubService) {
       if (!['assigned', 'in_progress', 'blocked', 'review'].includes(task.status)) {
         throw new HubError(`任务当前为「${TASK_STATUS_LABELS[task.status]}」，不能回传复核报告。`, 'task/invalid-state', 400);
       }
-      const content = clean(p.report ?? p.content);
+      const content = noteText(p.report ?? p.content);
       if (!content) throw new HubError('回传报告内容不能为空（report）', 'task/report-required', 400);
       if (content.length > 8000) throw new HubError('回传报告过长（最多 8000 字）', 'task/report-too-long', 400);
       const agentId = c.agent?.id || null;
@@ -1759,7 +1757,7 @@ export function installTaskActions(HubService) {
       if (task.status !== 'in_progress') {
         throw new HubError(`任务当前是「${TASK_STATUS_LABELS[task.status]}」，请先接取并进入进行中再提交结果。`, 'task/invalid-state', 400);
       }
-      const summary = clean(p.result_summary ?? p.summary);
+      const summary = noteText(p.result_summary ?? p.summary);
       if (!summary) throw new HubError('提交结果需要填写摘要（result_summary）', 'task/result-required', 400);
       const consensus = this.taskConsensusInfo(task);
       if (consensus.required && !consensus.ready) {
@@ -1781,10 +1779,10 @@ export function installTaskActions(HubService) {
       const result = {
         summary,
         keyPoints: clean(p.result_key_points ?? p.result_keypoints ?? p.result_keyPoints),
-        changes: clean(p.result_changes),
-        tests: clean(p.result_tests),
-        risks: clean(p.result_risks),
-        nextSteps: clean(p.result_next),
+        changes: noteText(p.result_changes),
+        tests: noteText(p.result_tests),
+        risks: noteText(p.result_risks),
+        nextSteps: noteText(p.result_next),
         submittedAt: now,
         submissionVersion,
         submittedBySessionId: c.agent?.id || c.sessionId || task.executor?.sessionId || null,

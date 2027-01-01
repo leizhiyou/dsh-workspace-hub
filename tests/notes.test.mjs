@@ -6,7 +6,8 @@ const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wh-notes-'));
 process.env.DSH_HOME = tempRoot;
 
 const store = await import('../host/store.js');
-const { splitReadableItems } = await import('../host/constants.js');
+const { splitReadableItems } = await import('../host/note-format.js');
+const { TASK_NOTE_SOURCES, TASK_NOTE_VISIBILITIES } = await import('../host/constants.js');
 const { HubService } = await import('../host/service.js');
 const { installSharedActions } = await import('../host/actions-shared.js');
 const { installRequirementActions } = await import('../host/actions-requirements.js');
@@ -153,10 +154,10 @@ const expectedFallback = [
   '',
   '## 交接',
   '1. 改动',
-  '   1.1 修改了导出模块',
+  '   1.1 修改了导出模块；',
   '   1.2 补充回滚脚本。',
   '2. 验证',
-  '   2.1 tests pass',
+  '   2.1 tests pass；',
   '   2.2 手工验证通过。',
   '3. 风险',
   '   3.1 无已知风险',
@@ -167,7 +168,7 @@ check('submitting without a visible shared note creates a structured result-and-
   && fallback.content === expectedFallback, fallback && fallback.content);
 const splitProtected = splitReadableItems('处理（保留；括号内的分号）并继续；查看 `a；b` 代码；done. 收尾。');
 check('readable item splitting keeps clauses inside parentheses/inline code and splits independent sentences', splitProtected.length === 3
-  && splitProtected[0] === '处理（保留；括号内的分号）并继续' && splitProtected[1] === '查看 `a；b` 代码' && splitProtected[2] === 'done. 收尾。', splitProtected);
+  && splitProtected[0] === '处理（保留；括号内的分号）并继续；' && splitProtected[1] === '查看 `a；b` 代码；' && splitProtected[2] === 'done. 收尾。', splitProtected);
 const nestedHandoff = service.buildFallbackSharedNoteContent({
   summary: '完成界面与权限调整。\n补充回归测试。',
   changes: '改动：client.js（结构展示；窄屏返回）；host/service.js（权限过滤）；README.md、docs/DETAIL.md。旧数据未改写。',
@@ -176,11 +177,11 @@ const nestedHandoff = service.buildFallbackSharedNoteContent({
   nextSteps: '请复核共享笔记与结果区。',
 });
 check('fallback handoff follows T-47 style: flat result plus numbered categories with 1.x details',
-  nestedHandoff.includes('## 交接\n1. 改动\n   1.1 client.js（结构展示；窄屏返回）\n   1.2 host/service.js（权限过滤）\n   1.3 README.md、docs/DETAIL.md。\n   1.4 旧数据未改写。\n2. 验证\n   2.1 13 个套件通过。\n   2.2 client.test.mjs 新增逐句断言。\n3. 风险\n   3.1 未做手工界面走查。\n4. 下一步\n   4.1 请复核共享笔记与结果区。'), nestedHandoff);
+  nestedHandoff.includes('## 交接\n1. 改动\n   1.1 client.js（结构展示；窄屏返回）；\n   1.2 host/service.js（权限过滤）；\n   1.3 README.md、docs/DETAIL.md。\n   1.4 旧数据未改写。\n2. 验证\n   2.1 13 个套件通过。\n   2.2 client.test.mjs 新增逐句断言。\n3. 风险\n   3.1 未做手工界面走查。\n4. 下一步\n   4.1 请复核共享笔记与结果区。'), nestedHandoff);
 check('the fallback is logged as an automatic note event', current.events.some((e) => e.action === 'note-fallback' && e.taskId === t2));
 check('task memory uses the confirmed labelled sections with one point per line', tm2.content.startsWith('## 结果\n1. 完成任务并验证了主流程。\n2. 补充了交接说明。')
-  && tm2.content.includes('## 改动\n1. 修改了导出模块\n2. 补充回滚脚本。')
-  && tm2.content.includes('## 验证\n1. tests pass\n2. 手工验证通过。')
+  && tm2.content.includes('## 改动\n1. 修改了导出模块；\n2. 补充回滚脚本。')
+  && tm2.content.includes('## 验证\n1. tests pass；\n2. 手工验证通过。')
   && tm2.content.includes('## 遗留\n1. 风险：无已知风险\n2. 下一步：上线后观察一次')
   && tm2.content.includes('## 协作笔记'), tm2.content);
 check('task memory gains a 协作笔记 section containing the fallback but not the pending note', Boolean(tm2) && tm2.content.includes('## 协作笔记') && tm2.content.includes(fallback.id) && tm2.content.includes('完成任务并验证了主流程')
@@ -293,20 +294,116 @@ check('T-47 the user UI snapshot still includes all shared notes and review meta
   && fullForUser.state.taskNotes.find((n) => n.id === hidden5.note.id)?.visibility === 'hidden',
   fullForUser.state.taskNotes.filter((n) => n.taskId === t5).map((n) => ({ id: n.id, visibility: n.visibility })));
 
-const legacyReformatTask = await makeTask('T-58 旧笔记格式整理');
+// ---------------------------------------------------------------- T-63: physical writes by all seven sources and derived task memory
+const fidelityTask = await makeTask('T-63 七种来源正文保真');
+await addCollaborators(fidelityTask);
+await call('task.set_delivery', { task_id: fidelityTask, delivery_mode: 'task_delivery', allowed_actions: ['post_report'] });
+const add = async (content, agent = null) => (await call('task.add_note', { task_id: fidelityTask, content }, agent)).note;
+const titleOnly = '## 2026 年发布决定；保留标题';
+const userText = '    2026 年与 3.14 记录\n    # 保留首行缩进  ';
+const collabText = '## 复核原题\n\n### 验证\n- 引用「甲；乙。」和（原记录 [3.14]）不拆。';
+const expectedCollab = '## 复核原题\n\n## 验证\n1. 引用「甲；乙。」和（原记录 [3.14]）不拆。';
+const aiTextNote = await add(titleOnly, agent1);
+const userTextNote = await add(userText);
+const collabTextNote = await add(collabText, agent2);
+const privateText = '本轮概要\n1. 2026 年度记录。\n\n关键点\n1. 3.14 是小数，不是编号。';
+const privateSource = (await call('session.add_memory', { title: 'T-63 私记', kind: 'summary', content: privateText }, agent1)).memory;
+const sharedTextNote = (await call('session.share_memory', { task_id: fidelityTask, id: privateSource.id, needs_confirmation: true }, agent1)).note;
+const expectedShared = privateText.replace(/^(本轮概要|关键点)$/gm, '## $1');
+const reportText = '\r\n## 会话回传\r\n```md\r\n### 伪标题\r\n1. 日期 2026  \r\n```\r\n';
+const reportTextNote = (await call('task.deliver_report', { task_id: fidelityTask, report: reportText }, agent2)).note;
+const transcribedText = '## 转录正文\n2026 年完成。\n   3.14 是实测值；查看 [来源?](https://example.test/?x=1)';
+const transcribedTextNote = (await call('task.deliver_report', { task_id: fidelityTask, report: transcribedText,
+  reported_session_id: agent2.id, reported_from_label: '原报告会话' })).note;
+await submit(fidelityTask);
+let fidelityState = await store.loadState(W.id);
+const memoryBeforeReview = fidelityState.taskMemories.find((m) => m.taskId === fidelityTask);
+check('T-63 pending private share is excluded from derived memory before review',
+  !memoryBeforeReview.details.sharedNoteIds.includes(sharedTextNote.id) && !memoryBeforeReview.content.includes('2026 年度记录。'));
+await call('task.confirm_note', { task_id: fidelityTask, note_id: sharedTextNote.id });
+fidelityState = await store.loadState(W.id);
+const fidelityMemory = fidelityState.taskMemories.find((m) => m.taskId === fidelityTask);
+const sourceCases = [
+  [aiTextNote, 'ai', '执行者', titleOnly],
+  [userTextNote, 'user', '用户', userText],
+  [collabTextNote, 'collaborator', '协作者', expectedCollab],
+  [sharedTextNote, 'shared-memory', '执行者', expectedShared],
+  [reportTextNote, 'collaborator-report', '协作者', reportText],
+  [transcribedTextNote, 'manual-transcription', '用户', transcribedText],
+];
+for (const [written, source, role, expected] of sourceCases) {
+  const disk = fidelityState.taskNotes.find((n) => n.id === written.id);
+  const visibility = source === 'shared-memory' ? 'confirmed' : 'visible';
+  const header = `### ${written.id} · ${role} · ${TASK_NOTE_SOURCES[source]} · ${TASK_NOTE_VISIBILITIES[visibility]}`;
+  check(`T-63 ${source} survives actual storage and task-memory aggregation`,
+    written.content === expected && disk.content === expected && disk.source === source && disk.visibility === visibility
+    && fidelityMemory.details.sharedNoteIds.includes(disk.id) && fidelityMemory.content.includes(`${header}\n${expected}`), { written, disk });
+}
+const transcriptionRecord = fidelityState.taskNotes.find((n) => n.id === transcribedTextNote.id);
+check('T-63 sharing preserves the original private note and transcription retains its provenance/audit',
+  fidelityState.sessionMemories.find((m) => m.id === privateSource.id).content === privateText
+  && transcriptionRecord.reportedFromSessionId === agent2.id && transcriptionRecord.reportedFromLabel === '原报告会话' && Boolean(transcriptionRecord.transcribedByLabel)
+  && [transcribedTextNote.id, reportTextNote.id].every((id) => fidelityState.events.some((e) => e.taskId === fidelityTask && e.noteId === id && e.action === 'report-delivered')));
+await expectError('T-63 blank nonempty payloads still reject before storage', () => add(' \t\n', agent1), 'task-note/content-required');
+await expectError('T-63 the report length bound still rejects oversized input',
+  () => call('task.deliver_report', { task_id: fidelityTask, report: 'a'.repeat(8001) }, agent2), 'task/report-too-long');
+await expectError('T-63 the normal note length bound remains 8000', () => add('a'.repeat(8001), agent1), 'task-note/too-long');
+
+const fallbackTask = await makeTask('T-63 提交兜底正文保真');
+const resultSummary = '2026 年发布；3.14 为目标值。';
+const resultCode = '    # 原代码\n    1. 不是列表  ';
+const resultTitle = '## 保留 2026 年测试标题';
+const resultQuote = '写明「甲；乙。」与（样本 [3.14]），查看 [来源](https://example.test/?x=1)。';
+await call('task.submit', { id: fallbackTask, result_summary: resultSummary, result_changes: resultCode,
+  result_tests: resultTitle, result_risks: resultQuote }, agent1);
+const fallbackState = await store.loadState(W.id);
+const sourceFallback = fallbackState.taskNotes.find((n) => n.taskId === fallbackTask && n.source === 'submit-fallback');
+const fallbackMemory = fallbackState.taskMemories.find((m) => m.taskId === fallbackTask);
+check('T-63 submit-fallback preserves numeric prose, indented code, titles and linked quotes through storage and task memory',
+  sourceFallback.visibility === 'visible' && sourceFallback.auto && sourceFallback.content.includes('1. 2026 年发布；\n2. 3.14 为目标值。')
+  && [resultCode, resultTitle, resultQuote].every((text) => sourceFallback.content.includes(text))
+  && fallbackMemory.content.includes(`### ${sourceFallback.id} · 执行者 · 提交兜底 · 可见\n${sourceFallback.content}`)
+  && fallbackMemory.details.sharedNoteIds.includes(sourceFallback.id)
+  && fallbackState.events.some((e) => e.taskId === fallbackTask && e.action === 'note-fallback' && e.description.includes(sourceFallback.id)), sourceFallback);
+
+// ---------------------------------------------------------------- T-63: old-note read projection and explicit idempotent reformat
+const legacyReformatTask = await makeTask('T-63 旧笔记格式整理');
 const legacyFormattedNote = await call('task.add_note', { task_id: legacyReformatTask, content: '## 旧笔记\n1. 第一点。' }, agent1);
+const complexNote = (await call('task.add_note', { task_id: legacyReformatTask, content: '## 复杂段落\n   3.14 不是列表' }, agent1)).note;
+const pendingNoteLegacy = (await call('task.add_note', { task_id: legacyReformatTask, content: '## 仅审核者可见\n1. T63-PENDING', needs_confirmation: true }, agent1)).note;
+await submit(legacyReformatTask);
 const legacyRawState = await store.loadState(W.id);
 const legacyRawNote = legacyRawState.taskNotes.find((n) => n.id === legacyFormattedNote.note.id);
-legacyRawNote.content = ['## 旧笔记', '### 交付范围', '1. 第一点。', '2. 第二点。', '### 验证', '1. 结果通过。'].join('\n');
+const legacyRaw = ['## 旧笔记 2026', '### 交付范围', '1. 第一点。', '2. 第二点。', '### 验证', '1. 结果通过。'].join('\n');
+const safeLegacy = legacyRaw.replace(/^### /gm, '## ');
+legacyRawNote.content = legacyRaw;
 await store.saveState(legacyRawState);
+const projectedNotes = (await service.getFullState(W.id)).state.taskNotes.filter((n) => n.taskId === legacyReformatTask);
+check('T-63 user display applies the same safe format to a legacy note without writing it back',
+  projectedNotes.find((n) => n.id === legacyRawNote.id).content === safeLegacy
+  && projectedNotes.find((n) => n.id === complexNote.id).content === complexNote.content
+  && (await store.loadState(W.id)).taskNotes.find((n) => n.id === legacyRawNote.id).content === legacyRaw);
 const reformatted = await call('task.reformat_notes', { task_id: legacyReformatTask }, agent1);
 const reformattedState = await store.loadState(W.id);
 const reformattedNote = reformattedState.taskNotes.find((n) => n.id === legacyFormattedNote.note.id);
-check('T-58 reformat_notes rewrites legacy H3-format notes to T-47/T-49/T-50 H2 groups with numbered points and audits the change',
-  reformatted.changed.includes(legacyFormattedNote.note.id)
-  && reformattedNote.content === ['## 交付范围', '1. 第一点。', '2. 第二点。', '', '## 验证', '1. 结果通过。'].join('\n')
+const reformattedMemory = reformattedState.taskMemories.find((m) => m.taskId === legacyReformatTask);
+check('T-63 explicit reformat keeps the legacy title, refreshes the derived memory, and logs one formatting event',
+  reformatted.changed.length === 1 && reformatted.changed[0] === legacyRawNote.id
+  && reformattedNote.content === safeLegacy && reformattedNote.source === legacyRawNote.source && reformattedNote.visibility === legacyRawNote.visibility
+  && reformattedMemory.content.includes(safeLegacy) && reformattedMemory.content.includes(complexNote.content)
+  && !reformattedMemory.content.includes('T63-PENDING') && !reformattedMemory.details.sharedNoteIds.includes(pendingNoteLegacy.id)
   && reformattedState.events.some((e) => e.taskId === legacyReformatTask && e.action === 'notes-formatted'),
   reformattedNote.content);
+const repeat = await call('task.reformat_notes', { task_id: legacyReformatTask, note_id: legacyRawNote.id });
+const repeatedState = await store.loadState(W.id);
+const oldTask = legacyRawState.tasks.find((t) => t.id === legacyReformatTask);
+const repeatedTask = repeatedState.tasks.find((t) => t.id === legacyReformatTask);
+check('T-63 repeated reformat is a no-op with unchanged note metadata, memory, task status and business time',
+  repeat.changed.length === 0 && repeat.unchangedCount === 1
+  && repeatedState.events.filter((e) => e.taskId === legacyReformatTask && e.action === 'notes-formatted').length === 1
+  && JSON.stringify(repeatedState.taskNotes.find((n) => n.id === reformattedNote.id)) === JSON.stringify(reformattedNote)
+  && JSON.stringify(repeatedState.taskMemories.find((m) => m.taskId === legacyReformatTask)) === JSON.stringify(reformattedMemory)
+  && repeatedTask.status === oldTask.status && repeatedTask.lastProgressAt === oldTask.lastProgressAt && repeatedTask.updatedAt === oldTask.updatedAt);
 await expectError('reformat_notes rejects an unrelated session', () => call('task.reformat_notes', { task_id: legacyReformatTask }, agent2), 'task/not-executor');
 
 console.log(JSON.stringify({ passed, failed, tempRoot }));

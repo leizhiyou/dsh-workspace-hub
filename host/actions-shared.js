@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as store from './store.js';
+import { normalizeSharedNoteFormat, noteText, splitReadableItems } from './note-format.js';
 import {
   TASK_TYPES,
   PROJECT_MEMORY_KINDS,
@@ -12,7 +13,6 @@ import {
   TASK_NOTE_SOURCES,
   taskNoteVisibility,
   taskNoteSource,
-  splitReadableItems,
   HubError,
   nowIso,
   isClosedStatus,
@@ -24,16 +24,12 @@ function cleanName(value) {
   return String(value ?? '').trim();
 }
 
-function clipTextKeepLines(value, max) {
-  const text = String(value ?? '').replace(/\r\n?/g, '\n').trim();
-  return text.length > max ? text.slice(0, max - 1).trimEnd() + '…' : text;
-}
-
-function stripCategoryLabel(items, label) {
-  if (!Array.isArray(items) || items.length === 0) return items;
-  const escaped = String(label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(`^${escaped}[：:]\\s*`);
-  return items.map((item) => String(item || '').replace(pattern, '').trim()).filter(Boolean);
+function resultNoteField(value, label) {
+  const raw = noteText(value);
+  const points = splitReadableItems(raw);
+  // The generated group supplies the label. Never strip a stand-alone title.
+  const prefix = label && new RegExp(`^${label}[：:][ \\t]*(?=\\S)`);
+  return { raw, points: prefix && points ? points.map((point) => point.replace(prefix, '')) : points };
 }
 
 function shortSessionId(value) {
@@ -253,29 +249,36 @@ export function installSharedActions(HubService) {
         sharedNoteIds: sharedNotes.map((note) => note.id),
       };
       const blocks = [];
-      const summaryPoints = splitReadableItems(details.summary);
+      const summary = resultNoteField(details.summary);
       blocks.push('## 结果');
-      if (summaryPoints.length > 0) {
-        blocks.push(...summaryPoints.map((point, index) => `${index + 1}. ${point}`));
+      if (summary.points === null) {
+        blocks.push('', summary.raw);
+      } else if (summary.points.length > 0) {
+        blocks.push(...summary.points.map((point, index) => `${index + 1}. ${point}`));
       } else {
         blocks.push('1. 未填写结果摘要。');
       }
       for (const [label, value] of [['改动', details.changes], ['验证', details.tests]]) {
-        const points = stripCategoryLabel(splitReadableItems(value), label);
-        if (points.length === 0) continue;
-        blocks.push('', `## ${label}`, ...points.map((point, index) => `${index + 1}. ${point}`));
+        const { raw, points } = resultNoteField(value, label);
+        if (!raw) continue;
+        blocks.push('', `## ${label}`, ...(points ? points.map((point, index) => `${index + 1}. ${point}`) : ['', raw]));
       }
       const leftoverPoints = [];
-      for (const point of stripCategoryLabel(splitReadableItems(details.risks), '风险')) leftoverPoints.push(`风险：${point}`);
-      for (const point of stripCategoryLabel(splitReadableItems(details.nextSteps), '下一步')) leftoverPoints.push(`下一步：${point}`);
-      if (leftoverPoints.length > 0) {
+      const leftoverBlocks = [];
+      for (const [label, value] of [['风险', details.risks], ['下一步', details.nextSteps]]) {
+        const { points, raw } = resultNoteField(value, label);
+        if (points) for (const point of points) leftoverPoints.push(`${label}：${point}`);
+        else leftoverBlocks.push('', `### ${label}`, '', raw);
+      }
+      if (leftoverPoints.length > 0 || leftoverBlocks.length > 0) {
         blocks.push('', '## 遗留', ...leftoverPoints.map((point, index) => `${index + 1}. ${point}`));
+        blocks.push(...leftoverBlocks);
       }
       const noteBlocks = sharedNotes.map((note) => {
         const who = note.authorRole === 'executor' ? '执行者' : note.authorRole === 'collaborator' ? '协作者' : note.authorRole === 'user' ? '用户' : '系统';
         const source = TASK_NOTE_SOURCES[taskNoteSource(note)] || taskNoteSource(note);
         const visibility = TASK_NOTE_VISIBILITIES[taskNoteVisibility(note)] || taskNoteVisibility(note);
-        return `### ${note.id} · ${who} · ${source} · ${visibility}\n${String(note.content || '').trim()}`;
+        return `### ${note.id} · ${who} · ${source} · ${visibility}\n${normalizeSharedNoteFormat(note.content)}`;
       });
       if (noteBlocks.length > 0) {
         blocks.push('', '## 协作笔记', '');
@@ -309,27 +312,27 @@ export function installSharedActions(HubService) {
 
     buildFallbackSharedNoteContent(result) {
       const r = result || {};
-      const summaryItems = splitReadableItems(clipTextKeepLines(r.summary, 1600));
+      const summary = resultNoteField(r.summary);
       const lines = ['## 结果'];
-      if (summaryItems.length > 0) {
-        lines.push(...summaryItems.map((item, index) => `${index + 1}. ${item}`));
+      if (summary.points === null) {
+        lines.push('', summary.raw);
+      } else if (summary.points.length > 0) {
+        lines.push(...summary.points.map((item, index) => `${index + 1}. ${item}`));
       } else {
         lines.push('1. 未填写结果摘要。');
       }
       const groups = [
-        ['改动', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.changes, 800)), '改动')],
-        ['验证', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.tests, 800)), '验证')],
-        ['风险', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.risks, 800)), '风险')],
-        ['下一步', stripCategoryLabel(splitReadableItems(clipTextKeepLines(r.nextSteps, 800)), '下一步')],
-      ].filter(([, items]) => items.length > 0);
+        ['改动', r.changes], ['验证', r.tests], ['风险', r.risks], ['下一步', r.nextSteps],
+      ].map(([label, value]) => ({ label, ...resultNoteField(value, label) })).filter(({ raw }) => raw);
       lines.push('', '## 交接');
       if (groups.length === 0) {
-        lines.push('1. 无额外交接说明；请查看任务结果。');
+        lines.push('1. 无额外交接说明，请查看任务结果。');
       } else {
-        groups.forEach(([label, items], index) => {
+        groups.forEach(({ label, points, raw }, index) => {
           const top = index + 1;
           lines.push(`${top}. ${label}`);
-          items.forEach((item, sub) => lines.push(`   ${top}.${sub + 1} ${item}`));
+          if (points) points.forEach((item, sub) => lines.push(`   ${top}.${sub + 1} ${item}`));
+          else lines.push('', raw, '');
         });
       }
       return lines.join('\n');

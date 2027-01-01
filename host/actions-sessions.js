@@ -1,5 +1,5 @@
 import * as store from './store.js';
-import { normalizeSharedNoteFormat } from './note-format.js';
+import { normalizeSharedNoteFormat, noteText } from './note-format.js';
 import crypto from 'node:crypto';
 import {
   SESSION_MEMORY_KINDS,
@@ -1067,7 +1067,7 @@ export function installSessionActions(HubService) {
       if (c.agent) await this.sessionInWorkspace(c, sid);
       else await this.sessionInWorkspace(c, sid);
       const state = c.state;
-      const content = clean(p.content);
+      const content = noteText(p.content);
       if (!content) throw new HubError('会话记忆内容不能为空', 'session-memory/content-required', 400);
       if (content.length > 8000) throw new HubError('会话记忆内容过长（最多 8000 字）', 'session-memory/too-long', 400);
       const kind = clean(p.kind).toLowerCase() || 'note';
@@ -1257,7 +1257,7 @@ export function installSessionActions(HubService) {
       const p = c.payload;
       const task = this.requireTask(state, p.task_id || p.id);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
-      const content = clean(p.content);
+      const content = noteText(p.content);
       if (!content) throw new HubError('共享笔记内容不能为空', 'task-note/content-required', 400);
       if (content.length > 8000) throw new HubError('共享笔记内容过长（最多 8000 字）', 'task-note/too-long', 400);
       let sid = c.agent?.id || clean(p.session_id) || '';
