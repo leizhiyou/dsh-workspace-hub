@@ -152,8 +152,27 @@ test('current delivery and historical result/evidence are visibly different acro
     const evidence = text(api.AutomationEvidenceSection({ task, onAddLate() {} }));
     assert.match(evidence, /历史验证.*提交时的证据.*旧版证据/);
     assert.doesNotMatch(evidence, /绑定当前提交|补录验证证据…/);
-    if (status !== 'in_progress') assert.equal(find(noCurrent, (n) => n.type?.name === 'VersionedArtifacts'), undefined);
+    const artifacts = find(noCurrent, (n) => n.type?.name === 'VersionedArtifacts');
+    if (status === 'in_progress' || status === 'blocked') {
+      assert.equal(artifacts?.props.view, 'draft');
+      assert.equal(artifacts?.props.writable, status === 'in_progress');
+    } else {
+      assert.equal(artifacts, undefined);
+    }
   }
+});
+
+test('a blocked task shows its reason and the authorized draft area, without assuming a current submission', () => {
+  const { api } = client();
+  const task = { ...review, status: 'blocked', blocked: { reason: '等待样本文件确认' } };
+  const delivery = api.TaskDeliverySection({ task, workspaceId });
+  assert.match(text(delivery), /阻塞原因.*等待样本文件确认/);
+  const artifacts = find(delivery, (node) => node.type?.name === 'VersionedArtifacts');
+  assert.equal(artifacts?.props.view, 'draft');
+  assert.equal(artifacts?.props.writable, false);
+  assert.doesNotMatch(text(delivery), /本稿结果摘要|核对验收步骤/);
+  assert.equal(find(api.TaskDeliverySection({ task: { ...task, archivedAt: 'archived' }, workspaceId }),
+    (node) => node.type?.name === 'VersionedArtifacts'), undefined);
 });
 
 test('done shows only a matching explicit user receipt and never derives one from completedAt', () => {
@@ -221,10 +240,37 @@ test('optional disclosure and artifact selection match the Host shape, not deplo
   assert.match(api.taskActionSuccessMessage('task.accept', '已验收并归集', { warnings: ['清理未完成'] }), /已验收并归集.*已保存.*清理未完成/s);
 });
 
+test('absent, partial and legacy submitted disclosure states show what is not recorded', () => {
+  const { api } = client();
+  const missing = text(api.TaskDeliverySection({ task: review, workspaceId }));
+  assert.match(missing, /未交付\s+未记录.*未验证\s+未记录.*发布情况未记录/);
+  assert.doesNotMatch(missing, /未部署 \/ 发布|已声明部署 \/ 发布/);
+
+  const partial = text(api.ResultFields({ result: { ...review.result, deliveryDisclosure: { notDelivered: '不含外部报表' } }, task: review }));
+  assert.match(partial, /未交付\s+不含外部报表.*未验证\s+未记录.*发布情况未记录/);
+  assert.doesNotMatch(partial, /未交付\s+未记录/);
+
+  const declared = text(api.ResultFields({ result: { ...review.result, deliveryDisclosure: { releaseDeclaration: 'not_deployed' } }, task: review }));
+  assert.match(declared, /未交付\s+未记录.*未验证\s+未记录.*未部署 \/ 发布.*提交方声明，不是部署证据/);
+  assert.doesNotMatch(declared, /发布情况未记录/);
+
+  const legacy = text(api.ResultFields({ result: { summary: '旧记录，无披露字段' }, task: review, historical: true }));
+  assert.match(legacy, /旧记录，无披露字段.*未交付\s+未记录.*未验证\s+未记录.*发布情况未记录/);
+  const draft = text(api.TaskDeliverySection({ task: { ...review, status: 'in_progress' }, workspaceId }));
+  assert.doesNotMatch(draft, /交付范围与声明|发布情况未记录/);
+});
+
 const draft = { workspaceId, taskId: review.id, view: 'draft' };
 const submitted = { ...draft, view: 'submission', submissionVersion: 3 };
 const item = { id: 'ART-1', name: '审核报告.txt', kind: 'file', draftVersion: 4, size: 3, mediaType: 'text/plain',
   capabilities: { preview: true, download: true, location: true, locate: false, revoke: true } };
+
+test('read-only draft rows keep authorized reads but do not expose draft mutations', () => {
+  const { api, render } = client();
+  const row = render(api.ArtifactRow, { item, scope: draft, writable: false });
+  assert.match(text(row), /查看草稿.*下载.*查看位置/);
+  assert.doesNotMatch(text(row), /刷新草稿|移除草稿|随本次提交|撤销访问/);
+});
 
 test('artifact registration and list operations carry only the explicit source, scope and displayed version', async () => {
   const requests = [];

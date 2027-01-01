@@ -3568,13 +3568,14 @@ window.__ModuleLoader__.load({
     }
 
     function ResultDeliveryDisclosure({ disclosure }) {
-      const value = deliveryDisclosureOf(disclosure);
-      if (!value) return null;
+      const value = deliveryDisclosureOf(disclosure) || {};
       return h('div', { className: 'wh-result-block risk' },
         h('h4', {}, '交付范围与声明'),
-        value.notDelivered ? h('div', { className: 'wh-result-text' }, h('b', {}, '未交付'), h(ReadableLines, { text: value.notDelivered })) : null,
-        value.unverified ? h('div', { className: 'wh-result-text' }, h('b', {}, '未验证'), h(ReadableLines, { text: value.unverified })) : null,
-        value.releaseDeclaration ? h('div', { className: 'wh-form-note' }, '部署 / 发布声明：' + RELEASE_DECLARATION_LABELS[value.releaseDeclaration] + '（提交方声明，不是部署证据）。') : null,
+        h('div', { className: 'wh-result-text' }, h('b', {}, '未交付'), h(ReadableLines, { text: value.notDelivered || '未记录' })),
+        h('div', { className: 'wh-result-text' }, h('b', {}, '未验证'), h(ReadableLines, { text: value.unverified || '未记录' })),
+        h('div', { className: 'wh-form-note' }, value.releaseDeclaration
+          ? '部署 / 发布声明：' + RELEASE_DECLARATION_LABELS[value.releaseDeclaration] + '（提交方声明，不是部署证据）。'
+          : '发布情况未记录。'),
       );
     }
 
@@ -3647,6 +3648,7 @@ window.__ModuleLoader__.load({
       const version = submissionVersionOf(result);
       const review = task.status === 'review' && !task.archivedAt;
       const draftWritable = task.status === 'in_progress' && !task.archivedAt;
+      const blockedDraft = task.status === 'blocked' && !task.archivedAt;
       const remaining = acceptanceReminderInfo(task).remaining;
       const link = (id, text) => h('button', {
         type: 'button', className: 'wh-btn xs', onClick: () => focusTaskSection(id),
@@ -3679,7 +3681,10 @@ window.__ModuleLoader__.load({
                     : '没有当前提交。上一稿如有保留，见下方历史交付。'),
                 historicalSubmissionsOf(task).length ? h('div', { className: 'wh-delivery-nav' }, link('wh-task-delivery-history', '查看历史交付')) : null,
                 task.status === 'done' ? h(AcceptanceReceipt, { task }) : null,
-                draftWritable ? h(VersionedArtifacts, { workspaceId, taskId: task.id, view: 'draft', writable: true, busy }) : null,
+                blockedDraft && task.blocked?.reason ? h('div', { className: 'wh-result-block risk' },
+                  h('b', {}, '阻塞原因'), h(ReadableLines, { text: task.blocked.reason })) : null,
+                blockedDraft ? h('div', { className: 'wh-form-note' }, '阻塞期间可查看已登记草稿，解除阻塞后可以编辑。') : null,
+                draftWritable || blockedDraft ? h(VersionedArtifacts, { workspaceId, taskId: task.id, view: 'draft', writable: draftWritable, busy }) : null,
               ),
         ),
       );
@@ -3977,9 +3982,9 @@ window.__ModuleLoader__.load({
             if (data.located !== true) throw new Error('未确认定位');
             setLocated(true);
           })) : null,
-           draft && (writable || refreshDrafts) ? button('刷新草稿', () => send('refresh', () => onChanged('草稿已刷新，请按新版本核对和选择。'))) : null,
+          draft && (writable || refreshDrafts) ? button('刷新草稿', () => send('refresh', () => onChanged('草稿已刷新，请按新版本核对和选择。'))) : null,
           draft && writable ? button('移除草稿…', () => setConfirmation('remove')) : null,
-          !onToggle && capabilities.revoke === true ? button('撤销访问…', () => setConfirmation('revoke')) : null,
+          !onToggle && capabilities.revoke === true && (!draft || writable) ? button('撤销访问…', () => setConfirmation('revoke')) : null,
         ),
         !previewKind && canDownload ? h('div', { className: 'wh-muted' }, '不提供页面预览，可下载此版本查看。') : null,
         location ? h(ArtifactLocation, { text: location }) : null,
