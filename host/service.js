@@ -496,7 +496,7 @@ export class HubService {
             result.task.progress = this.taskProgressInfo(state, current);
           }
         }
-        await store.saveState(state, c.artifactWrite, requireManaged);
+        if (!c.skipStateSave) await store.saveState(state, c.artifactWrite, requireManaged);
       } catch (error) {
         if (error instanceof HubError) throw error;
         throw new HubError(error?.message || String(error), 'hub/action-failed', 500);

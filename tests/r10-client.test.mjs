@@ -172,6 +172,20 @@ test('old independent and user receipts are displayed with their own drafts, not
   assert.doesNotMatch(text(article(1)), /独立评审回执/);
 });
 
+test('a genuine unversioned user signature stays visible in history without being assigned to a draft', () => {
+  const { api } = client();
+  const legacyReceipt = { source: 'user', actorLabel: '旧用户签收', submissionVersion: null, at };
+  const reopened = { ...review, status: 'in_progress', acceptanceReceipt: legacyReceipt,
+    result: { summary: '旧提交正文' } };
+  const history = api.SubmissionHistorySection({ task: reopened, workspaceId });
+  assert.match(text(history), /历史用户签收 · 原稿次未记录.*无法确认它对应下方哪一稿.*旧用户签收/);
+  assert.doesNotMatch(text(find(history, (node) => node.type === 'article')), /旧用户签收/);
+  const submittedAgain = { ...review, evidenceHistory: [{ submissionVersion: 1 }], acceptanceReceipt: legacyReceipt };
+  assert.equal(api.userReceiptOfSubmission(submittedAgain, submittedAgain.evidenceHistory[0]), null);
+  assert.match(text(api.SubmissionHistorySection({ task: submittedAgain, workspaceId })), /历史用户签收.*旧用户签收/);
+  assert.equal(api.historicalUserReceiptsWithoutVersion({ ...reopened, status: 'done' }).length, 0);
+});
+
 test('policy payload carries the exact version and copies scope, criteria and the valid empty reviewer pool', () => {
   const { api } = client();
   const draft = structuredClone(enabledPolicy);
@@ -315,24 +329,24 @@ test('checking scope and cancelling cannot write; a changed reviewed scope must 
   assert.doesNotMatch(text(ui.view()), /未圈定的需求|未授权评审人/);
   assert.deepEqual(writes(), []);
   click(ui.view(), /^取消确认$/);
-  assert.equal(button(ui.view(), /^确认启用$/), undefined);
+  assert.equal(button(ui.view(), /^确认保存新版本$/), undefined);
   assert.deepEqual(writes(), []);
   preview();
   const requirements = ui.props.data.state.requirements;
   ui.props.data.state.requirements = [{ ...requirement, title: '修改后的范围' }, requirements[1]];
   assert.match(text(ui.view()), /核验调研交付/);
   assert.doesNotMatch(text(ui.view()), /修改后的范围/);
-  await click(ui.view(), /^确认启用$/);
+  await click(ui.view(), /^确认保存新版本$/);
   assert.match(text(ui.view()), /所选需求范围已变化/);
   assert.deepEqual(writes(), []);
   preview();
   assert.match(text(ui.view()), /无法核对所选需求的范围版本/);
-  assert.equal(button(ui.view(), /^确认启用$/), undefined);
+  assert.equal(button(ui.view(), /^确认保存新版本$/), undefined);
   shownScope = scopeOf(ui.props.data.state.requirements[0], 'b'.repeat(64));
   await click(ui.view(), /^重读规则$/);
   preview();
   assert.match(text(ui.view()), /修改后的范围/);
-  await click(ui.view(), /^确认启用$/);
+  await click(ui.view(), /^确认保存新版本$/);
   assert.deepEqual(writes(), [{ workspaceId, action: 'set_policy', payload: {
     expected_version: 7, confirm: true, enabled: true, requirement_ids: [requirement.id], types: ['docs', 'research'],
     expected_scopes: [{ id: shownScope.id, token: shownScope.token }],
@@ -350,16 +364,60 @@ test('a policy version conflict re-reads but never retries the write or carries 
     : error(409, 'stale policy'));
   await ui.open();
   click(ui.view(), /^检查规则变更$/);
-  await click(ui.view(), /^确认启用$/);
+  await click(ui.view(), /^确认保存新版本$/);
   await settle();
   const shown = ui.view();
   assert.match(text(shown), /规则或所选范围已变化.*再次确认.*已启用 · 第 8 版/);
-  assert.equal(button(shown, /^确认启用$/), undefined);
+  assert.equal(button(shown, /^确认保存新版本$/), undefined);
   const writes = actionBodies(ui.requests, 'set_policy');
   assert.equal(writes.length, 1);
   assert.equal(writes[0].payload.expected_version, 7);
   assert.deepEqual(ui.requests.map(({ body }) => body.action), ['policy', 'set_policy', 'policy']);
   assert.deepEqual(ui.refreshes, []);
+});
+
+test('a confirmed no-op keeps the current rule and does not claim a new view', async () => {
+  const ui = settings(({ body }) => body.action === 'policy'
+    ? ok({ policy: enabledPolicy, eligibleReviewerIds: [], requirementScopes: [scopeOf(requirement)] })
+    : ok({ policy: enabledPolicy, unchanged: true }));
+  await ui.open();
+  assert.match(text(ui.view()), /相同规则不会换版/);
+  click(ui.view(), /^检查规则变更$/);
+  await click(ui.view(), /^确认保存新版本$/);
+  assert.match(text(ui.view()), /规则未变化，原版本及在途评审保留.*第 7 版/);
+  assert.deepEqual(ui.refreshes, []);
+  assert.equal(actionBodies(ui.requests, 'set_policy').length, 1);
+});
+
+test('manual submission through the page clearly identifies its different path for an admitted task', async () => {
+  const { api, render, requests } = client();
+  const task = { ...opted('eligible'), status: 'in_progress', result: null };
+  const calls = [];
+  const props = { task, workspaceId: '', onClose() {}, act: async (...args) => { calls.push(args); return { ok: true }; } };
+  const view = () => render(api.SubmitResultModal, props);
+  assert.match(text(view()), /在这里提交会进入人工验收.*当前执行会话本人提交.*不涉及发布/);
+  assert.match(text(api.TaskDeliverySection({ task, workspaceId })), /在这里提交会进入人工验收/);
+  assert.equal(button(view(), /^提交结果并进入待验收$/), undefined);
+  const summary = find(view(), (node) => node.type === 'textarea' && node.props['data-autofocus']);
+  summary.props.onChange({ target: { value: '这是人工提交的文本。' } });
+  await click(view(), /^提交给用户验收$/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'task.submit');
+  assert.equal(Object.hasOwn(calls[0][1], 'delegated_review'), false);
+  assert.equal(Object.hasOwn(calls[0][1], 'result_delivery_disclosure'), false);
+  assert.match(calls[0][2], /任务进入人工验收/);
+  assert.deepEqual(requests, []);
+});
+
+test('claiming before any independent criteria confirmation has an explicit warning', () => {
+  const { api } = client();
+  const task = { ...opted('eligible', { reason: 'criteria-unconfirmed' }), status: 'unclaimed' };
+  assert.equal(api.shouldWarnDelegatedClaim(task), true);
+  assert.equal(api.shouldWarnDelegatedClaim({ ...task, delegatedReview: { ...task.delegatedReview, reason: 'criteria-missing' } }), true);
+  assert.equal(api.shouldWarnDelegatedClaim({ ...task, delegatedReview: { ...task.delegatedReview, reason: null } }), false);
+  assert.equal(api.shouldWarnDelegatedClaim({ ...task, status: 'in_progress', startedAt: at }), false);
+  assert.match(source, /shouldWarnDelegatedClaim\(t\) \? setModal\(\{ type: 'claim-manual'/);
+  assert.match(source, /未确认仍认领.*\n.*\n.*\n.*\n.*现在认领开工将走人工验收/);
 });
 
 test('detail can explicitly transfer the same draft to manual without performing acceptance', async () => {

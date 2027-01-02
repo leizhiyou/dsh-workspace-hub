@@ -2827,6 +2827,7 @@ window.__ModuleLoader__.load({
     const DELEGATED_PENDING_STATES = new Set(['queued', 'claimed', 'changes_requested', 'insufficient_evidence']);
     const DELEGATED_TASK_TYPES = ['docs', 'research'];
     const DELEGATED_EVIDENCE_LABEL = Object.freeze({ summary: '提交摘要', tests: '验证证据' });
+    const DELEGATED_SUBMIT_NOTE = '在这里提交会进入人工验收，不会进入独立评审队列。要走委托，请让当前执行会话本人提交，并明确声明不涉及发布。';
 
     function delegatedReviewPresentation(task) {
       const view = task?.delegatedReview;
@@ -2840,6 +2841,16 @@ window.__ModuleLoader__.load({
 
     function delegatedTaskDeclarationAvailable(mode, type, requirementId) {
       return mode === 'create' && DELEGATED_TASK_TYPES.includes(type) && !!requirementId;
+    }
+
+    function shouldWarnDelegatedClaim(task) {
+      return !task?.archivedAt && task?.status === 'unclaimed' && !task.startedAt
+        && task.delegatedReview?.state === 'eligible'
+        && ['criteria-missing', 'criteria-unconfirmed'].includes(task.delegatedReview.reason);
+    }
+
+    function isDelegatedSubmissionCandidate(task) {
+      return task?.status === 'in_progress' && !task.archivedAt && task.delegatedReview?.state === 'eligible';
     }
 
     function delegatedReceiptOfSubmission(submission) {
@@ -2891,6 +2902,18 @@ window.__ModuleLoader__.load({
     function userReceiptOfSubmission(task, submission) {
       return [submission?.acceptanceReceipt, task?.acceptanceReceipt, ...asArray(task?.acceptanceReceiptHistory).slice().reverse()]
         .find((receipt) => userReceiptMatchesSubmission(receipt, submission)) || null;
+    }
+
+    function historicalUserReceiptsWithoutVersion(task) {
+      const current = currentAcceptanceReceiptOf(task);
+      const unique = new Map();
+      for (const receipt of [task?.acceptanceReceipt, ...asArray(task?.acceptanceReceiptHistory).slice().reverse()]) {
+        if (receipt?.source !== 'user' || receipt.submissionVersion !== null || typeof receipt.actorLabel !== 'string' || !receipt.actorLabel.trim()
+          || typeof receipt.at !== 'string' || !Number.isFinite(Date.parse(receipt.at))) continue;
+        if (receipt.actorLabel === current?.actorLabel && receipt.at === current?.at) continue;
+        unique.set(JSON.stringify([receipt.actorLabel, receipt.at]), receipt);
+      }
+      return [...unique.values()];
     }
 
     function acceptanceReminderInfo(task) {
@@ -3854,6 +3877,7 @@ window.__ModuleLoader__.load({
             task.archivedAt ? h(Chip, { tone: 'plain' }, '已归档') : null,
           ),
           h(DelegatedReviewDetails, { task }),
+          isDelegatedSubmissionCandidate(task) ? h('p', { className: 'wh-form-note wh-delegated-copy' }, DELEGATED_SUBMIT_NOTE) : null,
           onForceManual ? h('div', { className: 'wh-delivery-nav' },
             h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: onForceManual }, '转人工验收…')) : null,
           result
@@ -3874,7 +3898,8 @@ window.__ModuleLoader__.load({
                   : task.status === 'blocked'
                     ? '没有当前提交。解除阻塞并进入进行中后可提交结果；历史记录不参与验收。'
                     : '没有当前提交。上一稿如有保留，见下方历史交付。'),
-                historicalSubmissionsOf(task).length ? h('div', { className: 'wh-delivery-nav' }, link('wh-task-delivery-history', '查看历史交付')) : null,
+                 historicalSubmissionsOf(task).length || historicalUserReceiptsWithoutVersion(task).length
+                   ? h('div', { className: 'wh-delivery-nav' }, link('wh-task-delivery-history', '查看历史交付')) : null,
                 task.status === 'done' ? h(AcceptanceReceipt, { task }) : null,
                 blockedDraft && task.blocked?.reason ? h('div', { className: 'wh-result-block risk' },
                   h('b', {}, '阻塞原因'), h(ReadableLines, { text: task.blocked.reason })) : null,
@@ -3895,10 +3920,15 @@ window.__ModuleLoader__.load({
 
     function SubmissionHistorySection({ task, workspaceId, busy }) {
       const items = historicalSubmissionsOf(task);
-      if (!items.length) return null;
+      const unbound = historicalUserReceiptsWithoutVersion(task);
+      if (!items.length && !unbound.length) return null;
       return h('section', { key: 'delivery-history', id: 'wh-task-delivery-history', tabIndex: -1, className: 'wh-sec' },
         h('details', { className: 'wh-evidence-history' },
-          h('summary', {}, '历史交付（' + items.length + '）'),
+          h('summary', {}, items.length ? '历史交付（' + items.length + '）' : '历史签收记录'),
+          unbound.length ? h('div', { className: 'wh-form-note wh-delegated-copy' },
+            h('b', {}, '历史用户签收 · 原稿次未记录'),
+            h('p', {}, '保留原签收，但无法确认它对应下方哪一稿。'),
+            unbound.map((receipt) => h(AcceptanceReceipt, { key: receipt.at + ':' + receipt.actorLabel, historicalReceipt: receipt }))) : null,
           items.map((item, index) => {
             const version = submissionVersionOf(item);
             const delegatedReceipt = delegatedReceiptOfSubmission(item);
@@ -5041,6 +5071,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState('');
       const workingRef = React.useRef(false);
       const scope = { workspaceId, taskId: task.id, view: 'draft' };
+      const manualSubmission = isDelegatedSubmissionCandidate(task);
       const inventory = useArtifactInventory(scope);
       const unavailableSelection = selection.length > 0 && (!inventory.ready || !artifactDraftSelectionMatches(selection, inventory.items));
       const toggleSelection = (item, checked) => setSelection((previous) => {
@@ -5090,7 +5121,8 @@ window.__ModuleLoader__.load({
         setWorking(true);
         setError('');
         try {
-          const res = await act('task.submit', payload, '结果已提交，任务进入「待验收」', (failure) => setError(errText(failure)));
+          const res = await act('task.submit', payload, manualSubmission ? '结果已提交，任务进入人工验收。' : '结果已提交，任务进入「待验收」',
+            (failure) => setError(errText(failure)));
           if (res) onClose();
         } catch (e) {
           setError(errText(e));
@@ -5109,12 +5141,14 @@ window.__ModuleLoader__.load({
           width: 660,
           footer: [
             h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: onClose, disabled: working }, '取消'),
-            h('button', { key: 'ok', type: 'button', className: 'wh-btn primary', onClick: submit, disabled: working || unavailableSelection }, working ? '提交中…' : '提交结果并进入待验收'),
+            h('button', { key: 'ok', type: 'button', className: 'wh-btn primary', onClick: submit, disabled: working || unavailableSelection },
+              working ? '提交中…' : manualSubmission ? '提交给用户验收' : '提交结果并进入待验收'),
           ],
         },
         h(
           'div',
           { className: 'wh-form-grid' },
+          manualSubmission ? h('p', { className: 'span2 wh-form-note wh-delegated-copy' }, DELEGATED_SUBMIT_NOTE) : null,
           h(Field, { label: '结果摘要', required: true, className: 'span2' },
             h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: summary, placeholder: '完成了什么、是否满足验收标准、需要确认什么', onChange: (e) => setSummary(e.target.value), 'data-autofocus': true }),
           ),
@@ -5620,9 +5654,10 @@ window.__ModuleLoader__.load({
           if (!mounted.current) return;
           setConfirmation(null);
           const valid = isDelegatedPolicy(result.policy);
-          if (valid) setPilot((current) => ({ ...current, policy: result.policy, draft: result.policy, notice: '规则已保存。', error: '' }));
+          if (valid) setPilot((current) => ({ ...current, policy: result.policy, draft: result.policy,
+            notice: result.unchanged ? '规则未变化，原版本及在途评审保留。' : '规则已保存。', error: '' }));
           else setPilot({ status: 'readError', notice: '规则已保存，但未收到新版本。请重读规则，不要重复保存。' });
-          if (onPolicySaved) {
+          if (!result.unchanged && onPolicySaved) {
             let refreshed;
             try { refreshed = await onPolicySaved(workspaceId); } catch (e) { /* The write has already committed. */ }
             if (mounted.current && !refreshed) setPilot((current) => ({ ...current,
@@ -5679,7 +5714,7 @@ window.__ModuleLoader__.load({
           footer: confirmation ? [
             h('button', { key: 'cancel-confirm', type: 'button', className: 'wh-btn', disabled: working, onClick: () => setConfirmation(null) }, '取消确认'),
             h('button', { key: 'save-pilot', type: 'button', className: 'wh-btn primary', disabled: working || !inScope, onClick: savePolicy },
-              working ? '保存中…' : confirmation.payload.enabled ? '确认启用' : '确认停用'),
+               working ? '保存中…' : confirmation.payload.enabled ? (saved?.enabled ? '确认保存新版本' : '确认启用') : '确认停用'),
           ] : [
             h('button', { key: 'back', type: 'button', className: 'wh-btn', disabled: working, onClick: backToSettings }, '返回设置'),
             pilot.status === 'ready' ? h('button', { key: 'preview', type: 'button', className: 'wh-btn primary', disabled: working || !inScope, onClick: checkPolicy }, '检查规则变更')
@@ -5695,8 +5730,9 @@ window.__ModuleLoader__.load({
                   : pilot.status === 'readError' ? h('p', { className: 'wh-form-err', role: 'alert' }, '无法读取规则，当前启用状态未知。')
                     : h(React.Fragment, null,
                       h('p', { className: 'wh-form-note' }, saved.enabled ? '已启用 · 第 ' + saved.version + ' 版'
-                        : saved.version ? '已停用 · 第 ' + saved.version + ' 版' : '未启用（默认）',
-                        saved.updatedAt ? ' · 更新于 ' + fmtDateTime(saved.updatedAt) : ''),
+                         : saved.version ? '已停用 · 第 ' + saved.version + ' 版' : '未启用（默认）',
+                         saved.updatedAt ? ' · 更新于 ' + fmtDateTime(saved.updatedAt) : ''),
+                      saved.enabled ? h('p', { className: 'wh-form-note' }, '改动规则会让原来尚未归集的任务转人工；相同规则不会换版。') : null,
                       h('div', {}, h('button', { type: 'button', className: 'wh-btn xs', disabled: working,
                         onClick: () => loadPolicy() }, pilot.draft === saved ? '重读规则' : '放弃修改并重读规则')),
                       pilot.error ? h('p', { className: 'wh-form-err', role: 'alert', ref: pilotError, tabIndex: -1 }, pilot.error) : null,
@@ -6610,7 +6646,7 @@ window.__ModuleLoader__.load({
         addAction('标记失败', () => setDlg({ type: 'fail' }), { danger: true });
         addAction('取消', () => setDlg({ type: 'cancel' }), { danger: true });
       } else if (task.status === 'in_progress') {
-        addAction('提交结果…', () => setDlg({ type: 'submit' }), { primary: true });
+        addAction(isDelegatedSubmissionCandidate(task) ? '提交人工验收…' : '提交结果…', () => setDlg({ type: 'submit' }), { primary: true });
         addAction('更新下一步…', () => setDlg({ type: 'next-step' }));
         if (canAdvance) addAction('完成节点「' + nextNode.name + '」', advanceNode, { title: '推进当前中间节点' });
         addAction('标记阻塞', () => setDlg({ type: 'block' }));
@@ -11949,11 +11985,12 @@ window.__ModuleLoader__.load({
       const claim = async (t) => {
         if (!sessionId) {
           showToast('未识别会话，无法认领', true);
-          return;
+          return false;
         }
+        if (!workspaceId || !t || t.archivedAt || t.status !== 'unclaimed' || busy || claiming) return false;
         setClaiming(t.id);
         try {
-          await act('task.claim', { id: t.id, session_id: sessionId }, '已认领 ' + t.id + '，任务归本会话执行');
+          return !!(await act('task.claim', { id: t.id, session_id: sessionId }, '已认领 ' + t.id + '，任务归本会话执行'));
         } finally {
           setClaiming(null);
         }
@@ -11974,9 +12011,9 @@ window.__ModuleLoader__.load({
         h('button', {
           type: 'button', className: 'wh-btn sm primary',
           disabled: busy || claiming === t.id || !workspaceId,
-          title: '以当前会话认领该任务',
-          onClick: () => claim(t),
-        }, claiming === t.id ? '认领中…' : '认领'),
+          title: shouldWarnDelegatedClaim(t) ? '开工准则未确认，先核对认领后的验收方式' : '以当前会话认领该任务',
+          onClick: () => shouldWarnDelegatedClaim(t) ? setModal({ type: 'claim-manual', task: t, workspaceId, sessionId }) : claim(t),
+        }, claiming === t.id ? '认领中…' : shouldWarnDelegatedClaim(t) ? '认领前核对…' : '认领'),
       );
 
       const renderTaskCard = (t) => {
@@ -12038,7 +12075,15 @@ window.__ModuleLoader__.load({
       if (modal && modal.task) {
         const mt = modal.task;
         const latestTask = idx.taskMap.get(mt.id);
-        if (modal.type === 'result') {
+        if (modal.type === 'claim-manual') {
+          const stale = modal.workspaceId !== workspaceId || modal.sessionId !== sessionId || !shouldWarnDelegatedClaim(latestTask);
+          modalNode = h(ConfirmDialog, {
+            title: '核对开工条件 · ' + mt.id, confirmLabel: '未确认仍认领', cancelLabel: '返回', confirmDisabled: stale || busy,
+            onClose: closeModal, onConfirm: async () => !stale && !!(await claim(latestTask)),
+          }, h('p', { className: stale ? 'wh-form-err' : 'wh-dialog-text', role: 'status' }, stale
+            ? '任务或开工准则已变化，请返回核对。'
+            : '尚未由独立评审会话确认开工准则。现在认领开工将走人工验收；要走委托，请返回，等待准则确认后再认领。'));
+        } else if (modal.type === 'result') {
           const r = currentSubmissionOf(latestTask);
           const receipt = currentDelegatedReviewReceiptOf(latestTask);
           modalNode = h(Dialog, {
@@ -12575,6 +12620,7 @@ window.__ModuleLoader__.load({
         historicalSubmissionsOf,
         currentAcceptanceReceiptOf,
         userReceiptOfSubmission,
+        historicalUserReceiptsWithoutVersion,
         delegatedReviewPresentation,
         currentDelegatedReviewReceiptOf,
         delegatedReceiptOfSubmission,
@@ -12582,6 +12628,7 @@ window.__ModuleLoader__.load({
         delegatedPolicyError,
         delegatedReviewRequest,
         delegatedTaskDeclarationAvailable,
+        shouldWarnDelegatedClaim,
         delegatedManualSnapshot,
         applyDelegatedManualResponse,
         taskActionSuccessMessage,
@@ -12607,6 +12654,7 @@ window.__ModuleLoader__.load({
         TaskAcceptanceDialog,
         TaskDetail,
         TaskDeliverySection,
+        SubmitResultModal,
         SubmissionHistorySection,
         DelegatedForceManualDialog,
         DelegatedReviewReceipt,

@@ -125,7 +125,8 @@ export function setDelegatedPolicy(service, c) {
   requireDelegatedOwner(c.delegatedOwner, c.agent);
   c.manageDelegated = true;
   const p = c.payload;
-  const version = delegatedPolicyOf(c.state)?.version || 0;
+  const previous = delegatedPolicyOf(c.state);
+  const version = previous?.version || 0;
   if (p.confirm !== true || typeof p.enabled !== 'boolean') {
     throw new HubError('请明确确认委托规则及其启用状态。', 'delegated-review/confirm-required', 400);
   }
@@ -157,6 +158,17 @@ export function setDelegatedPolicy(service, c) {
       throw new HubError('评审池只接受可核验来源的本工作区普通顶层会话。', 'delegated-review/invalid-reviewer', 400);
     }
     rule.hardRules = hardRulesOf(p.hard_rules);
+  }
+  const signature = (row) => row?.enabled ? JSON.stringify([
+    row.scopes.map(({ id, fingerprint }) => [id, fingerprint]).sort(),
+    [...row.types].sort(), [...row.reviewerSessionIds].sort(),
+    row.hardRules.map(({ expect, evidence }) => [expect, evidence]),
+  ]) : null;
+  if (signature(previous) === signature(rule)) {
+    // A no-op confirmation must not retire the current generation or emit a
+    // new audit record. An updated scope snapshot is not a no-op.
+    c.skipStateSave = true;
+    return { policy: publicDelegatedPolicy(c.state), unchanged: true };
   }
   c.state.delegatedReviewPolicies = [rule];
   service.log(c.state, c, {

@@ -269,6 +269,13 @@ test('rule changes and policy revocation invalidate prior admission; CAS persist
   const first = await f.createTask(req, '第一版任务');
   await admission(f, first, 1);
 
+  const beforeNoop = await f.state();
+  const noop = http(await f.delegated('set_policy', f.enablePayload(req, 1, { types: ['research', 'docs'] })));
+  assert.equal(noop.unchanged, true);
+  assert.equal(noop.policy.version, 1);
+  assert.deepEqual(await f.state(), beforeNoop);
+  await admission(f, first, 1);
+
   const competing = await Promise.all(['检查摘要中的条目', '检查摘要中的结论'].map((expect) =>
     f.delegated('set_policy', f.enablePayload(req, 1, { hard_rules: [{ expect, evidence: 'summary' }] }))));
   assert.deepEqual(competing.map(({ status }) => status).sort(), [200, 409]);
