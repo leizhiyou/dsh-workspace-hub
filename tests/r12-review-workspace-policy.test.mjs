@@ -6,7 +6,7 @@ import {
   developmentPolicyOf, reconcileDelegatedAdmissions, setWorkspaceDevelopmentPolicy,
 } from '../host/delegated-policy.js';
 import { decideDevelopmentUnit, developmentDecisionToken, developmentEvidenceReason, developmentReadiness, proposeDevelopmentUnit } from '../host/delegated-development.js';
-import { workspaceReviewChoices, workspaceReviewDefaults, workspaceReviewProjects } from '../host/review-workspace-policy.js';
+import { workspaceReviewChoices, workspaceReviewDefaults, workspaceReviewPolicyView, workspaceReviewProjects } from '../host/review-workspace-policy.js';
 
 const base = 'a'.repeat(40);
 const key = 'b'.repeat(64);
@@ -61,8 +61,11 @@ test('editable defaults and business preview expose no private access paths', ()
   const [preview] = workspaceReviewChoices([templates]);
   assert.deepEqual(preview.operations, ['可逆编辑模板']);
   assert.deepEqual(preview.manualExceptions, ['改变权限走人工']);
+  assert.deepEqual([preview.location, preview.chainId, preview.coverage, preview.manualPaths],
+    ['synthetic-project', 'templates', ['templates'], ['templates/permissions']]);
   assert.equal(preview.anchor, undefined);
   assert.equal(preview.repository, undefined);
+  assert.ok(!JSON.stringify(preview).includes(root));
 });
 
 test('the Owner must freshly confirm the exact declared scope; reads and repeated confirmation do not rotate it', () => {
@@ -79,6 +82,27 @@ test('the Owner must freshly confirm the exact declared scope; reads and repeate
   assert.equal(developmentPolicyOf(f.state).generation, fixed.generation);
   assert.equal(f.logs(), 1);
   assert.deepEqual(workspaceReviewProjects(fixed)[0].chains[0].operations, ['可逆编辑模板']);
+});
+
+test('editing hard rules cannot silently adopt a discovered change to the approved scope', () => {
+  const f = fixture();
+  f.save(f.payload([templates]));
+  const changed = { ...templates, confirmationToken: 'c'.repeat(64),
+    chain: { ...templates.chain, paths: ['templates', 'templates-extra'] } };
+  const input = f.payload([changed], 1);
+  input.hard_rules[0].expect = '改动说明必须可核对';
+  assert.deepEqual(workspaceReviewPolicyView(developmentPolicyOf(f.state)).approvedScopes,
+    workspaceReviewChoices([templates]));
+  assert.throws(() => f.save(input, [changed]), { code: 'delegated-review/development-scope-reconfirmation-required', status: 409 });
+  input.selected_scopes[0].previous_token = 'd'.repeat(64);
+  assert.throws(() => f.save(input, [changed]), { code: 'delegated-review/development-scope-reconfirmation-required' });
+  assert.equal(developmentPolicyOf(f.state).version, 1);
+  assert.equal(f.logs(), 1);
+  input.selected_scopes[0].previous_token = templates.confirmationToken;
+  const { policy } = f.save(input, [changed]);
+  assert.equal(policy.version, 2);
+  assert.deepEqual(policy.approvedScopes, workspaceReviewChoices([changed]));
+  assert.deepEqual(workspaceReviewPolicyView(developmentPolicyOf(f.state)), policy);
 });
 
 test('only a newly registered unit in a confirmed project and operations may be reviewed', () => {

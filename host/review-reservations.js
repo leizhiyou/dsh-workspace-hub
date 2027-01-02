@@ -11,10 +11,11 @@ const PARTICIPATION_EVENTS = new Set(['created', 'claimed', 'assigned', 'dispatc
   'queued', 'queue-notified', 'submitted', 'note-added', 'report-delivered', 'progress-defined', 'progress-reached']);
 const TRANSITIONS = new Map([
   ['reserved', ['sending', 'closed']],
-  ['sending', ['queued', 'unknown', 'running', 'closed']],
-  ['unknown', ['queued', 'running', 'closed']],
-  ['queued', ['running', 'closed']],
-  ['running', ['done', 'closed']],
+  ['sending', ['queued', 'unknown', 'running', 'received', 'closed']],
+  ['unknown', ['queued', 'running', 'received', 'closed']],
+  ['queued', ['running', 'received', 'closed']],
+  ['running', ['done', 'received', 'closed']],
+  ['received', ['closed']],
 ]);
 
 const text = (value) => typeof value === 'string' && value.length > 0 && value.trim() === value;
@@ -22,6 +23,19 @@ const list = (value) => Array.isArray(value) ? value : [];
 const local = (state, row) => row && (row.workspaceId == null || row.workspaceId === state.workspaceId);
 const occupies = (row) => row.status !== 'done' && row.status !== 'closed';
 const executorIs = (task, sid) => task.executor?.sessionId === sid || task.executor?.parentSessionId === sid;
+
+/** A known list is durable. Do not infer missing former coordinators from the capped event feed. */
+export function reviewCoordinatorHistory(requirement) {
+  if (!requirement) return null;
+  const current = requirement.coordinatorSessionId || requirement.sourceSessionId;
+  if (Object.hasOwn(requirement, 'reviewCoordinatorSessionIds')) {
+    const history = requirement.reviewCoordinatorSessionIds;
+    return Array.isArray(history) && history.every(text) && (!current || history.includes(current)) ? history : null;
+  }
+  if (requirement.coordinatorAssignedAt != null
+    ? requirement.coordinatorAssignedAt !== requirement.createdAt : requirement.coordinatorAssignedBy != null) return null;
+  return text(current) ? [current] : [];
+}
 
 function participated(task, sid) {
   const review = task.delegatedReview;
@@ -58,7 +72,8 @@ export function hasReviewConflict(state, task, unit, sid) {
     const requirements = list(state.requirements).filter((row) => local(state, row) && row.id === requirementId);
     if (requirements.length !== 1) return true;
     const [req] = requirements;
-    if ([req.sourceSessionId, req.coordinatorSessionId, req.coordinatorAssignedBy].includes(sid)) return true;
+    const coordinators = reviewCoordinatorHistory(req);
+    if (!coordinators || coordinators.includes(sid) || [req.sourceSessionId, req.coordinatorAssignedBy].includes(sid)) return true;
     if (list(state.inboxMessages).some((row) => local(state, row) && row.requirementId === requirementId
       && row.coordinatorSessionId === sid)) return true;
   }
@@ -119,10 +134,9 @@ export function reserveReview(state, input) {
   if (active.length >= REVIEW_CAPACITY || active.some((row) => row.taskId === taskId || row.sessionId === sessionId)) return null;
   // Records are appended and never reordered by transitions. A finished (or
   // potentially delivered) key never wakes anyone again. An explicitly unsent
-  // attempt may be replaced with a new request ID for a different session.
+  // attempt may be reselected on a later scheduling pass with a new request ID.
   const earlier = rows.filter((row) => sameWork(row, input));
-  if (earlier.some((row) => row.status !== 'closed' || row.neverSent !== true)
-    || earlier.at(-1)?.sessionId === sessionId) return null;
+  if (earlier.some((row) => row.status !== 'closed' || row.neverSent !== true)) return null;
   const requestId = randomUUID();
   const id = `${PREFIX}${requestId}`;
   if (state.delegatedReviewPolicies.some((row) => row?.id === id)) return null;
@@ -152,14 +166,14 @@ export function transitionReview(state, id, status, at, options) {
   return { ...row };
 }
 
-/** A confirmed, current binding, not an entitlement independent of the caller's current scope or ACL. */
+/** Only a target that acknowledged its original dispatch can act; queue acceptance is not a review grant. */
 export function assignedReview(state, binding) {
   if (!validBinding(binding)) return null;
   const active = reservationRows(state).filter(occupies);
   const forTask = active.filter((row) => row.taskId === binding.taskId);
   if (forTask.length !== 1) return null;
   const [row] = forTask;
-  return (row.status === 'queued' || row.status === 'running') && sameWork(row, binding)
+  return row.status === 'running' && sameWork(row, binding)
     && row.generation === binding.generation && row.sessionId === binding.sessionId
     && !active.some((other) => other !== row && other.sessionId === binding.sessionId) ? { ...row } : null;
 }

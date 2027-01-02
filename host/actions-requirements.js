@@ -1,6 +1,7 @@
 import * as store from './store.js';
 import { requireDelegatedOwner } from './delegated-policy.js';
 import { isDelegatedCompletion, isDelegatedProtectedCompletion } from './delegated-review.js';
+import { reviewCoordinatorHistory } from './review-reservations.js';
 import {
   TASK_STATUS_LABELS,
   PRIORITIES,
@@ -329,6 +330,7 @@ export function installRequirementActions(HubService) {
         coordinatorLabel: fromAgent ? (c.actor?.label || null) : null,
         coordinatorAssignedAt: coordinatorSessionId ? now : null,
         coordinatorAssignedBy: coordinatorSessionId ? (c.agent?.id || 'user') : null,
+        reviewCoordinatorSessionIds: coordinatorSessionId ? [coordinatorSessionId] : [],
         createdAt: now,
         updatedAt: now,
         confirmedAt: null,
@@ -476,6 +478,8 @@ export function installRequirementActions(HubService) {
       }
       const now = nowIso();
       const record = (state.sessionRecords || []).find((item) => item.id === sid);
+      const history = reviewCoordinatorHistory(req);
+      req.reviewCoordinatorSessionIds = history && [...new Set([...history, sid])];
       req.coordinatorSessionId = sid;
       req.coordinatorLabel = sid === req.sourceSessionId ? (req.sourceLabel || record?.title || null) : (record?.title || null);
       req.coordinatorAssignedAt = now;

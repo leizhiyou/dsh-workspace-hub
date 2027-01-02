@@ -13,24 +13,26 @@ const defaults = [
   { expect: '自动化证据覆盖正常与异常行为', evidence: 'tests' },
 ];
 const choices = [
-  { id: 'inspection-template', label: '授权巡检模板', project: '巡检台', business: '模板编辑',
+  { id: '1'.repeat(64), label: '授权巡检模板', project: '巡检台', business: '模板编辑',
+    location: 'inspection', chainId: 'templates', coverage: ['src/templates'], manualPaths: ['src/templates/auth'],
     operations: ['更新现有模板', '校验草稿'], taskTypes: ['feature', 'bug'], manualExceptions: ['修改模板权限'],
-    confirmationToken: 'template-token-v1' },
-  { id: 'shift-schedule', label: '授权值班排班', project: '值班台', business: '配置轮班',
+    confirmationToken: 'a'.repeat(64) },
+  { id: '2'.repeat(64), label: '授权值班排班', project: '值班台', business: '配置轮班',
+    location: '.', chainId: 'schedule', coverage: ['src/shifts'], manualPaths: [],
     operations: ['配置轮班日程'], taskTypes: ['feature'], manualExceptions: ['公开真实排班信息'],
-    confirmationToken: 'schedule-token-v1' },
+    confirmationToken: 'b'.repeat(64) },
 ];
 const requirement = { id: 'R-7', title: '旧巡检流程', status: 'active', description: '原模板范围', acceptance: '原固定差异核对' };
 const reqScope = { id: requirement.id, token: 'a'.repeat(64),
   scope: JSON.stringify([requirement.title, requirement.description, requirement.acceptance, requirement.moduleId, requirement.status]) };
 const documentPolicy = { version: 0, enabled: false, requirementIds: [], types: [], reviewerSessionIds: [], hardRules: [] };
-const disabled = { version: 0, enabled: false, configuration: 'workspace', selectedIds: [], hardRules: [] };
+const disabled = { version: 0, enabled: false, configuration: 'workspace', selectedIds: [], approvedScopes: [], hardRules: [] };
 const initialLegacy = { version: 4, enabled: true, requirementIds: [requirement.id], types: ['feature'], reviewerSessionIds: ['reviewer'],
   hardRules: [{ id: 'H1', expect: '保留旧巡检需求必过条件', evidence: 'tests', required: true }],
   developmentScopes: [{ requirementId: requirement.id, repository: '.',
     chains: [{ id: 'template', title: '原模板业务', paths: ['app/templates'] }], manualPaths: ['app/templates/auth'] }] };
 const legacyView = { ...disabled, version: initialLegacy.version, enabled: true, configuration: 'legacy', hardRules: initialLegacy.hardRules };
-const active = { ...disabled, version: 2, enabled: true, selectedIds: [choices[0].id],
+const active = { ...disabled, version: 2, enabled: true, selectedIds: [choices[0].id], approvedScopes: [choices[0]],
   hardRules: defaults.map((rule, i) => ({ ...rule, id: `H${i + 1}`, required: true })) };
 const unit = { primaryTaskId: 'T-1', title: '同步巡检与轮班', version: 2, expectedToken: 'b'.repeat(64),
   memberIds: ['T-1', 'T-2'], chainIds: ['template', 'schedule'], chainLabels: { template: '模板编辑', schedule: '轮班编排' },
@@ -146,8 +148,13 @@ function edit(ui, label, value, index) {
 }
 function recordWorkspacePolicy(state, payload) {
   const previous = state.workspace.configuration === 'workspace' ? state.workspace : disabled;
+  const approvedScopes = payload.selected_scopes?.map(({ id, token }) => {
+    const chosen = state.catalog.find((row) => row.id === id && row.confirmationToken === token);
+    assert.ok(chosen, 'only a current verified declaration can be accepted');
+    return chosen;
+  }) ?? previous.approvedScopes;
   state.workspace = { version: payload.expected_version + 1, configuration: 'workspace', enabled: payload.enabled,
-    selectedIds: payload.selected_scopes?.map(({ id }) => id) ?? previous.selectedIds,
+    selectedIds: approvedScopes.map(({ id }) => id), approvedScopes,
     hardRules: payload.hard_rules?.map((rule, i) => ({ id: `H${i + 1}`, ...rule, required: true })) ?? previous.hardRules };
   return ok({ policy: state.workspace });
 }
@@ -179,8 +186,8 @@ test('a new workspace defaults to off, pre-fills two rules, and writes only the 
   assert.equal(control(ui.view(), choices[0].label).props.checked, true);
   assert.deepEqual(ui.writes(), []);
   click(ui.view(), '检查授权变更');
-  assert.match(text(ui.view()), /核对工作区开发授权.*项目： 巡检台.*业务链路： 模板编辑.*更新现有模板、校验草稿.*功能、缺陷.*修改模板权限.*核对每个异常分支.*验证证据/);
-  assert.doesNotMatch(text(ui.view()), /值班台|公开真实排班信息|template-token-v1/);
+  assert.match(text(ui.view()), /核对工作区开发授权.*项目： 巡检台.*位置： inspection.*业务链路： 模板编辑.*更新现有模板、校验草稿.*功能、缺陷.*修改模板权限.*核对每个异常分支.*验证证据.*可能消耗模型额度/);
+  assert.doesNotMatch(text(ui.view()), new RegExp(`值班台|公开真实排班信息|${choices[0].confirmationToken}`));
   assert.deepEqual(ui.writes(), []);
   click(ui.view(), '取消确认');
   assert.deepEqual(ui.writes(), []);
@@ -223,7 +230,8 @@ test('no declared projects offers no authorization; an existing version can stil
 });
 
 test('a stale version or scope drops the preview, reloads, and never retries the write automatically', async () => {
-  const newChoice = { ...choices[0], confirmationToken: 'template-token-v2', operations: ['更新归档前的模板'] };
+  const newChoice = { ...choices[0], confirmationToken: 'e'.repeat(64), operations: ['更新归档前的模板'],
+    coverage: [...choices[0].coverage, 'src/archived-templates'] };
   let attempts = 0;
   const ui = setup({ workspace: active, respond: ({ action, payload }, state) => {
     if (action !== saveAction) return;
@@ -244,11 +252,48 @@ test('a stale version or scope drops the preview, reloads, and never retries the
   assert.equal(control(ui.view(), '可观察的通过条件').props.value, defaults[0].expect);
   assert.equal(button(ui.view(), '确认保存新版本'), undefined);
   assert.deepEqual(ui.refreshes, []);
+  edit(ui, '可观察的通过条件', '仅调整验证措辞');
   click(ui.view(), '检查授权变更');
-  assert.match(text(ui.view()), /更新归档前的模板/);
+  assert.match(text(ui.view()), /已授权业务声明发生变化/);
+  assert.match(text(ui.view()), /原覆盖范围： src\/templates.*现覆盖范围： src\/templates、src\/archived-templates/);
+  assert.equal(button(ui.view(), '确认保存新版本'), undefined);
+  assert.equal(ui.writes().length, 1);
+  // A checkbox toggle is not the explicit acknowledgement of the scope change.
+  edit(ui, newChoice.label, false);
+  edit(ui, newChoice.label, true);
+  click(ui.view(), '检查授权变更');
+  assert.equal(button(ui.view(), '确认保存新版本'), undefined);
+  click(ui.view(), '核对并采用新范围…');
+  assert.equal(ui.writes().length, 1);
+  click(ui.view(), '检查授权变更');
+  assert.match(text(ui.view()), /重新授权：对照原范围.*原允许操作： 更新现有模板、校验草稿.*本次覆盖范围： src\/templates、src\/archived-templates.*仅调整验证措辞/);
   await click(ui.view(), '确认保存新版本');
   assert.equal(ui.writes()[1].payload.expected_version, 3);
-  assert.deepEqual(ui.writes()[1].payload.selected_scopes, [{ id: newChoice.id, token: newChoice.confirmationToken }]);
+  assert.deepEqual(ui.writes()[1].payload.selected_scopes, [{ id: newChoice.id, token: newChoice.confirmationToken,
+    previous_token: choices[0].confirmationToken }]);
+  assert.equal(ui.state.workspace.approvedScopes[0].confirmationToken, newChoice.confirmationToken);
+});
+
+test('identical business labels are distinguished by both project location and chain identity', async () => {
+  const first = choices[0];
+  const otherRepo = { ...first, id: '3'.repeat(64), location: 'inspection-staging', confirmationToken: 'c'.repeat(64) };
+  const otherChain = { ...first, id: '4'.repeat(64), chainId: 'templates-alt', coverage: ['src/templates-alt'], confirmationToken: 'd'.repeat(64) };
+  const ui = setup({ catalog: [first, otherRepo, otherChain], respond: ({ action, payload }, state) => {
+    if (action === saveAction) return recordWorkspacePolicy(state, payload);
+  } });
+  await ui.open();
+  edit(ui, '启用功能开发委托评审', true);
+  const names = Array.from(elements(ui.view())).filter((node) => node.type === 'label' && text(node).includes(first.label)).map(text);
+  assert.equal(new Set(names).size, 3);
+  assert.match(names[0], /位置：inspection · 链路：templates）/);
+  assert.match(names[1], /位置：inspection-staging/);
+  assert.match(names[2], /位置：inspection · 链路：templates-alt/);
+  edit(ui, names[2], true);
+  click(ui.view(), '检查授权变更');
+  assert.match(text(ui.view()), /位置： inspection.*业务链路： 模板编辑 （ templates-alt ）.*src\/templates-alt/);
+  assert.doesNotMatch(text(ui.view()), /位置： inspection-staging/);
+  await click(ui.view(), '确认启用');
+  assert.deepEqual(ui.writes()[0].payload.selected_scopes, [{ id: otherChain.id, token: otherChain.confirmationToken }]);
 });
 
 test('only the old host unsupported-action response opens protocol compatibility', async () => {

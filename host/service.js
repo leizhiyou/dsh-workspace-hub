@@ -42,7 +42,9 @@ const DELEGATED_WRITES = new Set(['propose_development_unit', 'propose_criteria'
 const WORKSPACE_REVIEW_CHECKPOINTS = new Set(['delegatedReview.setWorkspaceDevelopmentPolicy', 'delegatedReview.setDevelopmentDecision',
   'delegatedReview.forceManual', 'delegatedReview.agent.propose_development_unit', 'delegatedReview.agent.propose_criteria',
   'delegatedReview.agent.confirm_criteria', 'delegatedReview.agent.release', 'delegatedReview.agent.decide',
+  'delegatedReview.agent.acknowledge_dispatch',
   'task.submit', 'task.return', 'task.withdraw_submission', 'task.accept', 'task.add_evidence', 'task.unblock', 'task.queue_resume',
+  'task.release', 'task.cancel_wait', 'task.cancel', 'task.fail', 'task.queue_clear',
   'requirement.set_coordinator', 'requirement.hold']);
 const DELEGATED_QUEUE = new Set(['queued', 'claimed', 'changes_requested', 'insufficient_evidence']);
 
@@ -461,7 +463,7 @@ export class HubService {
           || !task || task.archivedAt || isClosedStatus(task.status)) return [];
         const project = workspaceProjectForReview(policy, row.projectId);
         if (!project) return [];
-        return [{ ...developmentUnitView(row), title: task.title, projectLabel: project.label,
+        return [{ ...developmentUnitView(row), title: task.title, projectLabel: `${project.label}（${project.repository === '.' ? '工作区根目录' : project.repository}）`,
           chainLabels: Object.fromEntries(project.chains.map(({ id, title }) => [id, title])) }];
       }) : [];
       return { policy: workspaceReviewPolicyView(policy), defaults: workspaceReviewDefaults(),

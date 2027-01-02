@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { nowIso } from './constants.js';
 import { developmentUnitFor } from './delegated-development.js';
@@ -7,14 +6,11 @@ import { checkWorkspaceReviewReader, reviewerIndependent, waitingWorkspaceReview
 import { reserveReview, REVIEW_CAPACITY, reviewReservations, sessionReadyForReview, transitionReview } from './review-reservations.js';
 import { isWorkspaceReviewPolicy, workspaceProjectForReview } from './review-workspace-policy.js';
 import { loadState, saveState } from './store.js';
+import { currentLocalReviewDirectory, withinReviewProject } from './review-session-location.js';
 
 const terminal = (row) => ['done', 'closed'].includes(row.status);
 const same = (entry, binding) => entry.taskId === binding.taskId && entry.generation === binding.generation
   && entry.phase === binding.phase && entry.key === binding.key;
-const within = (root, candidate) => {
-  const diff = path.relative(root, candidate);
-  return diff === '' || (!path.isAbsolute(diff) && diff !== '..' && !diff.startsWith('..' + path.sep));
-};
 
 function liveReady(service, ws, state, agent, observation) {
   return Boolean(agent && service.ctx.agents.get(agent.id) === agent && trustedOrdinarySession(service, ws, agent.id)
@@ -27,11 +23,11 @@ function agentCanRunReview(agent) {
   return typeof agent?.runMaintenance === 'function' && typeof agent.followup === 'function';
 }
 
-async function sameProject(agent, project) {
-  const cwd = agent?.session?.header?.cwd;
+async function sameProject(service, agent, project) {
+  const cwd = currentLocalReviewDirectory(service, agent);
   const root = project?.anchor.repositoryRoot;
-  if (!cwd || !root || !path.isAbsolute(cwd) || !within(root, cwd)) return false;
-  try { return within(root, await realpath(cwd)); }
+  if (!withinReviewProject(root, cwd)) return false;
+  try { return withinReviewProject(root, await realpath(cwd)) && cwd === currentLocalReviewDirectory(service, agent); }
   catch { return false; }
 }
 
@@ -43,9 +39,12 @@ async function passiveState(service, id, signal) {
 /** Only the caller owns the workspace lock. A real Host runMaintenance guard is required, never cold-start or steer. */
 export async function deliverWorkspaceReview(service, ws, state, task, booking, agent, signal) {
   const policy = developmentPolicyOf(state);
+  const directory = currentLocalReviewDirectory(service, agent);
+  const root = developmentUnitFor(state, task.id)?.baselineStamp?.repositoryRoot;
   const eligible = () => {
     const binding = waitingWorkspaceReview(service, ws, state, task);
     return !signal.aborted && binding && same(booking, binding) && agent.id === booking.sessionId
+      && withinReviewProject(root, directory) && directory === currentLocalReviewDirectory(service, agent)
       && reviewerIndependent(service, ws, task, policy, agent.id, state);
   };
   const closeUnsent = async () => {
@@ -64,6 +63,7 @@ export async function deliverWorkspaceReview(service, ws, state, task, booking, 
       service.requireManagedWorkspace(ws.id);
       if (!transitionReview(state, booking.id, 'sending', nowIso())) return;
       await saveState(state, null, true);
+      if (!await checkWorkspaceReviewReader(service, ws, state, task, agent, booking)) return closeUnsent();
       // Maintenance owns the idle phase, but ordinary user input can park in
       // the inbox. Check it again, then enqueue synchronously without awaiting
       // any other operation. A busy/paused/waiting Agent never receives evidence.
@@ -71,7 +71,7 @@ export async function deliverWorkspaceReview(service, ws, state, task, booking, 
       service.requireManagedWorkspace(ws.id);
       try {
         agent.followup({ id: booking.requestId, role: 'user', source: { kind: 'workspace-hub' }, content: [{ type: 'text',
-          text: `[任务中心] 有一项独立开发评审。先调用 hub_delegated_review action=acknowledge_dispatch，request_id=${booking.requestId}，再按返回的当前主任务和阶段读取准则。如果派发失效或证据不可核对就停止或报告证据不足。你是评审方，不要接管实施、改源文件、发布或替用户签收。`,
+          text: `[任务中心] 有一项独立开发评审。先调用 hub_delegated_review action=acknowledge_dispatch，request_id=${booking.requestId}。若返回 retired=true 或无当前任务，立即停止；否则按返回的主任务和阶段读取准则。证据不可核对时报告缺证。你是评审方，不要接管实施、改源文件、发布或替用户签收。`,
         }] });
       } catch {
         if (transitionReview(state, booking.id, 'unknown', nowIso())) await saveState(state, null, true);
@@ -97,10 +97,13 @@ export async function scheduleWorkspaceReviews(service, ws, signal) {
     const state = await loadState(ws.id);
     const policy = developmentPolicyOf(state);
     const byTask = new Map(state.tasks.map((task) => [task.id, task]));
+    const attempted = new Set();
+    const attemptKey = (taskId, sessionId) => JSON.stringify([taskId, sessionId]);
 
     // A crash before 'sending' means nothing was attempted. Release obsolete
     // never-sent bookings, and retry only the original still-current booking.
     for (const booking of reviewReservations(state).filter((row) => row.status === 'reserved')) {
+      attempted.add(attemptKey(booking.taskId, booking.sessionId));
       const task = byTask.get(booking.taskId);
       const current = waitingWorkspaceReview(service, ws, state, task);
       if (!current || !same(booking, current)) {
@@ -110,7 +113,7 @@ export async function scheduleWorkspaceReviews(service, ws, signal) {
       const agent = service.ctx.agents.get(booking.sessionId);
       const unit = developmentUnitFor(state, task.id);
       const project = workspaceProjectForReview(policy, unit?.projectId);
-      if (!agent || !await sameProject(agent, project) || !await checkWorkspaceReviewReader(service, ws, state, task, agent, current)) {
+      if (!agent || !await sameProject(service, agent, project) || !await checkWorkspaceReviewReader(service, ws, state, task, agent, current)) {
         if (transitionReview(state, booking.id, 'closed', nowIso(), { neverSent: true })) await saveState(state, null, true);
         continue;
       }
@@ -120,7 +123,7 @@ export async function scheduleWorkspaceReviews(service, ws, signal) {
     // If a known delivery is no longer queued or running, release the seat
     // without automatically replaying that review. Unknown deliveries are
     // deliberately excluded: queue absence alone is not a receipt.
-    for (const booking of reviewReservations(state).filter((row) => row.status === 'queued' || row.status === 'running')) {
+    for (const booking of reviewReservations(state).filter((row) => ['queued', 'running', 'received'].includes(row.status))) {
       const agent = service.ctx.agents.get(booking.sessionId);
       if (signal.aborted || !agentCanRunReview(agent) || !trustedOrdinarySession(service, ws, agent.id)) continue;
       const observation = await passiveState(service, agent.id, signal);
@@ -142,14 +145,19 @@ export async function scheduleWorkspaceReviews(service, ws, signal) {
     const headers = ws.getSessionHeaders?.();
     if (!Array.isArray(headers)) return;
     const liveIds = [...new Set(headers.map((row) => row?.id).filter((id) => typeof id === 'string'
-      && trustedOrdinarySession(service, ws, id) && service.ctx.agents.get(id)))].sort().slice(0, 64);
-    const candidates = state.tasks.filter((row) => row.delegatedReview?.configuration === 'workspace')
+      && trustedOrdinarySession(service, ws, id, headers) && agentCanRunReview(service.ctx.agents.get(id))))].sort();
+    // Registered units already have a per-generation upper bound. Excluding
+    // unopened and terminal keys before scanning avoids starving later tasks
+    // or sessions behind the same truncated prefix on every event.
+    const unitIds = new Set(state.delegatedReviewPolicies.filter((row) => row.kind === 'development-unit'
+      && row.generation === policy.generation).map(({ primaryTaskId }) => primaryTaskId));
+    const candidates = state.tasks.filter((row) => unitIds.has(row.id) && row.delegatedReview?.configuration === 'workspace')
       .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || a.id.localeCompare(b.id));
-    let checked = 0;
+    const projectMatches = new Map();
     for (const task of candidates) {
       const binding = waitingWorkspaceReview(service, ws, state, task);
       if (!binding) continue;
-      if (++checked > 32 || signal.aborted) break;
+      if (signal.aborted) break;
       const bookings = reviewReservations(state);
       const active = bookings.filter((entry) => !terminal(entry));
       if (active.length >= REVIEW_CAPACITY) break;
@@ -159,9 +167,13 @@ export async function scheduleWorkspaceReviews(service, ws, signal) {
       if (!project) continue;
       for (const sid of liveIds) {
         if (signal.aborted) return;
+        if (attempted.has(attemptKey(task.id, sid))) continue;
         const agent = service.ctx.agents.get(sid);
-        if (active.some(({ sessionId }) => sessionId === sid) || !agentCanRunReview(agent)
-          || !reviewerIndependent(service, ws, task, policy, sid, state) || !await sameProject(agent, project)) continue;
+        if (active.some(({ sessionId }) => sessionId === sid) || !agentCanRunReview(agent) || agent.status !== 'idle'
+          || !reviewerIndependent(service, ws, task, policy, sid, state)) continue;
+        const projectKey = JSON.stringify([project.id, sid, currentLocalReviewDirectory(service, agent)]);
+        if (!projectMatches.has(projectKey)) projectMatches.set(projectKey, await sameProject(service, agent, project));
+        if (!projectMatches.get(projectKey)) continue;
         const observation = await passiveState(service, sid, signal);
         if (!liveReady(service, ws, state, agent, observation)
           || !await checkWorkspaceReviewReader(service, ws, state, task, agent, binding)) continue;
@@ -169,6 +181,7 @@ export async function scheduleWorkspaceReviews(service, ws, signal) {
         if (!current || !same(binding, current)) break;
         const booking = reserveReview(state, { ...binding, sessionId: sid, at: nowIso() });
         if (!booking) continue;
+        attempted.add(attemptKey(task.id, sid));
         await saveState(state, null, true);
         await deliverWorkspaceReview(service, ws, state, task, booking, agent, signal);
         const result = reviewReservations(state).find(({ id }) => id === booking.id);
@@ -181,7 +194,11 @@ export async function scheduleWorkspaceReviews(service, ws, signal) {
 export function installWorkspaceReviewDispatch(HubService) {
   Object.assign(HubService.prototype, {
     supportsWorkspaceReviewReuse() {
-      return typeof this.ctx.sessionController?.state === 'function' && typeof this.ctx.agents?.get === 'function';
+      try {
+        const dirs = this.ctx.get?.('workingDirectory') ?? this.ctx.workingDirectory;
+        return typeof this.ctx.sessionController?.state === 'function' && typeof this.ctx.agents?.get === 'function'
+          && typeof dirs?.get === 'function' && typeof dirs.host === 'function';
+      } catch { return false; }
     },
     scheduleWorkspaceDevelopmentReviews(workspaceId) {
       const driver = this.workspaceReviewDriver;
@@ -195,7 +212,7 @@ export function installWorkspaceReviewDispatch(HubService) {
         catch (error) { this.warn(`Development review scheduling paused: ${error?.code || error?.name || 'unknown'}`); }
         finally {
           driver.pending.delete(workspaceId);
-          if (run.again && !driver.controller.signal.aborted) this.scheduleWorkspaceDevelopmentReviews(workspaceId);
+          if (run.again && this.workspaceReviewDriver === driver && !driver.controller.signal.aborted) this.scheduleWorkspaceDevelopmentReviews(workspaceId);
         }
       });
     },
@@ -206,12 +223,15 @@ export function installWorkspaceReviewDispatch(HubService) {
 export function mountWorkspaceReviewDispatch(ctx, service) {
   const controller = new AbortController();
   service.workspaceReviewDriver = { controller, pending: new Map() };
-  const disposeIdle = ctx.on('agent/status', (event) => {
-    if (event?.status !== 'idle' || controller.signal.aborted) return;
+  const schedule = (event) => {
+    if (!event?.agent?.id || controller.signal.aborted) return;
     try {
       const ws = ctx.workspaceRegistry.resolveBySession(event.agent?.id);
       if (ws) service.scheduleWorkspaceDevelopmentReviews(ws.id);
     } catch { /* no reliable workspace while the host is changing */ }
-  });
-  return () => { controller.abort(); disposeIdle?.(); service.workspaceReviewDriver = null; };
+  };
+  const disposeIdle = ctx.on('agent/status', (event) => { if (event?.status === 'idle') schedule(event); });
+  const disposeNew = ctx.on('agent/created', schedule);
+  const disposeResume = ctx.on('agent/resumed', schedule);
+  return () => { controller.abort(); disposeIdle?.(); disposeNew?.(); disposeResume?.(); service.workspaceReviewDriver = null; };
 }

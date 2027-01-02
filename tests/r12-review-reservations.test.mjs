@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { installRequirementActions } from '../host/actions-requirements.js';
 import {
-  REVIEW_CAPACITY, assignedReview, hasReviewConflict, reserveReview, reviewReservations, sessionReadyForReview, transitionReview,
+  REVIEW_CAPACITY, assignedReview, hasReviewConflict, reserveReview, reviewCoordinatorHistory, reviewReservations, sessionReadyForReview, transitionReview,
 } from '../host/review-reservations.js';
 
 const at = '2026-01-01T00:00:00.000Z';
@@ -71,6 +72,33 @@ test('rejects a unit whose primary, membership, requirement, or executor history
   assert.equal(conflict({ ...state, requirements: [] }), true);
   assert.equal(conflict({ ...state, tasks: [primary, { id: 'T-02', requirementId: 'R-01' }] }), true);
   assert.equal(conflict({ ...state, tasks: [primary, { ...state.tasks[1], requirementId: 'R-02' }] }), true);
+});
+
+test('keeps former coordinators out after the event feed rolls and does not guess missing legacy history', async () => {
+  class RequirementActions {
+    requireRequirement(state, id) { return state.requirements.find((req) => req.id === id); }
+    async sessionInWorkspace() {}
+    log(state, c, event) { state.events.push(event); }
+    compactRequirement(state, req) { return req; }
+  }
+  installRequirementActions(RequirementActions);
+  const api = new RequirementActions();
+  const state = fixture();
+  const [req] = state.requirements;
+  // An initial coordinator distinct from the creator existed before the ledger.
+  req.coordinatorAssignedAt = req.createdAt = at;
+  const set = (session_id) => api.setRequirementCoordinator({ state, actor: { kind: 'user' }, payload: { id: req.id, session_id } });
+  await set('next-coordinator');
+  await set('current-coordinator');
+  assert.deepEqual(reviewCoordinatorHistory(req), ['coordinator', 'next-coordinator', 'current-coordinator']);
+  const restoredState = JSON.parse(JSON.stringify({ ...state, events: [] }));
+  const conflict = (sid) => hasReviewConflict(restoredState, restoredState.tasks[0], unit, sid);
+  assert.equal(conflict('coordinator'), true, 'the initial coordinator is not only in the source or event log');
+  assert.equal(conflict('next-coordinator'), true, 'intermediate coordinator remains excluded');
+  assert.equal(conflict('reviewer-a'), false);
+  delete restoredState.requirements[0].reviewCoordinatorSessionIds;
+  assert.equal(reviewCoordinatorHistory(restoredState.requirements[0]), null);
+  assert.equal(conflict('reviewer-a'), true, 'an older replacement without the ledger must be handled manually');
 });
 
 test('standalone units require a common creator and use the same member participation checks', () => {
@@ -145,7 +173,7 @@ test('rechecking a selected session for sending ignores its own review reservati
   assert.equal(sessionReadyForReview(state, sid, idle), false, 'ordinary assignments still prevent sending');
 });
 
-test('deduplicates the same event across reviewers and binds assignment only after confirmed delivery', () => {
+test('deduplicates across reviewers and grants only after recipient acknowledgement, not enqueue', () => {
   const state = fixture();
   const input = work('T-01', 'reviewer-a');
   const row = reserveReview(state, input);
@@ -161,11 +189,12 @@ test('deduplicates the same event across reviewers and binds assignment only aft
   assert.equal(transitionReview(state, row.id, 'sending', at), null, 'duplicate event never obtains a second send gate');
   assert.equal(assignedReview(state, input), null, 'sending alone is not a receipt');
   assert.equal(transitionReview(state, row.id, 'queued', at).status, 'queued');
+  assert.equal(assignedReview(state, input), null, 'acceptance into the host queue is not acknowledgement');
+  assert.equal(transitionReview(state, row.id, 'running', at).status, 'running');
   assert.equal(assignedReview(state, input).id, row.id);
   for (const overrides of [{ taskId: 'T-02' }, { key: 'criteria-2' }, { phase: 'submission' }, { generation: 'g2' }, { sessionId: 'reviewer-b' }]) {
     assert.equal(assignedReview(state, { ...input, ...overrides }), null);
   }
-  assert.equal(transitionReview(state, row.id, 'running', at).status, 'running');
   assert.equal(assignedReview(state, input).status, 'running');
   assert.equal(transitionReview(state, row.id, 'done', at).status, 'done');
   assert.equal(assignedReview(state, input), null);
@@ -212,12 +241,14 @@ test('preserves unknown seats across version changes and only recovers the origi
   assert.equal(reserveReview(state, work('T-02', 'reviewer-a', newer)), null, 'an unknown older version still owns the session');
   assert.ok(reserveReview(state, work('T-02', 'reviewer-b', newer)));
   assert.equal(reserveReview(state, work('T-03', 'reviewer-c', newer)), null, 'unknown counts in capacity');
-  const recovered = transitionReview(state, row.id, 'queued', at); // Simulated confirmed receipt for the same request.
+  const recovered = transitionReview(state, row.id, 'received', at); // Same recipient acknowledges an old request, without review access.
   assert.equal(recovered.requestId, row.requestId);
-  assert.equal(assignedReview(state, input).requestId, row.requestId);
+  assert.equal(assignedReview(state, input), null, 'a retired acknowledgement is not permission even for the old version');
   assert.equal(assignedReview(state, { ...input, ...newer }), null, 'recovery cannot confer access to the new version');
-  transitionReview(state, row.id, 'running', at);
-  transitionReview(state, row.id, 'done', at);
+  assert.equal(transitionReview(state, row.id, 'running', at), null);
+  assert.equal(reserveReview(state, work('T-03', 'reviewer-c', newer)), null, 'a retired receipt still occupies a seat until safe idle');
+  transitionReview(state, row.id, 'closed', at);
+  assert.equal(reserveReview(state, input), null);
   assert.ok(reserveReview(state, work('T-01', 'reviewer-a', newer)));
 });
 
@@ -226,8 +257,8 @@ test('an explicit never-sent close permits repicking the same key without reopen
   const input = work('T-01', 'reviewer-a');
   const row = reserveReview(state, input);
   assert.equal(transitionReview(state, row.id, 'closed', at, { neverSent: true }).neverSent, true);
-  assert.equal(reserveReview(state, input), null, 'attempt another session rather than immediately repeating selection');
-  const retry = reserveReview(state, { ...input, sessionId: 'reviewer-b' });
+  const retry = reserveReview(state, input);
+  assert.equal(retry.sessionId, row.sessionId, 'a fresh pass can select the only eligible session again');
   assert.notEqual(retry.requestId, row.requestId);
   transitionReview(state, retry.id, 'sending', at);
   // The caller persisted the send gate, but then confirmed it did not invoke delivery.

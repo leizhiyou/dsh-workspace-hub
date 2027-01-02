@@ -4,6 +4,7 @@ import { collectedDelegatedReceipt, delegatedAdmissionReason, delegatedAdmission
 import { developmentAcceptanceView, developmentCoverageOf, developmentDecisionToken, developmentEvidenceReason, developmentPrimaryForMember, developmentReadiness, developmentUnitFor, developmentUnitView, normalizeWorkspaceReviewOperations, projectScopeForDevelopment, proposeDevelopmentUnit } from './delegated-development.js';
 import { isWorkspaceReviewPolicy, sameWorkspaceReviewAnchor, workspaceReviewProjects, workspaceReviewSubject } from './review-workspace-policy.js';
 import { assignedReview, hasReviewConflict, reviewReservations, transitionReview } from './review-reservations.js';
+import { currentLocalReviewDirectory, withinReviewProject } from './review-session-location.js';
 import { captureCodeReviewSource, readCodeReviewSource } from './artifact-source.js';
 import { listArtifactDrafts, listArtifactSnapshots } from './store.js';
 
@@ -102,7 +103,9 @@ function currentReviewAssignment(state, task, policy, sid) {
 
 function reviewerEligible(service, ws, task, policy, sid, state) {
   return reviewerIndependent(service, ws, task, policy, sid, state)
-    && (!isWorkspaceReviewPolicy(policy) || Boolean(currentReviewAssignment(state, task, policy, sid)));
+    && (!isWorkspaceReviewPolicy(policy) || Boolean(currentReviewAssignment(state, task, policy, sid)
+      && withinReviewProject(developmentUnitFor(state, task.id)?.baselineStamp?.repositoryRoot,
+        currentLocalReviewDirectory(service, service.ctx.agents.get(sid)))));
 }
 
 function coordinatorEligible(service, state, task, sid) {
@@ -529,12 +532,14 @@ export function waitingWorkspaceReview(service, ws, state, task) {
 export async function checkWorkspaceReviewReader(service, ws, state, task, agent, binding) {
   const policy = developmentPolicyOf(state);
   const unit = developmentUnitFor(state, task.id);
-  if (!unit || !reviewerIndependent(service, ws, task, policy, agent?.id, state)) return false;
+  const directory = currentLocalReviewDirectory(service, agent);
+  if (!unit || !withinReviewProject(unit.baselineStamp?.repositoryRoot, directory)
+    || !reviewerIndependent(service, ws, task, policy, agent?.id, state)) return false;
   const context = { ws, state, agent };
   try {
     if (binding.phase === 'opening') await readCodeReviewSource(service, context, unit.baselineStamp);
     else await readDevelopmentEvidence(service, context, task);
-    return reviewerIndependent(service, ws, task, policy, agent.id, state);
+    return directory === currentLocalReviewDirectory(service, agent) && reviewerIndependent(service, ws, task, policy, agent.id, state);
   } catch (error) {
     if (!(error instanceof HubError)) throw error;
     return false;
@@ -543,7 +548,6 @@ export async function checkWorkspaceReviewReader(service, ws, state, task, agent
 
 function completeWorkspaceReview(c, assignment, at) {
   if (!assignment) return;
-  if (assignment.status === 'queued') transitionReview(c.state, assignment.id, 'running', at);
   transitionReview(c.state, assignment.id, 'done', at);
 }
 
@@ -570,15 +574,21 @@ function reviewView(service, ws, state, task) {
   const pendingDispatch = isWorkspaceReviewPolicy(policy) && waitingWorkspaceReview(service, ws, state, task);
   if (pendingDispatch) {
     const bookings = reviewReservations(state);
-    const current = bookings.find((entry) => entry.taskId === task.id && !['done', 'closed'].includes(entry.status));
+    const current = bookings.find((entry) => entry.taskId === task.id && entry.phase === pendingDispatch.phase
+      && entry.key === pendingDispatch.key && entry.generation === pendingDispatch.generation && !['done', 'closed'].includes(entry.status));
+    const olderAttempt = bookings.some((entry) => entry.taskId === task.id && !['done', 'closed'].includes(entry.status));
     const stopped = bookings.some((entry) => entry.taskId === task.id && entry.phase === pendingDispatch.phase
-      && entry.key === pendingDispatch.key && entry.status === 'closed' && entry.neverSent !== true);
-    versions.dispatchReasonLabel = current?.status === 'unknown' || current?.status === 'sending'
-      ? '评审派发结果待确认；系统不会重复发送。'
-      : current ? '已为整功能安排独立评审。'
+      && entry.key === pendingDispatch.key && ['done', 'closed'].includes(entry.status) && entry.neverSent !== true);
+    const dispatchLabels = {
+      reserved: '已预留评审席位，尚未投递。', sending: '评审派发结果待确认；系统不会重复发送。',
+      unknown: '评审派发结果待确认；系统不会重复发送。', queued: '评审通知已入队，等待接收会话确认。',
+      running: '独立会话已确认接收本版评审。', received: '本次接收未获得评审资格，等待释放席位。',
+    };
+    versions.dispatchReasonLabel = current ? dispatchLabels[current.status]
+      : olderAttempt ? '旧阶段或旧稿仍占用评审席位；当前版本尚未派发。'
         : stopped ? '本版评审已结束但未完成核对。请协调会话核对后重提，或保留人工。'
-        : bookings.filter((entry) => !['done', 'closed'].includes(entry.status)).length >= 2 ? '评审名额已满，等待可用席位。'
-          : '等待有权限且未参与本功能的空闲会话；不会自动新建会话。';
+          : bookings.filter((entry) => !['done', 'closed'].includes(entry.status)).length >= 2 ? '评审名额已满，等待可用席位。'
+            : '等待有权限且未参与本功能的空闲会话；不会自动新建会话。';
   }
   const reason = activeReason(state, task) || (task.status === 'review'
     ? submissionReason(service, ws, task, policy, submission, state)
@@ -821,17 +831,22 @@ export async function runDelegatedReview(service, c, op) {
 
   if (op === 'acknowledge_dispatch') {
     const booking = reviewReservations(state).find((entry) => entry.sessionId === sid && entry.requestId === p.request_id);
-    const current = booking && state.tasks.find(({ id }) => id === booking.taskId);
+    if (!booking || !['sending', 'unknown', 'queued', 'running', 'received'].includes(booking.status)) {
+      throw fail('stale-review-dispatch', '没有与本会话匹配的评审派发。', 409);
+    }
+    const current = state.tasks.find(({ id }) => id === booking.taskId);
     const policy = developmentPolicyOf(state);
     const binding = current && workspaceReviewBinding(state, current, policy);
-    if (!binding || binding.key !== booking.key || binding.generation !== booking.generation || binding.phase !== booking.phase
-      || !reviewerIndependent(service, c.ws, current, policy, sid, state)
-      || !['sending', 'unknown', 'queued', 'running'].includes(booking.status)) {
-      throw fail('stale-review-dispatch', '没有与本会话和当前整功能匹配的评审派发。', 409);
-    }
+    const retired = booking.status === 'received' || !binding || binding.key !== booking.key
+      || binding.generation !== booking.generation || binding.phase !== booking.phase
+      || !await checkWorkspaceReviewReader(service, c.ws, state, current, c.agent, binding);
     c.manageDelegated = true;
-    if (booking.status !== 'running') transitionReview(state, booking.id, 'running', nowIso());
+    const next = retired ? 'received' : 'running';
+    if (booking.status !== next) transitionReview(state, booking.id, next, nowIso());
     else c.skipStateSave = true;
+    // Receipt of the exact already-delivered notice remains useful after a
+    // rotation. It is not permission to identify or review the retired task.
+    if (retired) return { acknowledged: true, retired: true };
     return { acknowledged: true, taskId: current.id, phase: binding.phase };
   }
 
@@ -925,6 +940,9 @@ export async function runDelegatedReview(service, c, op) {
     }
     if (codeLane(task) && p.development_unit_key !== criteria.unitKey) {
       throw fail('stale-development-unit', '请先读取整功能的影响与成员，再按所见范围确认准则。');
+    }
+    if (assignment && !await checkWorkspaceReviewReader(service, c.ws, state, task, c.agent, assignment)) {
+      throw fail('development-baseline-unverified', '评审会话已不能核对当前项目基线，不保存开工确认。');
     }
     beforeCommit(c, () => { assertActive(state, task); assertReviewer(service, c, task, policy); completeWorkspaceReview(c, assignment, nowIso()); });
     if (criteria.confirmation?.sessionId === sid) return { ...observation(service, c, task, policy), already: true };

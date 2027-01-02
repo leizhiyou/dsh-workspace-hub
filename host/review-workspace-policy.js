@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { HubError, nowIso } from './constants.js';
+import { reviewCoordinatorHistory } from './review-reservations.js';
 
 export const WORKSPACE_REVIEW_MODE = 'workspace';
 export const WORKSPACE_REVIEW_LIMIT = 2;
@@ -43,9 +44,9 @@ export function validWorkspaceReviewPolicy(row, workspaceId) {
 
 /** Send business terms and opaque bindings to the Owner, not Git or filesystem anchors. */
 export function workspaceReviewChoices(discovered) {
-  return discovered.map(({ id, project, business, operations, taskTypes, manualExceptions, confirmationToken }) => ({
+  return discovered.map(({ id, project, business, repository, chain, operations, taskTypes, manualPaths, manualExceptions, confirmationToken }) => ({
     id, label: `${project} · ${business}`, project, business, operations: [...operations], taskTypes: [...taskTypes],
-    manualExceptions: [...manualExceptions], confirmationToken,
+    location: repository, chainId: chain.id, coverage: [...chain.paths], manualPaths: [...manualPaths], manualExceptions: [...manualExceptions], confirmationToken,
   }));
 }
 
@@ -54,6 +55,7 @@ export function workspaceReviewPolicyView(row) {
   return { version: row?.version ?? 0, enabled: row?.enabled === true,
     configuration: row && !managed ? 'legacy' : WORKSPACE_REVIEW_MODE,
     selectedIds: managed ? row.grants.map(({ id }) => id) : [], hardRules: structuredClone(row?.hardRules || []),
+    approvedScopes: managed ? workspaceReviewChoices(row.grants) : [],
     updatedAt: row?.updatedAt ?? null };
 }
 
@@ -75,9 +77,14 @@ export function buildWorkspaceReviewPolicy({ workspaceId, policyId, previous, in
     if (!Array.isArray(seen) || !seen.length || seen.length > MAX_SCOPES || available.size !== discovered.length
       || seen.some((entry) => !entry || typeof entry.id !== 'string' || typeof entry.token !== 'string')
       || new Set(seen.map((entry) => entry?.id)).size !== seen.length) throw stale();
-    row.grants = seen.map(({ id, token } = {}) => {
+    const previousGrants = new Map((isWorkspaceReviewPolicy(previous) ? previous.grants : []).map((entry) => [entry.id, entry]));
+    row.grants = seen.map(({ id, token, previous_token } = {}) => {
       const entry = available.get(id);
       if (!entry || typeof token !== 'string' || token !== entry.confirmationToken) throw stale();
+      const old = previousGrants.get(id);
+      if (old && old.confirmationToken !== token && previous_token !== old.confirmationToken) {
+        throw error('development-scope-reconfirmation-required', '此业务声明与已授权范围不同。请明确核对并确认新范围，不能随必过项一起更新。');
+      }
       return { ...structuredClone(entry), projectId: workspaceReviewProjectId(workspaceId, entry.repository) };
     }).sort((a, b) => a.id.localeCompare(b.id, 'en'));
     if (!validWorkspaceReviewPolicy(row, workspaceId)) throw stale();
@@ -106,7 +113,7 @@ export function workspaceProjectForReview(policy, projectId) {
 export function workspaceReviewProjects(policy) {
   if (!isWorkspaceReviewPolicy(policy) || !policy.enabled) return [];
   return [...new Set(policy.grants.map(({ projectId }) => projectId))].map((id) => workspaceProjectForReview(policy, id))
-    .filter(Boolean).map(({ id, label, chains, manualExceptions }) => ({ id, label, manualExceptions,
+    .filter(Boolean).map(({ id, label, repository, chains, manualExceptions }) => ({ id, label, location: repository, manualExceptions,
       chains: chains.map(({ id, title, taskTypes, operations }) => ({ id, title, taskTypes: [...taskTypes], operations: [...operations] })) }));
 }
 
@@ -116,7 +123,7 @@ export function workspaceReviewSubject(state, task) {
   if (!task.requirementId) return typeof task.sourceSessionId === 'string' && task.sourceSessionId
     ? digest(['standalone', task.sourceSessionId, task.moduleId || null]) : null;
   const req = state.requirements?.find(({ id }) => id === task.requirementId);
-  if (!req || req.archivedAt || !['confirmed', 'active'].includes(req.status)) return null;
+  if (!req || req.archivedAt || !['confirmed', 'active'].includes(req.status) || !reviewCoordinatorHistory(req)) return null;
   const coordinator = req.coordinatorSessionId || req.sourceSessionId;
   return coordinator ? digest([req.id, coordinator, req.title, req.description, req.acceptance, req.moduleId || null]) : null;
 }

@@ -139,6 +139,7 @@ async function fixture(t, name, { multipleMembers = false } = {}) {
   const deliveries = [], unsafeCalls = [], warnings = [];
   const agents = new Map();
   const byId = new Map();
+  const locations = new Map();
   const state = () => store.loadState(workspaceId);
   const reservations = async () => reviewReservations(await state());
 
@@ -148,8 +149,10 @@ async function fixture(t, name, { multipleMembers = false } = {}) {
     const agent = {
       id: `session-r12-${name}-${index}-${role}`,
       status: 'idle', sections: [], inbox: { nextTurn: [], nextStep: [] },
-      session: { header: { cwd: role === 'wrong-project' ? adjacent.directory : project.directory } },
+      session: { header: { cwd: project.directory } },
     };
+    // The session header is only a snapshot; the Host owns the live location.
+    locations.set(agent.session, { cwd: role === 'wrong-project' ? adjacent.directory : project.directory, execHost: undefined });
     let inMaintenance = false;
     agent.runMaintenance = async (callback) => {
       if (inMaintenance || agent.status !== 'idle' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) {
@@ -194,6 +197,10 @@ async function fixture(t, name, { multipleMembers = false } = {}) {
   const forbidden = (method) => () => { unsafeCalls.push(method); throw new Error(`Fixture forbids ${method}`); };
   const service = new HubService({
     workspaceRegistry, agents: { get: (id) => byId.get(id) },
+    workingDirectory: {
+      get: (session) => locations.get(session)?.cwd,
+      host: (session) => locations.get(session)?.execHost,
+    },
     sessionController: {
       state: async ({ sessionId }) => ({ active: byId.has(sessionId), running: byId.get(sessionId)?.status === 'running', queue: [], pendingInput: [] }),
       create: forbidden('sessionController.create'), prompt: forbidden('sessionController.prompt'), resolveAgent: forbidden('sessionController.resolveAgent'),
@@ -290,7 +297,7 @@ async function fixture(t, name, { multipleMembers = false } = {}) {
   const setChoice = (unit, choice) => ownerReview('decide_development_unit', {
     primaryTaskId: unit.primaryTaskId, expectedToken: unit.expectedToken, choice, confirm: true,
   });
-  const criteria = (id) => review('coordinator', 'propose_criteria', { id, expected_criteria_version: 0, items: [] });
+  const criteria = (id, expected_criteria_version = 0) => review('coordinator', 'propose_criteria', { id, expected_criteria_version, items: [] });
   const assign = (id, role) => ownerAction('task.assign', { id, session_id: agent(role).id });
   const start = (id, role = 'executor', delegated_claim = 'preserve') => task(role, 'claim', { task_id: id, delegated_claim });
   async function submit(id, head, files, role = 'executor', primary = true) {
@@ -327,6 +334,16 @@ async function fixture(t, name, { multipleMembers = false } = {}) {
     await settled();
     assert.equal(deliveries.length, index + 1);
     await rejection(review('standby', 'acknowledge_dispatch', { request_id: message.id }), 'stale-review-dispatch');
+    // A queued notice is not authority, even when the recipient knows the
+    // exact current task and versions from an independent fixture observation.
+    const current = await review('coordinator', 'read', { id });
+    assert.ok(!(await review('reviewer', 'list')).tasks.some((task) => task.id === id));
+    await rejection(review('reviewer', 'read', { id }), 'reviewer-required', 403);
+    if (phase === 'opening') {
+      await rejection(review('reviewer', 'confirm_criteria', {
+        ...binding(id, current), development_unit_key: current.developmentScope.expectedToken,
+      }), 'reviewer-required', 403);
+    } else await rejection(review('reviewer', 'claim', claimFor(id, current)), 'reviewer-required', 403);
     assert.equal(agent('reviewer').inbox.nextTurn.shift()?.id, message.id);
     agent('reviewer').status = 'running'; // Consume a synthetic turn; no model is ever invoked.
     assert.deepEqual(await review('reviewer', 'acknowledge_dispatch', { request_id: message.id }), { acknowledged: true, taskId: id, phase });
@@ -339,7 +356,7 @@ async function fixture(t, name, { multipleMembers = false } = {}) {
     await settled();
   }
 
-  async function opening(id, withheld = []) {
+  async function opening(id, { withheld = [], checkHostChange = false } = {}) {
     await criteria(id);
     const requestId = await take(id, 'opening', 0, withheld);
     const view = await review('reviewer', 'read', { id });
@@ -353,6 +370,18 @@ async function fixture(t, name, { multipleMembers = false } = {}) {
     await rejection(review('coordinator', 'confirm_criteria', payload), 'reviewer-required', 403);
     await rejection(review('executor', 'confirm_criteria', payload), 'reviewer-required', 403);
     await rejection(review('reviewer', 'confirm_criteria', { ...payload, development_unit_key: '0'.repeat(64) }), 'stale-development-unit');
+    if (checkHostChange) {
+      // The header still shows a local cwd, but the acknowledged session has
+      // since switched execution hosts. The live Host result takes precedence.
+      const location = locations.get(agent('reviewer').session);
+      location.execHost = 'synthetic-exec-host';
+      try {
+        await rejection(review('reviewer', 'read', { id }), 'reviewer-required', 403);
+        await rejection(review('reviewer', 'confirm_criteria', payload), 'reviewer-required', 403);
+      } finally {
+        location.execHost = undefined;
+      }
+    }
     assert.equal((await review('reviewer', 'confirm_criteria', payload)).criteriaConfirmed, true);
     await endTurn();
     assert.equal((await reservations()).find((row) => row.requestId === requestId).status, 'done');
@@ -401,7 +430,7 @@ test('workspace Owner authorization reuses an independent live Agent at opening 
   await rejection(f.start(id), 'claim-would-require-manual');
   assert.equal((await f.stored(id)).status, 'assigned');
 
-  const opening = await f.opening(id, [main.title, member.title]);
+  const opening = await f.opening(id, { withheld: [main.title, member.title], checkHostChange: true });
   assert.equal(opening.developmentScope.projectId, planned.projectId);
   assert.deepEqual(opening.developmentScope.memberIds, [id, member.id].sort());
   assert.equal((await f.start(id)).task.status, 'in_progress');
@@ -524,44 +553,67 @@ test('an Owner choice to keep a cross-chain function manual survives a new scope
   assert.deepEqual(f.deliveries, []);
 });
 
-test('ordinary input parked at maintenance entry prevents followup and lets another idle session review', async (t) => {
-  const f = await fixture(t, 'input-at-maintenance');
-  await f.enable();
-  const { id } = await f.create('核对普通输入优先于派审');
-  await f.propose(id, await f.unitInput(id, ['templates']));
-  await f.assign(id, 'executor');
+for (const alternative of ['standby', 'reviewer']) {
+  test(`ordinary input prevents followup; ${alternative === 'standby' ? 'another idle session can take over' : 'the sole reviewer can retry on a later idle pass'}`, async (t) => {
+    const f = await fixture(t, `input-at-maintenance-${alternative}`);
+    await f.enable();
+    const { id } = await f.create('核对普通输入优先于派审');
+    await f.propose(id, await f.unitInput(id, ['templates']));
+    await f.assign(id, 'executor');
+    await f.settled();
 
-  const first = f.agent('reviewer');
-  const standby = f.agent('standby');
-  const runMaintenance = first.runMaintenance;
-  const ordinary = { id: 'ordinary-input-at-maintenance', role: 'user' };
-  let entries = 0;
-  first.runMaintenance = (callback) => runMaintenance((signal) => {
-    // The passive checks and Host idle lock have succeeded; input may now park
-    // in the inbox before the maintenance callback performs its live check.
-    entries++;
-    first.inbox.nextTurn.push(ordinary);
-    return callback(signal);
+    const first = f.agent('reviewer');
+    const next = f.agent(alternative);
+    if (next === first) f.agent('standby').status = 'running';
+    const runMaintenance = first.runMaintenance;
+    const ordinary = { id: 'ordinary-input-at-maintenance', role: 'user' };
+    let entries = 0;
+    first.runMaintenance = (callback) => runMaintenance((signal) => {
+      // The passive checks and Host idle lock have succeeded; input may now
+      // park in the inbox before maintenance performs its live check.
+      if (++entries === 1) first.inbox.nextTurn.push(ordinary);
+      return callback(signal);
+    });
+    await f.criteria(id);
+    await f.settled();
+
+    assert.equal(entries, 1);
+    assert.deepEqual(first.inbox.nextTurn, [ordinary]);
+    const [skipped] = await f.reservations();
+    assert.deepEqual([skipped.taskId, skipped.phase, skipped.sessionId, skipped.status, skipped.neverSent],
+      [id, 'opening', first.id, 'closed', true]);
+    if (next === first) {
+      assert.deepEqual(await f.reservations(), [skipped]);
+      assert.deepEqual(f.deliveries, []);
+      assert.equal(first.inbox.nextTurn.shift(), ordinary);
+      f.idle('reviewer');
+      await f.settled();
+      assert.equal(entries, 2);
+    }
+    const rows = await f.reservations();
+    assert.equal(rows.length, 2);
+    const replacement = rows[1];
+    assert.deepEqual([replacement.taskId, replacement.phase, replacement.key, replacement.sessionId, replacement.status],
+      [id, 'opening', skipped.key, next.id, 'queued']);
+    assert.notEqual(replacement.requestId, skipped.requestId);
+    assert.deepEqual(f.deliveries.map((entry) => [entry.role, entry.message.id, entry.inMaintenance, entry.durableBeforeUnlock]),
+      [[alternative, replacement.requestId, true, 'queued']]);
+    await rejection(f.review('reviewer', 'acknowledge_dispatch', { request_id: skipped.requestId }), 'stale-review-dispatch');
+    next.status = 'running';
+    assert.equal(next.inbox.nextTurn.shift()?.id, replacement.requestId);
+    assert.deepEqual(await f.review(alternative, 'acknowledge_dispatch', { request_id: replacement.requestId }),
+      { acknowledged: true, taskId: id, phase: 'opening' });
   });
-  await f.criteria(id);
-  await f.settled();
+}
 
-  assert.equal(entries, 1);
-  assert.deepEqual(first.inbox.nextTurn, [ordinary]);
-  const [skipped, replacement] = await f.reservations();
-  assert.deepEqual([skipped.taskId, skipped.phase, skipped.sessionId, skipped.status, skipped.neverSent],
-    [id, 'opening', first.id, 'closed', true]);
-  assert.deepEqual([replacement.taskId, replacement.phase, replacement.key, replacement.sessionId, replacement.status],
-    [id, 'opening', skipped.key, standby.id, 'queued']);
-  assert.notEqual(replacement.requestId, skipped.requestId);
-  assert.deepEqual(f.deliveries.map((entry) => [entry.role, entry.message.id, entry.inMaintenance, entry.durableBeforeUnlock]),
-    [['standby', replacement.requestId, true, 'queued']]);
-  await rejection(f.review('reviewer', 'acknowledge_dispatch', { request_id: skipped.requestId }), 'stale-review-dispatch');
-  standby.status = 'running';
-  assert.equal(standby.inbox.nextTurn.shift()?.id, replacement.requestId);
-  assert.deepEqual(await f.review('standby', 'acknowledge_dispatch', { request_id: replacement.requestId }),
-    { acknowledged: true, taskId: id, phase: 'opening' });
-});
+function loseNextReceipt(agent) {
+  const enqueue = agent.followup;
+  agent.followup = (message) => {
+    agent.followup = enqueue;
+    enqueue(message);
+    throw new Error('Synthetic Host lost its delivery receipt after enqueue');
+  };
+}
 
 test('an unconfirmed followup retains its original seat and only the recipient can acknowledge the delivered request', async (t) => {
   const f = await fixture(t, 'unknown-followup');
@@ -571,11 +623,7 @@ test('an unconfirmed followup retains its original seat and only the recipient c
   await f.assign(id, 'executor');
 
   const recipient = f.agent('reviewer');
-  const enqueue = recipient.followup;
-  recipient.followup = (message) => {
-    enqueue(message);
-    throw new Error('Synthetic Host lost its delivery receipt after enqueue');
-  };
+  loseNextReceipt(recipient);
   await f.criteria(id);
   await f.settled();
 
@@ -606,4 +654,51 @@ test('an unconfirmed followup retains its original seat and only the recipient c
   await f.endTurn();
   assert.deepEqual((await f.reservations()).map(({ requestId, status }) => [requestId, status]), [[original.id, 'done']]);
   assert.equal(f.deliveries.length, 1);
+});
+
+test('a rotated unknown notice can be acknowledged as retired without disclosing or authorizing the new scope', async (t) => {
+  const f = await fixture(t, 'retired-unknown');
+  await f.enable();
+  const { id } = await f.create('核对换版后只确认旧派审送达');
+  const input = await f.unitInput(id, ['templates']);
+  const { unit } = await f.propose(id, input);
+  await f.assign(id, 'executor');
+
+  const recipient = f.agent('reviewer');
+  loseNextReceipt(recipient);
+  await f.criteria(id);
+  await f.settled();
+  const [unknown] = await f.reservations();
+  assert.equal(unknown.status, 'unknown');
+  const original = recipient.inbox.nextTurn.shift();
+  assert.equal(original?.id, unknown.requestId);
+
+  const before = await f.review('coordinator', 'read', { id });
+  const { unit: nextUnit } = await f.propose(id, { ...input, expectedRevision: unit.version, impact: '固定稿只更新模板的紧凑布局。' });
+  assert.notEqual(nextUnit.expectedToken, unit.expectedToken);
+  await f.criteria(id, before.criteriaHeadVersion);
+  await f.settled();
+  assert.deepEqual(await f.reservations(), [unknown], 'an unconfirmed old notice still occupies its seat');
+  assert.equal(f.deliveries.length, 1);
+
+  recipient.status = 'running';
+  const payload = { request_id: original.id };
+  await rejection(f.review('standby', 'acknowledge_dispatch', payload), 'stale-review-dispatch');
+  assert.deepEqual(await f.review('reviewer', 'acknowledge_dispatch', payload), { acknowledged: true, retired: true });
+  assert.deepEqual((await f.reservations()).map(({ requestId, status }) => [requestId, status]), [[original.id, 'received']]);
+  assert.deepEqual(await f.review('reviewer', 'acknowledge_dispatch', payload), { acknowledged: true, retired: true });
+  await rejection(f.review('reviewer', 'read', { id }), 'reviewer-required', 403);
+  const fresh = await f.review('coordinator', 'read', { id });
+  await rejection(f.review('reviewer', 'confirm_criteria', {
+    ...binding(id, fresh), development_unit_key: fresh.developmentScope.expectedToken,
+  }), 'reviewer-required', 403);
+
+  await f.endTurn();
+  const [retired, replacement] = await f.reservations();
+  assert.equal(retired.status, 'closed');
+  assert.equal(replacement.status, 'queued');
+  assert.notEqual(replacement.key, retired.key);
+  assert.notEqual(replacement.requestId, retired.requestId);
+  assert.deepEqual(f.deliveries.map(({ message }) => message.id), [original.id, replacement.requestId]);
+  await rejection(f.review('reviewer', 'read', { id }), 'reviewer-required', 403);
 });

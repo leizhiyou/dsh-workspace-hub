@@ -3295,21 +3295,27 @@ window.__ModuleLoader__.load({
     const workspaceScopeTexts = (value) => Array.isArray(value) && value.every(workspaceScopeText);
     const validWorkspaceRule = (rule) => workspaceScopeText(rule?.expect) && rule.expect.trim().length <= 500
       && typeof rule.evidence === 'string' && Object.hasOwn(DELEGATED_EVIDENCE_LABEL, rule.evidence);
+    const validWorkspaceScope = (choice) => ['id', 'label', 'project', 'business', 'location', 'chainId', 'confirmationToken']
+      .every((key) => workspaceScopeText(choice?.[key])) && delegatedScopeToken.test(choice.id) && delegatedScopeToken.test(choice.confirmationToken)
+      && workspaceScopeTexts(choice.operations) && workspaceScopeTexts(choice.manualExceptions)
+      && workspaceScopeTexts(choice.coverage) && workspaceScopeTexts(choice.manualPaths)
+      && Array.isArray(choice.taskTypes) && choice.taskTypes.length > 0 && choice.taskTypes.every((type) => DEVELOPMENT_TASK_TYPES.includes(type));
+    const workspaceLocationLabel = (location) => location === '.' ? '工作区根目录' : location;
 
     function isWorkspaceDevelopmentPolicy(policy) {
       return Number.isSafeInteger(policy?.version) && policy.version >= 0 && typeof policy.enabled === 'boolean'
         && (!policy.enabled || policy.version > 0) && ['workspace', 'legacy'].includes(policy.configuration)
         && workspaceScopeTexts(policy.selectedIds) && new Set(policy.selectedIds).size === policy.selectedIds.length
+        && Array.isArray(policy.approvedScopes) && policy.approvedScopes.length === policy.selectedIds.length
+        && policy.approvedScopes.every((entry) => validWorkspaceScope(entry) && policy.selectedIds.includes(entry.id))
+        && new Set(policy.approvedScopes.map(({ id }) => id)).size === policy.approvedScopes.length
         && Array.isArray(policy.hardRules) && policy.hardRules.every((rule) => validWorkspaceRule(rule)
           && workspaceScopeText(rule.id) && rule.required === true);
     }
 
     function isWorkspaceDevelopmentRead(data) {
       return isWorkspaceDevelopmentPolicy(data.policy) && Array.isArray(data.defaults) && data.defaults.every(validWorkspaceRule)
-        && Array.isArray(data.choices) && data.choices.every((choice) => ['id', 'label', 'project', 'business', 'confirmationToken']
-          .every((key) => workspaceScopeText(choice?.[key])) && workspaceScopeTexts(choice.operations) && workspaceScopeTexts(choice.manualExceptions)
-          && Array.isArray(choice.taskTypes) && choice.taskTypes.length > 0
-          && choice.taskTypes.every((type) => DEVELOPMENT_TASK_TYPES.includes(type)))
+        && Array.isArray(data.choices) && data.choices.every(validWorkspaceScope)
         && new Set(data.choices.map(({ id }) => id)).size === data.choices.length
         && Array.isArray(data.units) && data.units.every(isDevelopmentUnit)
         && data.routing?.limit === 2 && typeof data.routing.reuseSupported === 'boolean' && data.routing.automaticCreation === false;
@@ -3318,14 +3324,18 @@ window.__ModuleLoader__.load({
     function workspaceDevelopmentDraft({ policy, defaults }) {
       const rules = policy.configuration === 'workspace' && policy.hardRules.length ? policy.hardRules : defaults;
       return { enabled: policy.enabled, selectedIds: policy.configuration === 'workspace' ? policy.selectedIds : [],
-        hardRules: rules.map(({ expect, evidence }) => ({ expect, evidence })) };
+        reviewedChanges: {}, hardRules: rules.map(({ expect, evidence }) => ({ expect, evidence })) };
     }
 
-    function workspaceDevelopmentError(draft, choices) {
+    function workspaceDevelopmentError(draft, choices, approvedScopes) {
       if (!draft.enabled) return '';
       if (!choices.length) return '没有可授权的业务链路。请协调会话准备业务清单。';
       if (!draft.selectedIds.length) return '请选择至少一条要授权的项目业务链路。';
       if (draft.selectedIds.some((id) => !choices.some((choice) => choice.id === id))) return '有已选链路不再可用，请取消勾选后重新核对。';
+      if (approvedScopes.some((old) => draft.selectedIds.includes(old.id) && choices.some((choice) => choice.id === old.id
+        && choice.confirmationToken !== old.confirmationToken && draft.reviewedChanges?.[old.id] !== choice.confirmationToken))) {
+        return '已授权业务声明发生变化。请核对并采用新范围，或取消勾选。';
+      }
       if (!draft.hardRules.length || draft.hardRules.length > 12 || draft.hardRules.some((rule) => !validWorkspaceRule(rule))) {
         return '请填写 1 到 12 条必过项（每条 500 字以内），并选择证据来源。';
       }
@@ -5828,12 +5838,17 @@ window.__ModuleLoader__.load({
         : '停用后，新任务不进入试点。在途委托转人工，已归集的独立评审回执保留。');
     }
 
-    function WorkspaceDevelopmentFields({ draft, choices, savedEnabled, update }) {
+    function WorkspaceDevelopmentFields({ draft, choices, approvedScopes, savedEnabled, update }) {
       const available = new Set(choices.map(({ id }) => id));
+      const approved = new Map(approvedScopes.map((choice) => [choice.id, choice]));
       const rows = choices.concat(draft.selectedIds.filter((id) => !available.has(id))
-        .map((id, index) => ({ id, label: '已选范围 ' + (index + 1) + '（当前清单中不可用，请取消勾选）' })));
-      const choose = (id, checked) => update((current) => ({ ...current, selectedIds: checked
-        ? [...new Set([...current.selectedIds, id])] : current.selectedIds.filter((selected) => selected !== id) }));
+        .map((id) => ({ ...approved.get(id), id, label: (approved.get(id)?.label || '已选范围') + '（当前清单中不可用，请取消勾选）' })));
+      const choose = (id, checked) => update((current) => {
+        const reviewedChanges = { ...current.reviewedChanges };
+        delete reviewedChanges[id];
+        return { ...current, reviewedChanges, selectedIds: checked
+          ? [...new Set([...current.selectedIds, id])] : current.selectedIds.filter((selected) => selected !== id) };
+      });
       return h(React.Fragment, null,
         h('label', { className: 'wh-checkline' },
           h('input', { type: 'checkbox', role: 'switch', 'aria-checked': draft.enabled, checked: draft.enabled,
@@ -5842,34 +5857,59 @@ window.__ModuleLoader__.load({
           h('span', {}, '启用功能开发委托评审')),
         h('p', { className: 'wh-field-hint' }, '勾选和修改只在本页草稿中；核对并确认保存前，仍以已保存的规则为准。'),
         h('fieldset', { className: 'wh-delegated-group' }, h('legend', { className: 'wh-field-label' }, '授权项目业务链路'),
-          rows.length ? h('div', { className: 'wh-delegated-options' }, rows.map(({ id, label, project, business }) =>
-            h('label', { key: id, className: 'wh-checkline' }, h('input', { type: 'checkbox', checked: draft.selectedIds.includes(id),
-              onChange: (e) => choose(id, e.target.checked) }), h('span', {}, label,
-              project && label !== project + ' · ' + business ? h('span', { className: 'wh-field-hint', style: { display: 'block' } }, project, ' · ', business) : null)))) : null,
+          rows.length ? h('div', { className: 'wh-delegated-options' }, rows.map((choice) => {
+            const { id, label, location, chainId } = choice;
+            const duplicate = rows.some((other) => other.id !== id && other.location === location && other.label === label);
+            const old = approved.get(id);
+            const selected = draft.selectedIds.includes(id);
+            const changed = available.has(id) && old && old.confirmationToken !== choice.confirmationToken;
+            const reviewed = draft.reviewedChanges?.[id] === choice.confirmationToken;
+            return h('div', { key: id },
+              h('label', { className: 'wh-checkline' }, h('input', { type: 'checkbox', checked: selected, onChange: (e) => choose(id, e.target.checked) }),
+                h('span', {}, label, location ? '（位置：' + workspaceLocationLabel(location) + (duplicate ? ' · 链路：' + chainId : '') + '）' : '')),
+              selected && changed ? h('details', { open: true }, h('summary', {}, reviewed ? '已选择核对新版范围 · 尚未保存' : '业务声明已变化 · 不沿用旧授权'),
+                h('div', {}, '原允许操作：', old.operations.join('、')), h('div', {}, '现允许操作：', choice.operations.join('、')),
+                h('div', {}, '原覆盖范围：', old.coverage.join('、')), h('div', {}, '现覆盖范围：', choice.coverage.join('、')),
+                !reviewed ? h('button', { type: 'button', className: 'wh-btn xs', onClick: () => update((current) => ({ ...current,
+                  reviewedChanges: { ...current.reviewedChanges, [id]: choice.confirmationToken } })) }, '核对并采用新范围…') : null) : null);
+          })) : null,
           choices.length ? h('p', { className: 'wh-field-hint' }, '只授权勾选的链路；确认页会列出操作、任务类型和人工例外。')
             : h('p', { className: 'wh-field-hint' }, '这里还没有可授权的项目业务链路。请协调会话准备业务清单。')),
         delegatedHardRuleFields(draft, update));
     }
 
     function WorkspaceDevelopmentConfirmation({ snapshot }) {
-      const { payload, choices, replacesLegacy } = snapshot;
+      const { payload, choices, replacesLegacy, priorScopes, routing } = snapshot;
+      const prior = new Map(asArray(priorScopes).map((entry) => [entry.id, entry]));
       if (!payload.enabled) return h('p', { className: 'wh-form-note' },
         '停用后，新功能开发任务不进入委托评审；在途开发委托转人工，已归集回执保留。文档／调研规则不受影响。');
       return h('div', { className: 'wh-confirm-facts' },
         replacesLegacy ? h('p', { className: 'wh-form-warning' }, '确认保存会改用本工作区授权，原按需求规则不再作为当前规则。') : null,
-        choices.map(({ id, label, project, business, operations, taskTypes, manualExceptions }) =>
+        choices.map(({ id, label, project, location, business, chainId, operations, taskTypes, manualExceptions, coverage, manualPaths }) =>
           h('div', { key: id, className: 'wh-delegated-group wh-confirm-fact' },
             h('b', {}, label),
-            h('div', {}, '项目：', project),
-            h('div', {}, '业务链路：', business),
+            h('div', {}, '项目：', project, '（位置：', workspaceLocationLabel(location), '）'),
+            h('div', {}, '业务链路：', business, '（', chainId, '）'),
             h('div', {}, '允许操作：', operations.length ? operations.join('、') : '无单列操作'),
             h('div', {}, '任务类型：', taskTypes.map((type) => TASK_TYPES[type].label).join('、')),
-            h('div', {}, '人工例外：', manualExceptions.length ? manualExceptions.join('、') : '无单列例外，仍遵循人工边界'))),
+            h('div', {}, '人工例外：', manualExceptions.length ? manualExceptions.join('、') : '无单列例外，仍遵循人工边界'),
+            prior.has(id) ? h('details', { open: true }, h('summary', {}, '重新授权：对照原范围'),
+              h('div', {}, '原项目：', prior.get(id).project, ' · ', prior.get(id).business),
+              h('div', {}, '原允许操作：', prior.get(id).operations.join('、')),
+              h('div', {}, '原任务类型：', prior.get(id).taskTypes.map((type) => TASK_TYPES[type].label).join('、')),
+              h('div', {}, '原人工例外：', prior.get(id).manualExceptions.join('、') || '无单列例外'),
+              h('div', {}, '原覆盖范围：', prior.get(id).coverage.join('、')),
+              h('div', {}, '本次覆盖范围：', coverage.join('、')),
+              h('div', {}, '原人工路径：', prior.get(id).manualPaths.join('、') || '无单列路径'),
+              h('div', {}, '本次人工路径：', manualPaths.join('、') || '无单列路径'))
+              : h('details', {}, h('summary', {}, '查看覆盖范围'), h('div', {}, coverage.join('、')),
+                manualPaths.length ? h('div', {}, '人工路径：', manualPaths.join('、')) : null))),
         h('div', { className: 'wh-confirm-fact' }, h('b', {}, '项目必过项'),
           h('ol', { className: 'wh-readable-lines' }, payload.hard_rules.map(({ expect, evidence }, index) =>
             h('li', { key: index }, expect, '（', DELEGATED_EVIDENCE_LABEL[evidence], '）')))),
         h('p', { className: 'wh-form-note' }, WORKSPACE_DEVELOPMENT_BOUNDARY),
         h('p', { className: 'wh-form-note' }, DEVELOPMENT_MANUAL_EXCEPTIONS),
+        routing ? h('p', { className: 'wh-form-note' }, '自动评审可能消耗模型额度。', workspaceDevelopmentRoutingNote(routing)) : null,
         h('p', { className: 'wh-form-note' }, '保存新版本会使旧规则下尚未归集的任务转人工；已归集的回执保留。'));
     }
 
@@ -6101,14 +6141,19 @@ window.__ModuleLoader__.load({
         if (workspaceDevelopment) {
           const { draft, policy, choices, mode } = pilot;
           if (!draft.enabled && !policy.enabled) return;
-          const error = workspaceDevelopmentError(draft, choices);
+          const error = workspaceDevelopmentError(draft, choices, policy.approvedScopes);
           if (error) { setPilot((current) => ({ ...current, error })); return; }
           const selected = draft.enabled ? draft.selectedIds.map((id) => choices.find((choice) => choice.id === id)) : [];
           const base = { expected_version: policy.version, confirm: true, enabled: draft.enabled };
-          const payload = draft.enabled ? { ...base, selected_scopes: selected.map(({ id, confirmationToken }) => ({ id, token: confirmationToken })),
+          const priorScopes = policy.approvedScopes.filter((old) => selected.some((choice) => choice.id === old.id
+            && choice.confirmationToken !== old.confirmationToken));
+          const payload = draft.enabled ? { ...base, selected_scopes: selected.map(({ id, confirmationToken }) => {
+              const previous = priorScopes.find((entry) => entry.id === id);
+              return { id, token: confirmationToken, ...(previous ? { previous_token: previous.confirmationToken } : {}) };
+            }),
             hard_rules: draft.hardRules.map(({ expect, evidence }) => ({ expect: expect.trim(), evidence })) } : base;
           setPilot((current) => ({ ...current, error: '' }));
-          setConfirmation({ kind: 'workspace-policy', lane, mode, workspaceId, payload, choices: selected,
+          setConfirmation({ kind: 'workspace-policy', lane, mode, workspaceId, payload, choices: selected, priorScopes, routing: pilot.routing,
             replacesLegacy: policy.configuration === 'legacy' });
           return;
         }
@@ -6130,8 +6175,9 @@ window.__ModuleLoader__.load({
           || confirmation.workspaceId !== workspaceId || workingRef.current) return;
         const { payload, mode } = confirmation;
         const workspacePolicy = confirmation.kind === 'workspace-policy';
-        const scopeChanged = workspacePolicy ? asArray(payload.selected_scopes).some(({ id, token }) =>
-          !pilot.choices.some((choice) => id === choice.id && token === choice.confirmationToken)) : confirmation.requirements.some((item) =>
+        const scopeChanged = workspacePolicy ? asArray(payload.selected_scopes).some(({ id, token, previous_token }) =>
+          !pilot.choices.some((choice) => id === choice.id && token === choice.confirmationToken)
+          || (previous_token && !pilot.policy.approvedScopes.some((entry) => entry.id === id && entry.confirmationToken === previous_token))) : confirmation.requirements.some((item) =>
           !requirements.some(({ id, scope, token }) => id === item.id && scope === item.scope && token === item.token));
         if (payload.expected_version !== pilot?.policy?.version
           || scopeChanged) {
@@ -6331,7 +6377,7 @@ window.__ModuleLoader__.load({
                       h('div', {}, h('button', { type: 'button', className: 'wh-btn xs', disabled: working,
                         onClick: () => loadPolicy(lane, '', false, pilot.mode) }, dirty ? '放弃修改并重读规则' : '重读规则')),
                       pilot.error ? h('p', { className: 'wh-form-err', role: 'alert', ref: pilotError, tabIndex: -1 }, pilot.error) : null,
-                      workspaceDevelopment ? h(WorkspaceDevelopmentFields, { draft: pilot.draft, choices: pilot.choices,
+                       workspaceDevelopment ? h(WorkspaceDevelopmentFields, { draft: pilot.draft, choices: pilot.choices, approvedScopes: pilot.policy.approvedScopes,
                         savedEnabled: saved.enabled, update: updateDraft }) : null,
                       currentUnits,
                       !workspaceDevelopment ? h(DelegatedPolicyFields, { draft: pilot.draft, requirements, reviewers,
