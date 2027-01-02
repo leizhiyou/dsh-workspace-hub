@@ -19,6 +19,7 @@ const activePolicy = { version: 2, enabled: true, requirementIds: [requirement.i
   hardRules: [{ id: 'H1', expect: '同版验证覆盖获准的业务影响', evidence: 'tests', required: true }], developmentScopes };
 const bounded = { primaryTaskId: 'T-1', title: '同步巡检计划', version: 1, expectedToken: 'b'.repeat(64),
   memberIds: ['T-1', 'T-2'], chainIds: ['templates', 'planning'], impact: '修改模板时同步计划',
+  verificationPlan: { unchanged: '不改变计划权限', success: '模板保存后核对计划同步', failure: '计划无效时保留旧计划' },
   risk: 'bounded', baseline: 'c'.repeat(40), choice: null };
 const task = (id, title) => ({ id, title, requirementId: requirement.id });
 const units = [bounded,
@@ -78,18 +79,19 @@ function settings({ policy = disabledPolicy, initialUnits = [], respond, refresh
     sessions: [{ id: 'reviewer', title: '独立核对会话' }, { id: 'not-eligible', title: '未列入会话池' }] },
   onClose() {}, act: (...args) => { generic.push(args); throw new Error('Unexpected generic action'); },
   onPolicySaved: async (id) => { refreshes.push(id); return state.refresh; } };
-  const view = () => {
+  const render = (component, args) => {
     cursor = 0;
     effects = [];
-    const tree = api.SettingsModal(props);
+    const tree = component(args);
     effects.forEach((effect) => effect());
     return tree;
   };
+  const view = () => render(api.SettingsModal, props);
   const open = async () => {
     await click(view(), '委托评审…');
     await click(view(), '功能开发');
   };
-  return { view, open, requests, refreshes, generic, props, state,
+  return { view, open, requests, refreshes, generic, props, state, api, render,
     actions: () => requests.map(({ body }) => body.action),
     writes: () => requests.map(({ body }) => body).filter(({ action }) => action.startsWith('set_') || action.startsWith('decide_')) };
 }
@@ -235,6 +237,7 @@ test('only pending bounded cross-chain units show a main choice and the saved ch
   assert.match(text(article(ui.view(), 'T-6')), /已选择保留人工验收/);
   click(article(ui.view(), 'T-1'), '允许委托评审…');
   assert.match(text(ui.view()), /核对整功能选择.*范围第 1 版.*修改模板时同步计划.*此选择不是验收/);
+  assert.match(text(ui.view()), /不变边界.*不改变计划权限.*正常验证计划.*模板保存后核对计划同步.*异常验证计划.*计划无效时保留旧计划/);
   click(ui.view(), '取消确认');
   assert.deepEqual(ui.writes(), []);
   click(article(ui.view(), 'T-1'), '允许委托评审…');
@@ -292,13 +295,16 @@ test('a known manual boundary from the task view prevents delegation despite a b
 test('a stale unit choice reloads changed impact without reporting success or retrying the write', async () => {
   const ui = settings({ policy: activePolicy, initialUnits: [bounded], respond({ action }, state) {
     if (action !== 'decide_development_unit') return;
-    state.units = [{ ...bounded, expectedToken: 'e'.repeat(64), version: 2, impact: '扩大到计划启用状态' }];
+    state.units = [{ ...bounded, expectedToken: 'e'.repeat(64), version: 2, impact: '扩大到计划启用状态', previousScope: {
+      version: 1, impact: bounded.impact, chainIds: ['templates'], memberIds: bounded.memberIds, verificationPlan: bounded.verificationPlan,
+    } }];
     return fault(409, '功能范围或选择已变化');
   } });
   await ui.open();
   click(article(ui.view(), 'T-1'), '允许委托评审…');
   await click(ui.view(), '确认允许委托');
   assert.match(text(ui.view()), /功能范围或选择已变化.*重新确认.*范围第 2 版.*扩大到计划启用状态/);
+  assert.match(text(ui.view()), /对照上一版范围.*旧影响.*修改模板时同步计划.*原链路.*模板编辑/);
   assert.doesNotMatch(text(ui.view()), /选择已保存/);
   assert.equal(button(ui.view(), '确认允许委托'), undefined);
   assert.equal(ui.writes().length, 1);
@@ -332,4 +338,37 @@ test('ambiguous write failure and confirmed write followed by refresh failure ha
     assert.equal(ui.writes().length, 1);
     assert.equal(button(ui.view(), '确认保留人工'), undefined);
   }
+});
+
+test('a cross-chain decision has a distinct status and a member goes to the whole-function task instead of signing alone', () => {
+  const { api } = settings();
+  const pending = { ...task('T-1'), status: 'assigned', delegatedReview: { state: 'eligible', lane: 'development', reason: 'development-owner-decision' } };
+  assert.equal(api.delegatedReviewPresentation(pending).label, '待用户决定验收方式');
+  assert.match(api.delegatedReviewPresentation(pending).reasonLabel, /设置.*委托评审.*功能开发/);
+  assert.ok(api.shouldWarnDelegatedClaim({ ...pending, status: 'unclaimed' }));
+  const member = { ...task('T-2'), status: 'review', delegatedReview: { state: 'manual', lane: 'development', primaryTaskId: 'T-1' } };
+  assert.equal(api.delegatedReviewPresentation(member).label, '等待整功能验收');
+  assert.equal(api.developmentAcceptanceBlocked(member), true);
+  let opened;
+  const details = api.DelegatedReviewDetails({ task: member, openTask: (id) => { opened = id; } });
+  click(details, '查看整功能主任务 T-1 →');
+  assert.equal(opened, 'T-1');
+  const covered = { ...member, status: 'done', delegatedReview: { ...member.delegatedReview, state: 'covered' } };
+  assert.equal(api.delegatedReviewPresentation(covered).label, '已完成 · 随整功能归集');
+});
+
+test('manual confirmation displays the member title and pinned submission version and refuses an old member snapshot', () => {
+  const ui = settings();
+  const member = { id: 'T-2', version: 3, status: 'review', issue: '', excluded: false };
+  const feature = { key: 'f'.repeat(64), scopeVersion: 2, memberCount: 1, pending: 0, members: [member] };
+  const primary = { ...task('T-1', '同步巡检计划'), status: 'review', result: { submissionVersion: 4, summary: '已实现同步计划' },
+    delegatedReview: { state: 'manual', featureAcceptance: feature } };
+  const snapshot = ui.api.captureAcceptanceSnapshot(primary, workspaceId, [task('T-2', '配套排程')]);
+  const dialog = ui.render(ui.api.TaskAcceptanceDialog, { task: primary, workspaceId, snapshot });
+  assert.match(text(dialog), /范围第 2 版.*T-2.*配套排程.*第 3 稿.*一份整功能用户回执/);
+  assert.equal(dialog.props.confirmDisabled, false);
+  assert.equal(ui.api.acceptanceRequestOf(snapshot).expected_development_group_key, feature.key);
+  const newTask = { ...primary, delegatedReview: { state: 'manual', featureAcceptance: { ...feature, key: 'e'.repeat(64) } } };
+  assert.equal(ui.api.acceptanceSnapshotMatches(newTask, workspaceId, snapshot), false);
+  assert.equal(ui.render(ui.api.TaskAcceptanceDialog, { task: newTask, workspaceId, snapshot }).props.confirmDisabled, true);
 });

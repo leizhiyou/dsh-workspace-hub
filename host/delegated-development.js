@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { HubError } from './constants.js';
+import { consensusSubmissionInfo } from './consensus-submission.js';
 
 const PREFIX = 'delegated-development:';
 const DEV_TYPES = new Set(['feature', 'bug']);
@@ -24,7 +25,7 @@ const string = (value) => typeof value === 'string' ? value.trim() : '';
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const boundary = (code, message, status = 409) => new HubError(message, `delegated-review/${code}`, status);
 const invalid = () => boundary('invalid-development-scope', '开发委托范围需包含明确的仓库、链路及互不重叠的路径。', 400);
-const invalidUnit = () => boundary('invalid-development-unit', '需明确整功能的成员、业务影响和固定基线。', 400);
+const invalidUnit = () => boundary('invalid-development-unit', '需明确整功能的成员、业务影响、固定基线及正常和异常验证计划。', 400);
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const configuredScope = (policy, id) => policy?.developmentScopes?.find((scope) => scope.requirementId === id) || null;
 const unitId = (primaryTaskId) => `${PREFIX}${primaryTaskId}`;
@@ -117,6 +118,14 @@ export function developmentUnitFor(state, taskId) {
   return found.length === 1 ? found[0] : null;
 }
 
+export function developmentPrimaryForMember(state, task) {
+  if (task?.delegatedReview?.lane !== 'development') return null;
+  const unit = developmentUnitFor(state, task.id);
+  if (!unit || unit.primaryTaskId === task.id) return null;
+  const primary = state.tasks.find(({ id }) => id === unit.primaryTaskId);
+  return primary && !primary.archivedAt && !['done', 'cancelled'].includes(primary.status) ? primary : null;
+}
+
 /** Validate a proposed complete unit. The caller checks the actual coordinator and persists under the workspace lock. */
 export function proposeDevelopmentUnit(state, policy, input) {
   if (!isPlainObject(input) || typeof input.primaryTaskId !== 'string' || !TASK.test(input.primaryTaskId)
@@ -124,6 +133,8 @@ export function proposeDevelopmentUnit(state, policy, input) {
     || !RISK_STATES.has(input.risk) || typeof input.baseline !== 'string' || !BASE.test(input.baseline)) throw invalidUnit();
   const description = string(input.impact);
   if (!description || description.length > 1200) throw invalidUnit();
+  const verificationPlan = Object.fromEntries(['unchanged', 'success', 'failure'].map((key) => [key, string(input.verificationPlan?.[key])]));
+  if (Object.values(verificationPlan).some((item) => !item || item.length > 600)) throw invalidUnit();
   const primary = state.tasks?.find(({ id }) => id === input.primaryTaskId);
   if (!configuredTask(state, policy, primary) || TERMINAL.has(primary.status)) throw invalidUnit();
   const config = configuredScope(policy, primary.requirementId);
@@ -132,7 +143,10 @@ export function proposeDevelopmentUnit(state, policy, input) {
   if ((previous?.revision ?? 0) !== input.expectedRevision) {
     throw boundary('stale-development-unit', '功能范围已变化，请重新载入后再修改。');
   }
-  if (!previous && rows.length >= MAX_UNITS) throw boundary('development-unit-limit', '已达到工作区可保留的功能验收范围上限。');
+  if (!previous && rows.filter((row) => row.generation === policy.generation
+    && state.tasks.some((entry) => entry.id === row.primaryTaskId && !entry.archivedAt && !TERMINAL.has(entry.status))).length >= MAX_UNITS) {
+    throw boundary('development-unit-limit', '在途功能范围已达上限，请先处理已登记的在途功能。');
+  }
   if (previous && (previous.generation !== policy.generation || previous.requirementId !== primary.requirementId
     || previous.baseline !== input.baseline)) throw invalidUnit();
   const memberIds = strictList(input.memberIds, MAX_MEMBERS, (id) => {
@@ -153,14 +167,17 @@ export function proposeDevelopmentUnit(state, policy, input) {
       || rows.some((row) => row.id !== previous?.id && row.members?.some((member) => member.id === id))) throw invalidUnit();
     return { id, scope: task.delegatedReview.scope };
   });
-  const scope = hash([primary.id, primary.requirementId, input.baseline, description, input.risk, members, chainIds]);
+  const scope = hash([primary.id, primary.requirementId, input.baseline, description, input.risk, members, chainIds, verificationPlan]);
   if (previous?.scope === scope) return { record: previous, changed: false };
   const revision = (previous?.revision ?? 0) + 1;
   if (!positive(revision)) throw invalidUnit();
   return { record: {
     id: unitId(primary.id), kind: 'development-unit', revision, scope, primaryTaskId: primary.id,
     requirementId: primary.requirementId, generation: policy.generation, policyVersion: policy.version,
-    baseline: input.baseline, impact: description, risk: input.risk, members, chainIds,
+    baseline: input.baseline, impact: description, risk: input.risk, members, chainIds, verificationPlan,
+    requiresOwnerDecision: chainIds.length > 1 || Boolean(primary.delegatedReview.observedBoundary),
+    ...(previous ? { previousScope: { version: previous.revision, impact: previous.impact, chainIds: [...previous.chainIds],
+      memberIds: previous.members.map(({ id }) => id), verificationPlan: { ...previous.verificationPlan } } } : {}),
     // Refining a proposal may invalidate the old grant, never restore power
     // that the Owner explicitly reserved for manual acceptance.
     decision: previous?.decision?.choice === 'manual' ? { ...previous.decision, retained: true } : null,
@@ -184,20 +201,30 @@ export function developmentAcceptanceSnapshot(state, task) {
     const member = state.tasks.find((entry) => entry.id === id);
     const steps = (member?.acceptanceSteps || []).map((step) => [step.id, step.action, step.expect, step.done === true]);
     const version = member?.result?.submissionVersion;
-    if (!member || member.archivedAt || member.requirementId !== unit.requirementId || member.delegatedReview?.scope !== scope
-      || !['review', 'done'].includes(member.status) || !positive(version) || member.blocked
-      || (member.status === 'review' && (steps.some((step) => !step[3]) || member.consensus?.required
-        || member.result?.consensusBinding?.required))) pending++;
-    subjects.push({ id, version: version ?? 0, status: member?.status || '', steps });
+    const status = member?.status || '';
+    const excluded = status === 'cancelled' && member.requirementId === unit.requirementId && member.delegatedReview?.scope === scope;
+    const consensus = status === 'review' && consensusSubmissionInfo(member, member.consensus?.required === true, member.consensus?.draft);
+    let issue = '';
+    if (!excluded) {
+      if (!member || member.archivedAt || member.requirementId !== unit.requirementId || member.delegatedReview?.scope !== scope) issue = '成员的归属或范围已变化';
+      else if (member.blocked || !['review', 'done'].includes(status) || !positive(version)) issue = '尚未提交可验收的版本';
+      else if (status === 'review' && steps.some((step) => !step[3])) issue = '请先核对该成员的人工步骤';
+      else if (status === 'review' && consensus.state === 'unverifiable') issue = '成员共识稿还不可核对';
+      else if (state.tasks.some((entry) => entry.attachedToTaskId === id && !['done', 'cancelled'].includes(entry.status))) issue = '还有未处理的并入任务';
+    }
+    if (issue) pending++;
+    subjects.push({ id, version: version ?? 0, status, steps, issue, excluded, consensus,
+      evidence: hash([member?.title, member?.result?.submittedAt, member?.result?.tests, member?.result?.lateEvidence]) });
   }
-  return { key: hash([developmentDecisionToken(unit), task.result?.submissionVersion, subjects]), memberCount: subjects.length,
-    pending, subjects };
+  return { key: hash([developmentDecisionToken(unit), task.result?.submissionVersion, subjects]),
+    scopeVersion: unit.revision, pending, subjects, memberCount: subjects.filter(({ excluded }) => !excluded).length };
 }
 
 export function developmentAcceptanceView(state, task) {
   const snapshot = developmentAcceptanceSnapshot(state, task);
   if (!snapshot) return null;
-  return { key: snapshot.key, memberCount: snapshot.memberCount, pending: snapshot.pending };
+  return { key: snapshot.key, scopeVersion: snapshot.scopeVersion, memberCount: snapshot.memberCount, pending: snapshot.pending,
+    members: snapshot.subjects.map(({ id, version, status, issue, excluded }) => ({ id, version, status, issue, excluded })) };
 }
 
 /** Caller must authenticate the Owner before calling. It is not a proof of review or a task acceptance. */
@@ -210,7 +237,8 @@ export function decideDevelopmentUnit(state, policy, input, by, at) {
   const primary = state.tasks.find(({ id }) => id === unit.primaryTaskId);
   if (input.confirm !== true || !['delegate', 'manual'].includes(input.choice) || !configuredTask(state, policy, primary)
     || TERMINAL.has(primary.status) || developmentReadiness(state, policy, primary).reason === 'development-scope-invalid'
-    || (input.choice === 'delegate' && unit.risk !== 'bounded')) {
+    || (input.choice === 'delegate' && (unit.risk !== 'bounded' || primary.delegatedReview?.observedBoundary?.finding === 'manual_boundary'
+      || primary.delegatedReview?.observedBoundary?.scopeVersion === unit.revision))) {
     throw boundary('invalid-development-choice', '需明确确认；高风险或未核对影响的功能不能委托。', 400);
   }
   if (unit.decision?.choice === input.choice) return { record: unit, changed: false };
@@ -231,7 +259,7 @@ export function developmentReadiness(state, policy, task) {
         || entry.requirementId !== unit.requirementId || developmentUnitFor(state, member.id)?.id !== unit.id;
     })) return { reason: 'development-scope-invalid', unit };
   if (unit.risk !== 'bounded' || unit.decision?.choice === 'manual') return { reason: 'development-manual', unit };
-  if (unit.chainIds.length > 1 && unit.decision?.choice !== 'delegate') return { reason: 'development-owner-decision', unit };
+  if ((unit.chainIds.length > 1 || unit.requiresOwnerDecision) && unit.decision?.choice !== 'delegate') return { reason: 'development-owner-decision', unit };
   if (task.id !== unit.primaryTaskId) return { reason: 'development-member-only', unit };
   return { reason: null, unit };
 }
@@ -268,5 +296,7 @@ export function developmentEvidenceReason(state, policy, task, evidence, { membe
 export function developmentUnitView(unit) {
   return { primaryTaskId: unit.primaryTaskId, version: unit.revision, expectedToken: developmentDecisionToken(unit),
     memberIds: unit.members.map(({ id }) => id), chainIds: [...unit.chainIds], impact: unit.impact, risk: unit.risk,
-    baseline: unit.baseline, choice: unit.decision?.choice || null };
+    verificationPlan: { ...unit.verificationPlan }, baseline: unit.baseline, choice: unit.decision?.choice || null,
+    requiresOwnerDecision: unit.requiresOwnerDecision === true,
+    ...(unit.previousScope ? { previousScope: structuredClone(unit.previousScope) } : {}) };
 }

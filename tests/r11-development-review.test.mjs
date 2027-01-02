@@ -61,6 +61,8 @@ const baselineFiles = {
 const newTemplate = 'export const template = "compact";\n';
 const newPlan = 'export const queue = "daily";\n';
 const integratedFiles = { [templateFile]: newTemplate, [planFile]: newPlan };
+const verificationPlan = { unchanged: '保持访问控制和其他路径不变。', success: '读取当前整合版本并核对模板及声明的排程效果。',
+  failure: '验证无配套记录的模板不引起其他业务或访问控制目录变化。' };
 
 function http(response, expected = 200) {
   assert.equal(response.status, expected, JSON.stringify(response.body));
@@ -81,6 +83,9 @@ function decisionPayload(id, seen) {
     })),
     code_observations: {
       scope: `固定差异中观察到这些文件：${seen.evidence.code.files.map(({ path }) => path).join('、')}。`,
+      success: '核对了正常情形：' + seen.evidence.development.verification.success,
+      failure: '核对了不应改动的边界：' + seen.evidence.development.verification.failure,
+      observedChainIds: seen.evidence.development.chainIds, manualBoundary: 'not_touched',
       members: seen.evidence.development.members.map(({ id, verification }) => ({ id, note: `核对到同版记录：${verification}` })),
     },
   };
@@ -118,7 +123,15 @@ async function repository(directory) {
     return `固定提交 ${head} 的 ${Object.keys(files).length} 项合成内容已核对通过。`;
   }
 
-  return { repo, commit, verify, baseline: await commit('Baseline for synthetic business sample', baselineFiles) };
+  const baseline = await commit('Baseline for synthetic business sample', baselineFiles);
+  async function verifyIntegration(head) {
+    const changed = (await git('diff', '--name-only', baseline, head)).trim().split(/\r?\n/u);
+    assert.ok(changed.some((name) => name === templateFile || name === planFile));
+    const protectedChanges = await git('diff', '--name-only', baseline, head, '--', 'templates/access');
+    assert.equal(protectedChanges.trim(), '');
+    return { success: `读取到固定稿完整合成变更：${changed.join('、')}。`, failure: '核对访问控制目录无修改。' };
+  }
+  return { repo, commit, verify, baseline, verifyIntegration };
 }
 
 async function fixture(name) {
@@ -221,7 +234,7 @@ async function fixture(name) {
   const propose = (id, { memberIds = [id], chainIds = ['templates'] } = {}) =>
     review('coordinator', 'propose_development_unit', {
       id, unit: { expectedRevision: 0, baseline: source.baseline, impact: '只改变声明链路上的合成文本。',
-        risk: 'bounded', memberIds, chainIds },
+        risk: 'bounded', verificationPlan, memberIds, chainIds },
     });
   const criteria = (id) => review('coordinator', 'propose_criteria', {
     id, expected_criteria_version: 0, items: [{ expect: '摘要中的影响与整功能一致', evidence: 'summary', required: true }],
@@ -244,8 +257,9 @@ async function fixture(name) {
   const start = async (id, role = 'executor', delegated_claim = 'preserve') => (await action(role, 'task.claim', {
     id, delegated_claim,
   })).task;
-  const submit = async (id, head, tests, role = 'executor') => (await action(role, 'task.submit', {
+  const submit = async (id, head, tests, role = 'executor', options = {}) => (await action(role, 'task.submit', {
     id, code_commit: head, result_summary: summary, result_tests: tests,
+    ...(options.omitIntegrated ? {} : { code_verification: await source.verifyIntegration(head) }),
     result_delivery_disclosure: { releaseDeclaration: 'not_applicable' },
   })).task;
   const getClaim = async (id) => {
@@ -344,7 +358,10 @@ test('bounded single-chain change needs no task-specific Owner approval and show
   assert.ok(!publicState.includes('这个成员的同版验证观察'));
   const lookup = { id, submission_version: seen.submissionVersion };
   http(await f.request('/delegated-review', 'development_receipt', lookup, peer('viewer')), 403);
-  assert.equal((await f.ownerReview('development_receipt', lookup)).receipt.members.length, 1);
+  const audit = (await f.ownerReview('development_receipt', lookup)).receipt;
+  assert.equal(audit.members.length, 1);
+  assert.deepEqual(audit.fixedCode, { base: f.baseline, head, fingerprint: seen.evidence.code.fingerprint });
+  assert.deepEqual(audit.scope.verificationPlan, verificationPlan);
   assert.equal((await f.state()).events.filter((event) => event.action === choiceEvent).length, 0);
 });
 
@@ -361,6 +378,9 @@ test('one Owner decision opens the whole cross-chain unit; only the primary rece
   const { units } = await f.ownerReview('development_policy');
   assert.equal(units.length, 1);
   assert.equal(units[0].expectedToken, unit.expectedToken);
+  assert.deepEqual(units[0].verificationPlan, verificationPlan);
+  const inbox = (await f.full()).inbox.items;
+  assert.ok(inbox.some((item) => item.taskId === id && item.delegatedState === 'owner-decision'));
   const choice = f.decidePayload(units[0]);
   http(await f.request('/delegated-review', 'decide_development_unit', choice, peer('viewer')), 403);
   assert.equal((await f.ownerReview('development_policy')).units[0].choice, null);
@@ -369,11 +389,15 @@ test('one Owner decision opens the whole cross-chain unit; only the primary rece
   assert.notEqual(decided.expectedToken, unit.expectedToken);
   http(await f.request('/delegated-review', 'decide_development_unit', choice), 409);
 
+  await rejectReview(f.start(template.id, 'template-worker', 'ordinary'), 'claim-mode-required');
+  await rejectReview(f.start(template.id, 'template-worker'), 'claim-would-require-manual');
+  assert.equal((await f.stored(template.id)).status, 'unclaimed');
   const opening = await f.prepare(id);
   assert.deepEqual(opening.developmentScope.memberIds, [id, template.id, plan.id].sort());
+  await rejectReview(f.start(template.id, 'reviewer'), 'claim-would-require-manual');
   assert.equal((await f.start(id)).status, 'in_progress');
   for (const [task, role] of [[template, 'template-worker'], [plan, 'plan-worker']]) {
-    assert.equal((await f.start(task.id, role, 'ordinary')).status, 'in_progress');
+    assert.equal((await f.start(task.id, role)).status, 'in_progress');
     assert.equal((await f.stored(task.id)).delegatedReview.firstStart.criteriaVersion, opening.criteriaVersion);
   }
   const head = await f.commit('Integrate template and scheduling changes', integratedFiles);
@@ -422,7 +446,7 @@ test('member tests added after submission do not qualify the combined submission
   await f.decideUnit(unit);
   await f.prepare(id);
   await f.start(id);
-  await f.start(member.id, 'plan-worker', 'ordinary');
+  await f.start(member.id, 'plan-worker');
   const head = await f.commit('Integrate both changes without member checks', integratedFiles);
   const submitted = await f.submit(member.id, head, '', 'plan-worker');
   assert.equal(submitted.status, 'review');
@@ -448,6 +472,45 @@ test('an actual file change beyond the selected chain stays manual despite other
   assert.equal((await f.stored(id)).delegatedReview.codeEvidence, undefined);
 });
 
+test('member successes do not substitute for normal and exceptional evidence from the integrated submission', async () => {
+  const f = await fixture('no-integrated-cases');
+  const { id } = await f.create('同步模板与排程');
+  const member = await f.create('检查排程成员');
+  const { unit } = await f.propose(id, { memberIds: [id, member.id], chainIds: ['plans', 'templates'] });
+  await f.decideUnit(unit);
+  await f.prepare(id);
+  await f.start(id);
+  await f.start(member.id, 'plan-worker');
+  const head = await f.commit('Implement integrated synthetic fixture', integratedFiles);
+  const tests = await f.verify(head, integratedFiles);
+  await f.submit(member.id, head, tests, 'plan-worker');
+  await f.submit(id, head, tests, 'executor', { omitIntegrated: true });
+  await stillManual(f, id, 'development-integration-unverified');
+});
+
+test('an independent boundary finding pauses the old authorization even if every changed file is in one directory', async () => {
+  const f = await fixture('semantic-scope');
+  const { id } = await f.create('声明只改模板的显示');
+  const { unit } = await f.propose(id);
+  await f.prepare(id);
+  await f.start(id);
+  const files = { [templateFile]: 'export const template = "compact";\nexport const rescheduleExistingPlans = true;\n' };
+  const head = await f.commit('Record a synthetic scheduling flag within templates', files);
+  const tests = await f.verify(head, files);
+  const submitted = await f.submit(id, head, tests);
+  const seen = await f.getClaim(id);
+  const p = decisionPayload(id, seen);
+  const observed = { ...p.code_observations, observedChainIds: ['templates', 'plans'] };
+  await rejectReview(f.review('reviewer', 'decide', { ...p, code_observations: observed }), 'development-observed-boundary');
+  await f.review('reviewer', 'decide', { ...p, decision: 'changes_requested', development_finding: 'scope_changed',
+    comment: '代码仍在模板目录，但开始改变已有排程行为。' });
+  await stillManual(f, id, 'development-observed-boundary');
+  await f.action('executor', 'task.withdraw_submission', { id, expected_submission_version: submitted.result.submissionVersion });
+  await f.submit(id, head, tests);
+  await stillManual(f, id, 'development-observed-boundary');
+  assert.equal((await f.decideUnit(unit, 'manual')).choice, 'manual');
+});
+
 test('an expanded functional boundary invalidates the old opening until the new scope is independently observed', async () => {
   const f = await fixture('expanded-boundary');
   const { id } = await f.create('起初只更新模板');
@@ -456,9 +519,11 @@ test('an expanded functional boundary invalidates the old opening until the new 
   await f.start(id);
   const { unit } = await f.review('coordinator', 'propose_development_unit', { id, unit: {
     expectedRevision: 1, baseline: f.baseline, impact: '模板现在也改变已排定计划。', risk: 'bounded',
-    memberIds: [id], chainIds: ['plans', 'templates'],
+    verificationPlan, memberIds: [id], chainIds: ['plans', 'templates'],
   } });
   assert.equal((await f.view(id)).task.delegatedReview.reason, 'development-owner-decision');
+  assert.equal(unit.previousScope.version, 1);
+  assert.deepEqual(unit.previousScope.chainIds, ['templates']);
   await f.decideUnit(unit);
   const head = await f.commit('Implement expanded synthetic scope', integratedFiles);
   const tests = await f.verify(head, integratedFiles);
@@ -505,15 +570,20 @@ test('manual handling accepts the whole current function once, without a fabrica
   const requestFor = (preview) => ({ id, expected_submission_version: submitted.result.submissionVersion,
     expected_development_group_key: preview.key });
   http(await f.request('/action', 'task.accept', requestFor(early)), 409);
-  await f.submit(member.id, head, tests, 'plan-worker');
+  const child = await f.submit(member.id, head, tests, 'plan-worker');
+  assert.equal(child.delegatedReview.primaryTaskId, id);
+  http(await f.request('/action', 'task.accept', { id: member.id, expected_submission_version: child.result.submissionVersion }), 409);
+  assert.ok(!(await f.full()).inbox.items.some((item) => item.taskId === member.id && item.kind === 'review'));
   const later = (await f.view(id)).task.delegatedReview.featureAcceptance;
   assert.equal(later.pending, 0);
   assert.equal(later.memberCount, 1);
+  assert.deepEqual(later.members, [{ id: member.id, version: child.result.submissionVersion, status: 'review', issue: '', excluded: false }]);
   assert.notEqual(early.key, later.key);
   http(await f.request('/action', 'task.accept', requestFor(early)), 409);
   http(await f.request('/action', 'task.accept', requestFor(later), peer('viewer')), 403);
   const result = await f.ownerAction('task.accept', requestFor(later));
   assert.equal(result.task.acceptanceReceipt.source, 'user');
+  assert.deepEqual(result.task.acceptanceReceipt.development.members, [{ id: member.id, submissionVersion: child.result.submissionVersion, excluded: false }]);
   const covered = await f.stored(member.id);
   assert.equal(covered.status, 'done');
   assert.equal(covered.delegatedReview.developmentCoverage.source, 'user');

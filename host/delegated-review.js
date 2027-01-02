@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { HubError, nowIso } from './constants.js';
 import { collectedDelegatedReceipt, delegatedAdmissionReason, delegatedAdmissionView, delegatedPolicyForTask, delegatedPolicyOf, developmentPolicyOf, trustedOrdinarySession } from './delegated-policy.js';
-import { developmentAcceptanceView, developmentCoverageOf, developmentDecisionToken, developmentEvidenceReason, developmentReadiness, developmentUnitFor, developmentUnitView, proposeDevelopmentUnit } from './delegated-development.js';
+import { developmentAcceptanceView, developmentCoverageOf, developmentDecisionToken, developmentEvidenceReason, developmentPrimaryForMember, developmentReadiness, developmentUnitFor, developmentUnitView, proposeDevelopmentUnit } from './delegated-development.js';
 import { captureCodeReviewSource, readCodeReviewSource } from './artifact-source.js';
 import { listArtifactDrafts, listArtifactSnapshots } from './store.js';
 
@@ -34,8 +34,10 @@ const LABELS = new Map([
   ['development-manual', '此功能保留人工验收或触及不可委托的边界。'],
   ['development-member-only', '这是功能成员任务，请在整功能的验收任务查看评审。'],
   ['development-evidence-missing', '缺可核对的同稿固定代码差异或验证记录。'],
+  ['development-integration-unverified', '整功能缺当前固定稿的正常与异常验证，不能用成员测试代替。'],
   ['development-evidence-outside-scope', '固定改动超出已确认的功能范围。'],
   ['development-members-pending', '请让所有成员提交同一整合版本及其同版证据，再提交整功能。'],
+  ['development-observed-boundary', '独立评审确认实际业务影响超出已批准范围，或发现须人工处理的风险。先核对差异，再登记新的功能范围或保留人工。'],
 ]);
 
 const positive = (value) => Number.isSafeInteger(value) && value > 0;
@@ -100,7 +102,15 @@ function activeReason(state, task) {
     || ((task.consensus?.required === true || (task.status === 'review' && task.result?.consensusBinding?.required === true))
       ? 'consensus-required' : null)
     || (task.status === 'review' && task.blocked ? 'blocked' : null)
-    || (codeLane(task) ? developmentReadiness(state, developmentPolicyOf(state), task).reason : null);
+    || (codeLane(task) ? developmentOpeningReason(state, task) : null);
+}
+
+function developmentOpeningReason(state, task) {
+  const { reason, unit } = developmentReadiness(state, developmentPolicyOf(state), task);
+  if (!unit || (reason && !['development-member-only', 'development-owner-decision'].includes(reason))) return reason;
+  const primary = task.id === unit.primaryTaskId ? task : state.tasks.find(({ id }) => id === unit.primaryTaskId);
+  const boundary = primary?.delegatedReview?.observedBoundary;
+  return boundary && (boundary.finding === 'manual_boundary' || boundary.scopeVersion === unit.revision) ? 'development-observed-boundary' : reason;
 }
 
 function criteriaMatch(policy, criteria) {
@@ -189,15 +199,18 @@ const DEVELOPMENT_WAIT = new Set(['development-unit-missing', 'development-owner
 export function requiresDelegatedClaimChoice(state, task) {
   const reason = activeReason(state, task);
   return !task.startedAt && ['unclaimed', 'assigned'].includes(task.status)
-    && (!reason || (codeLane(task) && DEVELOPMENT_WAIT.has(reason)));
+    && (!reason || (codeLane(task) && (DEVELOPMENT_WAIT.has(reason) || reason === 'development-member-only')));
 }
 
 function confirmPreservedClaim(service, c, task) {
   if (task.executor?.kind !== 'session') throw cannotPreserveClaim();
-  const policy = delegatedPolicyForTask(c.state, task);
-  const criteria = currentCriteria(policy, task, c.state);
-  const confirmation = !activeReason(c.state, task) && trustedOrdinarySession(service, c.ws, task.executor.sessionId)
-    && independentConfirmation(service, c, task, policy, criteria);
+  const state = codeLane(task) ? { ...c.state, tasks: c.state.tasks.map((entry) => entry.id === task.id ? task : entry) } : c.state;
+  const target = developmentPrimaryForMember(state, task) || task;
+  const policy = delegatedPolicyForTask(state, target);
+  const criteria = currentCriteria(policy, target, state);
+  const memberReason = target !== task && activeReason(state, task);
+  const confirmation = (!memberReason || memberReason === 'development-member-only') && !activeReason(state, target)
+    && trustedOrdinarySession(service, c.ws, task.executor.sessionId) && independentConfirmation(service, { ...c, state }, target, policy, criteria);
   if (!confirmation) throw cannotPreserveClaim();
   return confirmation;
 }
@@ -292,9 +305,18 @@ function soundCodeEvidence(state, task, policy, unit, head) {
     && !developmentEvidenceReason(state, policy, task, { stamp: source.stamp, files: source.paths }, { member: true }) ? source : null;
 }
 
+function developmentVerification(input) {
+  const success = trimmed(input?.success);
+  const failure = trimmed(input?.failure);
+  return success && failure && success !== failure && [success, failure].every((item) => item.length <= 2400 && !EXTERNAL_REFERENCE.test(item))
+    ? { success, failure } : null;
+}
+
 function groupEvidence(state, service, ws, task, policy, unit, head) {
   const members = [];
-  let size = 0;
+  const verification = developmentVerification(task.delegatedReview?.codeEvidence?.verification);
+  if (!verification) return null;
+  let size = verification.success.length + verification.failure.length;
   for (const { id } of unit.members) {
     const member = id === task.id ? task : state.tasks.find((entry) => entry.id === id);
     const source = member && soundCodeEvidence(state, member, policy, unit, head);
@@ -306,7 +328,8 @@ function groupEvidence(state, service, ws, task, policy, unit, head) {
     members.push({ id, submissionVersion: source.version, verification: tests, supplements: lateEvidence,
       fixedFingerprint: source.stamp.fingerprint, inlineFingerprint: source.inlineFingerprint });
   }
-  return { scopeVersion: unit.revision, impact: unit.impact, chainIds: [...unit.chainIds], members };
+  return { scopeVersion: unit.revision, impact: unit.impact, chainIds: [...unit.chainIds],
+    verificationPlan: { ...unit.verificationPlan }, verification, members };
 }
 
 function groupEvidenceKey(state, service, ws, task, policy, unit, head) {
@@ -352,6 +375,7 @@ async function stageDevelopmentSubmission(service, c, task) {
   const target = unit && (unit.primaryTaskId === task.id ? task : state.tasks.find(({ id }) => id === unit.primaryTaskId));
   const criteria = target && currentCriteria(policy, target, state);
   const submitterSessionId = c.agent?.id;
+  const verification = target === task ? developmentVerification(payload.code_verification) : null;
   const stageReason = () => {
     const reason = activeReason(state, task);
     return (reason !== 'development-member-only' ? reason : null)
@@ -360,6 +384,7 @@ async function stageDevelopmentSubmission(service, c, task) {
       || (!target || !independentConfirmation(service, c, target, policy, criteria) ? 'criteria-unconfirmed' : null)
       || inlineReason(task.result)
       || (!trimmed(task.result.tests) || typeof payload.code_commit !== 'string' ? 'development-evidence-missing' : null)
+      || (target === task && !verification ? 'development-integration-unverified' : null)
       || (!c.artifactWrite ? 'external-evidence-unverified' : externalReason(ws, task, c.artifactWrite));
   };
   const refuse = (manualReason) => {
@@ -384,6 +409,7 @@ async function stageDevelopmentSubmission(service, c, task) {
   row.codeEvidence = {
     version, unitKey, stamp: code.stamp, paths: code.files.map(({ path, change }) => ({ path, change })),
     inlineFingerprint: inlineFingerprint(task.result), submitterSessionId, submittedAt: task.result.submittedAt,
+    ...(verification ? { verification } : {}),
   };
   const binding = task.id === unit.primaryTaskId && groupEvidenceKey(state, service, ws, task, policy, unit, code.stamp.head);
   row.submission = binding ? {
@@ -467,14 +493,20 @@ function reviewView(service, ws, state, task) {
   const submission = task.status === 'review' ? row.submission : null;
   const reviewVersion = task.status === 'review' && positive(task.result?.submissionVersion) ? task.result.submissionVersion : 0;
   const featureAcceptance = codeLane(task) ? developmentAcceptanceView(state, task) : null;
+  const primary = codeLane(task) && developmentPrimaryForMember(state, task);
   const versions = { admissionVersion: row.admissionVersion || null,
-    ...(codeLane(task) ? { lane: 'development', ...(featureAcceptance ? { featureAcceptance } : {}) } : {}),
+    ...(codeLane(task) ? { lane: 'development', ...(featureAcceptance ? { featureAcceptance } : {}), ...(primary ? { primaryTaskId: primary.id } : {}) } : {}),
     policyVersion: row.admissionVersion || null,
     criteriaVersion: submission?.criteriaVersion || criteria?.version || 0, submissionVersion: reviewVersion };
   const reason = activeReason(state, task) || (task.status === 'review'
     ? submissionReason(service, ws, task, policy, submission, state)
     : task.startedAt && !positive(row.firstStart?.criteriaVersion) ? 'start-unconfirmed' : null);
-  if (reason) return { state: task.status !== 'review' && codeLane(task) && DEVELOPMENT_WAIT.has(reason) ? 'eligible' : 'manual',
+  if (reason === 'development-member-only' && primary && ['unclaimed', 'assigned'].includes(task.status) && !task.startedAt) {
+    const opening = currentCriteria(policy, primary, state);
+    const waiting = !opening ? 'criteria-missing' : !independentConfirmation(service, { ws, state }, primary, policy, opening) ? 'criteria-unconfirmed' : null;
+    return { state: 'eligible', reason: waiting, reasonLabel: waiting ? LABELS.get(waiting) : LABELS.get(reason), ...versions };
+  }
+  if (reason) return { state: codeLane(task) && DEVELOPMENT_WAIT.has(reason) ? 'eligible' : 'manual',
     reason, reasonLabel: reasonLabel(state, task, reason), ...versions };
   if (task.status !== 'review') {
     const waiting = !criteria ? 'criteria-missing' : !independentConfirmation(service, { ws, state }, task, policy, criteria) ? 'criteria-unconfirmed' : null;
@@ -528,8 +560,10 @@ function observation(service, c, task, policy, { includeEvidence = false, code =
     const member = c.state.tasks.find((entry) => entry.id === id);
     return member && readable(service, member, c.agent.id);
   }) ? { version: unit.revision, expectedToken: developmentDecisionToken(unit), impact: unit.impact, baseline: unit.baseline,
-    chainIds: [...unit.chainIds], memberIds: unit.members.map(({ id }) => id) } : null;
+    chainIds: [...unit.chainIds], memberIds: unit.members.map(({ id }) => id), verificationPlan: { ...unit.verificationPlan } } : null;
   return { task: metadata, criteriaVersion: view?.criteriaVersion || 0, submissionVersion: view?.submissionVersion || 0,
+    ...(codeLane(task) && coordinatorEligible(service, c.state, task, c.agent.id)
+      ? { criteriaHeadVersion: task.delegatedReview?.criteria?.version ?? 0 } : {}),
     criteria: criteriaCopy(submission?.criteria || criteria?.items || []),
     claimVersion: claim?.version || 0,
     criteriaConfirmed: Boolean(claim?.confirmedAt || (criteria?.confirmation?.sessionId === c.agent.id && view?.reason !== 'criteria-unconfirmed')),
@@ -646,8 +680,15 @@ function reviewChecks(payload, criteria, evidence, passed) {
 
 function codeObservations(input, material) {
   const scope = trimmed(input?.scope);
-  if (!scope || scope.length > 1600 || !Array.isArray(input?.members) || input.members.length !== material.members.length) {
-    throw fail('development-observation-missing', '通过前须记录实际功能影响及每个成员同版证据的观察。', 400);
+  const success = trimmed(input?.success);
+  const failure = trimmed(input?.failure);
+  if ([scope, success, failure].some((item) => !item || item.length > 1600) || success === failure
+    || !Array.isArray(input?.members) || input.members.length !== material.members.length) {
+    throw fail('development-observation-missing', '通过前须记录实际影响、正常及异常验证和每个成员同版证据的观察。', 400);
+  }
+  const observedChainIds = Array.isArray(input?.observedChainIds) ? [...input.observedChainIds].sort() : [];
+  if (input?.manualBoundary !== 'not_touched' || JSON.stringify(observedChainIds) !== JSON.stringify(material.chainIds)) {
+    throw fail('development-observed-boundary', '实际链路不一致、触及人工底线或无法排除风险时不能通过。请报告需修改及边界发现。', 409);
   }
   const pending = new Set(material.members.map(({ id }) => id));
   const members = Array.from(input.members, (item) => {
@@ -657,7 +698,7 @@ function codeObservations(input, material) {
     }
     return { id: item.id, note };
   });
-  return { scope, members };
+  return { scope, success, failure, members, observedChainIds, manualBoundary: input.manualBoundary };
 }
 
 export async function runDelegatedReview(service, c, op) {
@@ -829,6 +870,10 @@ export async function runDelegatedReview(service, c, op) {
   if ((!passed && !comment) || comment.length > 3000) throw fail('comment-required', '请说明需修改或缺证的原因（最多 3000 字）。', 400);
   const checks = reviewChecks(p, submission.criteria, evidence, passed);
   const developmentObservations = passed && code ? codeObservations(p.code_observations, evidence.development) : null;
+  const boundaryFinding = p.development_finding;
+  if (boundaryFinding !== undefined && (!code || passed || !['scope_changed', 'manual_boundary', 'unclear'].includes(boundaryFinding))) {
+    throw fail('invalid-development-finding', '只有不通过的开发评审可报告实际影响越界或人工风险。', 400);
+  }
   const at = nowIso();
   const observedRefs = { inlineFingerprint: submission.inlineFingerprint, supplementIds: evidence.lateEvidence.map((entry) => entry.id),
     ...(code ? { code: { fingerprint: code.stamp.fingerprint, scopeVersion: evidence.development.scopeVersion, members: evidence.development.members.length,
@@ -838,6 +883,10 @@ export async function runDelegatedReview(service, c, op) {
     submission.outcome = { decision: p.decision, comment, at, claimVersion: claim.version, evidenceKey: key, observedRefs };
     task.updatedAt = at;
     beforeCommit(c, finalReviewCheck);
+    if (boundaryFinding) beforeCommit(c, () => {
+      row.observedBoundary = { scopeVersion: evidence.development.scopeVersion, finding: boundaryFinding,
+        submissionVersion: submission.version, reviewerSessionId: sid, at };
+    });
     logReview(service, c, task, p.decision.replaceAll('_', '-'), p.decision === 'changes_requested' ? '独立评审需修改' : '独立评审证据不足',
       code ? '详细意见保存在受限评审材料中。' : comment);
     return observation(service, c, task, policy);
@@ -883,6 +932,9 @@ export async function runDelegatedReview(service, c, op) {
       task.delegatedReview.developmentReceiptHistory = [...history, {
         submissionVersion: receipt.submissionVersion, criteriaVersion: receipt.criteriaVersion, at,
         reviewerSessionId: receipt.reviewerSessionId, unitKey: submission.unitKey, observedRefs,
+        fixedCode: { base: code.stamp.base, head: code.stamp.head, fingerprint: code.stamp.fingerprint },
+        scope: { version: evidence.development.scopeVersion, impact: evidence.development.impact,
+          chainIds: evidence.development.chainIds, verificationPlan: evidence.development.verificationPlan },
         observations: developmentObservations, checks, members,
       }];
       completeReviewedDevelopmentMembers(service, c, task, members, at);

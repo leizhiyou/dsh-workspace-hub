@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { HubError, nowIso } from './constants.js';
-import { developmentAcceptanceView, developmentCoverageOf, developmentReadiness, hasDevelopmentScope, isDevelopmentReviewType, normalizeDevelopmentScopes } from './delegated-development.js';
+import { developmentAcceptanceView, developmentCoverageOf, developmentPrimaryForMember, developmentReadiness, hasDevelopmentScope, isDevelopmentReviewType, normalizeDevelopmentScopes } from './delegated-development.js';
 
 const ownerContexts = new WeakSet();
 const POLICY_ID = 'delegated-review';
@@ -310,7 +310,7 @@ export function delegatedAdmissionView(state, task) {
   if (coverage) {
     return { state: 'covered', lane: 'development', reason: null,
       reasonLabel: coverage.source === 'user' ? '已随整功能人工验收归集，不是成员单独签收。' : '已随整功能独立评审归集，不是成员单独签收。',
-      submissionVersion: task.result.submissionVersion };
+      submissionVersion: task.result.submissionVersion, primaryTaskId: coverage.primaryTaskId, primarySubmissionVersion: coverage.primarySubmissionVersion };
   }
   const receipt = collectedDelegatedReceipt(task);
   if (receipt) return { state: 'passed', reason: null, reasonLabel: null,
@@ -321,8 +321,9 @@ export function delegatedAdmissionView(state, task) {
   const reason = delegatedAdmissionReason(state, task)
     || (lane === 'development' ? developmentReadiness(state, developmentPolicyOf(state), task).reason : null);
   const featureAcceptance = lane === 'development' ? developmentAcceptanceView(state, task) : null;
+  const primary = lane === 'development' && developmentPrimaryForMember(state, task);
   return { state: reason ? 'manual' : 'eligible', admissionVersion: task.delegatedReview.admissionVersion || null,
-    ...(lane === 'development' ? { lane, ...(featureAcceptance ? { featureAcceptance } : {}) } : {}),
+    ...(lane === 'development' ? { lane, ...(featureAcceptance ? { featureAcceptance } : {}), ...(primary ? { primaryTaskId: primary.id } : {}) } : {}),
     reason, reasonLabel: reason ? (REASONS.get(reason) || REASONS.get('manual-required')) : null };
 }
 

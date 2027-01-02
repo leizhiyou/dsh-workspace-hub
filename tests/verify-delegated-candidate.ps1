@@ -54,9 +54,12 @@ try {
   foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, $null, 'Process') }
   Write-Host "Candidate: $commit; Node: $nodeVersion"
   foreach ($mode in @('lf', 'crlf')) {
-    $isolated = Join-Path $scratch "isolated-$mode"
-    $null = New-Item -ItemType Directory -Path $isolated
-    foreach ($key in @('DSH_HOME', 'TEMP', 'TMP', 'TMPDIR')) { [Environment]::SetEnvironmentVariable($key, $isolated, 'Process') }
+    $isolatedHome = Join-Path $scratch "profile-$mode"
+    $isolatedTemp = Join-Path $scratch "isolated-$mode"
+    $null = New-Item -ItemType Directory -Path $isolatedHome, $isolatedTemp
+    # Repository fixtures must not reside inside the protected Harness data root.
+    [Environment]::SetEnvironmentVariable('DSH_HOME', $isolatedHome, 'Process')
+    foreach ($key in @('TEMP', 'TMP', 'TMPDIR')) { [Environment]::SetEnvironmentVariable($key, $isolatedTemp, 'Process') }
     $zip = Join-Path $scratch "$mode.zip"
     $export = Join-Path $scratch $mode
     $autocrlf = if ($mode -eq 'crlf') { 'true' } else { 'false' }

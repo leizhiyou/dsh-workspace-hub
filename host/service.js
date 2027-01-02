@@ -699,12 +699,16 @@ export class HubService {
     const items = [];
     for (const task of state.tasks) {
       if (task.archivedAt) continue;
-      const delegated = task.status === 'review' ? this.delegatedInfo(state, task) : null;
-      if (delegated && DELEGATED_QUEUE.has(delegated.state)) {
+      const delegated = task.status === 'review' || task.delegatedReview?.lane === 'development' ? this.delegatedInfo(state, task) : null;
+      if (delegated?.reason === 'development-owner-decision' && !delegated.primaryTaskId && !isClosedStatus(task.status)) {
+        items.push({ kind: 'delegated-review', count: 1, taskId: task.id, title: task.title,
+          label: '待决定整功能验收方式', delegatedState: 'owner-decision',
+          detail: '跨链路功能需先在「设置 → 委托评审 → 功能开发」选择是否委托。' });
+      } else if (task.status === 'review' && delegated && DELEGATED_QUEUE.has(delegated.state)) {
         items.push({ kind: 'delegated-review', count: 1, taskId: task.id, title: task.title,
           label: '独立评审', delegatedState: delegated.state,
           detail: delegated.reasonLabel || '本次提交进入独立评审。排队或接单不代表通过。' });
-      } else if (task.status === 'review') {
+      } else if (task.status === 'review' && !delegated?.primaryTaskId) {
         const steps = Array.isArray(task.acceptanceSteps) ? task.acceptanceSteps : [];
         const done = steps.filter((step) => step && step.done).length;
         const total = steps.length;
@@ -1136,13 +1140,15 @@ export class HubService {
         source: 'block',
       };
     } else if (task.status === 'review' && task.result) {
-      const label = delegated ? '等待独立评审' : '等待用户验收';
-      const detail = delegated ? delegated.reasonLabel || label : '结果已提交，等待用户验收';
-      waiting = { kind: delegated ? 'delegated_review' : 'user', label, detail };
+      const member = review?.primaryTaskId;
+      const ownerDecision = review?.reason === 'development-owner-decision';
+      const label = member ? '等待整功能验收' : ownerDecision ? '等待用户决定验收方式' : delegated ? '等待独立评审' : '等待用户验收';
+      const detail = member ? `成员已提交，请在 ${member} 核对整功能。` : review?.reasonLabel || (delegated ? label : '结果已提交，等待用户验收');
+      waiting = { kind: member || delegated ? 'delegated_review' : 'user', label, detail };
       derivedNext = {
-        text: delegated ? detail : '等待用户验收结果',
-        owner: delegated ? '独立评审会话' : '用户',
-        waitingFor: delegated ? 'collaborator' : 'user',
+        text: member || delegated || ownerDecision ? detail : '等待用户验收结果',
+        owner: member ? '整功能验收方' : delegated ? '独立评审会话' : '用户',
+        waitingFor: member || delegated ? 'collaborator' : 'user',
         updatedAt: task.submittedAt || task.result.submittedAt || null,
         updatedBy: null,
         source: 'submit',

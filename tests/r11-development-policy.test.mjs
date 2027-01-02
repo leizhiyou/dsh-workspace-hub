@@ -32,7 +32,8 @@ function fixture() {
     delegatedReview: { lane: 'development', admissionVersion: 1, generation: policy.generation, scope: `scope-${id}` } });
   const state = { workspaceId: 'synthetic', requirements: [req], tasks: [task('T-1'), task('T-2'), task('T-3')], delegatedReviewPolicies: [] };
   const input = { primaryTaskId: 'T-1', memberIds: ['T-1'], expectedRevision: 0, baseline: base, impact: '仅模板及附属条目',
-    risk: 'bounded', chainIds: ['templates'] };
+    risk: 'bounded', chainIds: ['templates'], verificationPlan: { unchanged: '不改变访问权限',
+      success: '添加模板后可读取附属条目', failure: '缺少必填项时不保存模板' } };
   const install = (unit) => state.delegatedReviewPolicies = [unit, ...state.delegatedReviewPolicies.filter(({ id }) => id !== unit.id)];
   const define = (changes = {}) => {
     const outcome = proposeDevelopmentUnit(state, policy, { ...input, ...changes });
@@ -101,6 +102,7 @@ test('Owner manual choice persists on a same-scope submission and new impact inv
   assert.equal(changed.revision, 2);
   assert.equal(changed.decision.choice, 'manual');
   assert.equal(changed.decision.retained, true);
+  assert.equal(changed.previousScope.impact, record.impact);
   assert.throws(() => f.decide(denied, 'delegate'), { code: 'delegated-review/stale-development-unit' });
   assert.equal(developmentReadiness(f.state, f.policy, f.primary).reason, 'development-manual');
 });
@@ -153,7 +155,7 @@ test('stale policy, edited requirement or missing member invalidates eligibility
   f.state.tasks.splice(1, 1);
   assert.equal(developmentReadiness(f.state, f.policy, f.primary).reason, 'development-scope-invalid');
   assert.deepEqual(Object.keys(developmentUnitView(record)), ['primaryTaskId', 'version', 'expectedToken', 'memberIds',
-    'chainIds', 'impact', 'risk', 'baseline', 'choice']);
+    'chainIds', 'impact', 'risk', 'verificationPlan', 'baseline', 'choice', 'requiresOwnerDecision']);
 });
 
 function ownerPolicyInput(state, type, version = 0) {

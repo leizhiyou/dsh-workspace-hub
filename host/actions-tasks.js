@@ -6,7 +6,7 @@ import { afterCoordinationCommit, replaceCoordinationExecutor, satisfyCoordinati
 import { normalizeDeliveryDisclosure, prepareArtifactFreeze } from './artifact-actions.js';
 import { admitDelegatedTask, requireDelegatedOwner } from './delegated-policy.js';
 import { assertPreservedDelegatedClaim, isDelegatedProtectedCompletion, markDelegatedStart, preserveDelegatedFirstClaim, requiresDelegatedClaimChoice, stageDelegatedSubmission } from './delegated-review.js';
-import { developmentAcceptanceSnapshot } from './delegated-development.js';
+import { developmentAcceptanceSnapshot, developmentPrimaryForMember } from './delegated-development.js';
 import {
   TASK_TYPES,
   TASK_TYPE_KEYS,
@@ -2085,6 +2085,11 @@ export function installTaskActions(HubService) {
         throw new HubError(`只有待验收的任务可以验收；当前是「${TASK_STATUS_LABELS[task.status]}」。`, 'task/invalid-state', 400);
       }
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const primary = developmentPrimaryForMember(state, task);
+      if (primary) throw new HubError(`此成员须随整功能签收，请打开 ${primary.id} 核对。`, 'delegated-review/development-member-only', 409);
+      if (this.delegatedInfo(state, task)?.reason === 'development-owner-decision') {
+        throw new HubError('请先到设置 → 委托评审 → 功能开发，为该整功能选择保留人工验收或允许委托。', 'delegated-review/development-owner-decision', 409);
+      }
       const bulk = p.bulk_confirm_remaining === true;
       const compareRemaining = bulk || has(p, 'expected_remaining_step_ids');
       const seenIds = p.expected_remaining_step_ids;
@@ -2134,7 +2139,9 @@ export function installTaskActions(HubService) {
         const earlier = Array.isArray(task.acceptanceReceiptHistory) ? task.acceptanceReceiptHistory : [];
         task.acceptanceReceiptHistory = [...earlier, task.acceptanceReceipt].slice(-20);
       }
-      const receipt = { source: 'user', actorLabel, at: now, submissionVersion: version };
+      const receipt = { source: 'user', actorLabel, at: now, submissionVersion: version,
+        ...(feature ? { development: { scopeVersion: feature.scopeVersion,
+          members: feature.subjects.map(({ id, version, excluded }) => ({ id, submissionVersion: version, excluded })) } } : {}) };
       task.acceptanceReceipt = receipt;
       task.status = 'done';
       task.completedAt = now;
@@ -2142,6 +2149,7 @@ export function installTaskActions(HubService) {
       task.updatedAt = now;
       this.completeNodes(task);
       for (const subject of feature?.subjects || []) {
+        if (subject.excluded) continue;
         const member = state.tasks.find(({ id }) => id === subject.id);
         if (member.status !== 'review') continue;
         member.delegatedReview.developmentCoverage = { source: 'user', primaryTaskId: task.id,
@@ -2187,7 +2195,7 @@ export function installTaskActions(HubService) {
         task.executor?.kind === 'session' && task.executor.sessionId
         && state.tasks.some((entry) => entry.executor?.sessionId === task.executor.sessionId && entry.executor.createdByHub)
       );
-      if (c.settings.autoCleanup && waitForCleanup) {
+      if (!feature && c.settings.autoCleanup && waitForCleanup) {
         // handleAction holds the workspace lock and calls this only after saveState commits.
         // Cleanup works on a separate state so a later save error cannot pollute the accepted reply.
         c.afterCommit = async () => {
