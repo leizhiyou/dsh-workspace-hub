@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { nowIso } from './constants.js';
+import { recordDelegatedExecutor } from './delegated-policy.js';
 import { saveState } from './store.js';
 
 const PROMPT = 'sessionController.prompt';
@@ -47,6 +48,8 @@ export function cancelCoordinationWaits(task, sessionId, reason, now, waitIds = 
 
 export function replaceCoordinationExecutor(task, executor, now = nowIso()) {
   const oldId = task.executor?.sessionId;
+  recordDelegatedExecutor(task, task.executor);
+  recordDelegatedExecutor(task, executor);
   task.executor = executor;
   if (oldId && oldId !== executor?.sessionId && !(task.collaborators || []).some((item) => item?.sessionId === oldId)) {
     cancelCoordinationWaits(task, oldId, '会话不再是任务执行者或协作者；原等待已失效。', now);

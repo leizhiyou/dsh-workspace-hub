@@ -5,6 +5,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import { STORE_VERSION, DEFAULT_SETTINGS, HubError, nowIso } from './constants.js';
+import { delegatedAdmissionView } from './delegated-policy.js';
 
 export function dataRoot() {
   return path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'workspace-hub');
@@ -55,6 +56,7 @@ export function emptyState(workspaceId) {
     modules: [],
     requirements: [],
     tasks: [],
+    delegatedReviewPolicies: [],
     memories: [],
     taskMemories: [],
     sessionRecords: [],
@@ -77,6 +79,8 @@ function normalizeState(state, workspaceId) {
     modules: Array.isArray(state.modules) ? state.modules : [],
     requirements: Array.isArray(state.requirements) ? state.requirements : [],
     tasks: Array.isArray(state.tasks) ? state.tasks : [],
+    // Legacy JSON never carries this authority; only the authenticated action does.
+    delegatedReviewPolicies: [],
     memories: Array.isArray(state.memories) ? state.memories : [],
     taskMemories: Array.isArray(state.taskMemories) ? state.taskMemories : [],
     sessionRecords: Array.isArray(state.sessionRecords) ? state.sessionRecords : [],
@@ -132,6 +136,7 @@ const COLLECTIONS = {
       nullable(x.archivedAt),
     ],
   },
+  delegatedReviewPolicies: { table: 'delegated_review_policies', cols: [], values: () => [] },
   memories: {
     table: 'memories',
     cols: ['status', 'kind', 'scope', 'module_id', 'source_task_id', 'source_requirement_id', 'source_session_id', 'updated_at', 'archived_at'],
@@ -263,6 +268,12 @@ function schemaSql() {
       related_to TEXT,
       updated_at TEXT,
       archived_at TEXT,
+      PRIMARY KEY (workspace_id, id)
+    );
+    CREATE TABLE IF NOT EXISTS delegated_review_policies (
+      workspace_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      data_json TEXT NOT NULL,
       PRIMARY KEY (workspace_id, id)
     );
     CREATE TABLE IF NOT EXISTS memories (
@@ -467,6 +478,13 @@ function readState(db, workspaceId) {
 let dbHandle = null;
 let dbRoot = '';
 const snapshots = new Map();
+const delegatedBaselines = new WeakMap();
+const delegateRowId = 'delegated-review';
+
+function delegatedRuleRecord(db, workspaceId) {
+  return db.prepare('SELECT data_json FROM delegated_review_policies WHERE workspace_id = ? AND id = ?')
+    .get(workspaceId, delegateRowId)?.data_json ?? null;
+}
 
 function rmQuiet(file) {
   try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
@@ -631,6 +649,7 @@ export async function loadState(workspaceId) {
   const db = getDb();
   const { state, snap } = readState(db, workspaceId);
   snapshots.set(workspaceId, snap);
+  delegatedBaselines.set(state, snap.delegatedReviewPolicies.get(delegateRowId) ?? null);
   return state;
 }
 
@@ -729,7 +748,7 @@ function applyArtifactWrite(db, workspaceId, write) {
   }
 }
 
-export async function saveState(state, artifactWrite) {
+export async function saveState(state, artifactWrite, requireManaged = false) {
   if (!state || typeof state !== 'object' || !state.workspaceId) throw new Error('workspace-hub: saveState requires a state with workspaceId');
   state.updatedAt = nowIso();
   state.revision = (Number(state.revision) || 0) + 1;
@@ -738,6 +757,7 @@ export async function saveState(state, artifactWrite) {
   state.modules = Array.isArray(state.modules) ? state.modules : [];
   state.requirements = Array.isArray(state.requirements) ? state.requirements : [];
   state.tasks = Array.isArray(state.tasks) ? state.tasks : [];
+  state.delegatedReviewPolicies = Array.isArray(state.delegatedReviewPolicies) ? state.delegatedReviewPolicies : [];
   state.memories = Array.isArray(state.memories) ? state.memories : [];
   state.taskMemories = Array.isArray(state.taskMemories) ? state.taskMemories : [];
   state.sessionRecords = Array.isArray(state.sessionRecords) ? state.sessionRecords : [];
@@ -764,6 +784,12 @@ export async function saveState(state, artifactWrite) {
   }
   db.exec('BEGIN IMMEDIATE');
   try {
+    if (requireManaged && !db.prepare('SELECT 1 FROM workspace_modes WHERE workspace_id = ?').get(state.workspaceId)) {
+      throw new HubError('该工作区不再由任务中心管理，本次未保存委托操作。', 'workspace/not-managed', 403);
+    }
+    if (delegatedBaselines.has(state) && delegatedRuleRecord(db, state.workspaceId) !== delegatedBaselines.get(state)) {
+      throw new HubError('工作区委托规则已变化，请重新查看后重试。', 'delegated-review/stale-policy', 409);
+    }
     const wsStmt = db.prepare(`INSERT INTO workspaces (workspace_id, revision, counters_json, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(workspace_id) DO UPDATE SET revision = excluded.revision, counters_json = excluded.counters_json, updated_at = excluded.updated_at`);
@@ -794,6 +820,7 @@ export async function saveState(state, artifactWrite) {
     throw error;
   }
   snapshots.set(state.workspaceId, nextMaps);
+  delegatedBaselines.set(state, nextMaps.delegatedReviewPolicies.get(delegateRowId) ?? null);
   return state;
 }
 
@@ -859,8 +886,22 @@ export function setWorkspaceModes(changes) {
       ON CONFLICT(workspace_id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at`);
     const remove = db.prepare('DELETE FROM workspace_modes WHERE workspace_id = ?');
     for (const [workspaceId, mode] of Object.entries(changes || {})) {
-      if (mode === null || mode === undefined || mode === 'off' || mode === '') remove.run(String(workspaceId));
-      else upsert.run(String(workspaceId), String(mode), now);
+      if (mode === null || mode === undefined || mode === 'off' || mode === '') {
+        const id = String(workspaceId);
+        remove.run(id);
+        const raw = delegatedRuleRecord(db, id);
+        if (raw !== null) {
+          // Leaving the managed workspace ends this grant. Adding it again is
+          // not an authorization to revive it, even when the tasks are intact.
+          let version = 0;
+          try { version = JSON.parse(raw)?.version; } catch { /* refuse to preserve authority */ }
+          const retired = { id: delegateRowId, enabled: false, generation: crypto.randomUUID(),
+            version: Number.isSafeInteger(version) && version > 0 && version < Number.MAX_SAFE_INTEGER ? version + 1 : 1,
+            scopes: [], types: [], reviewerSessionIds: [], hardRules: [], updatedAt: now };
+          db.prepare('UPDATE delegated_review_policies SET data_json = ? WHERE workspace_id = ? AND id = ?')
+            .run(JSON.stringify(retired), id, delegateRowId);
+        }
+      } else upsert.run(String(workspaceId), String(mode), now);
     }
     db.exec('COMMIT');
   } catch (error) {
@@ -883,10 +924,16 @@ export async function backupDatabase() {
 
 export async function exportWorkspaceJson(workspaceId) {
   const state = await loadState(workspaceId);
+  const { delegatedReviewPolicies: _rules, ...publicState } = state;
+  const tasks = state.tasks.map((task) => {
+    const { delegatedReview: _admission, ...publicTask } = task;
+    const delegatedReview = delegatedAdmissionView(state, task);
+    return delegatedReview ? { ...publicTask, delegatedReview } : publicTask;
+  });
   const dir = path.join(dataRoot(), 'exports');
   await fsp.mkdir(dir, { recursive: true });
   const file = path.join(dir, `workspace-${sha1Hex(workspaceId).slice(0, 12)}-${stampForFile()}.json`);
-  await fsp.writeFile(file, JSON.stringify(state, null, 2), 'utf8');
+  await fsp.writeFile(file, JSON.stringify({ ...publicState, tasks }, null, 2), 'utf8');
   const size = (await fsp.stat(file)).size;
   return { file, at: nowIso(), size, workspaceId };
 }

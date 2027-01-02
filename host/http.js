@@ -1,4 +1,5 @@
 import { ROUTE, HubError } from './constants.js';
+import { delegatedOwnerContext } from './delegated-policy.js';
 import * as store from './store.js';
 
 function sendJson(res, status, value) {
@@ -66,6 +67,20 @@ export function installHttpRoute(ctx, service) {
         const url = new URL(req.url ?? '/', 'http://localhost');
         const sub = url.pathname.slice(ROUTE.length);
         const isOwner = peer?.principal?.kind === 'owner';
+        if (sub === '/delegated-review') {
+          const delegatedOwner = delegatedOwnerContext(peer);
+          if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: '不支持此委托规则操作。' });
+          requireUiHeader(req);
+          const body = parseJson(await readBody(req, 32 * 1024));
+          const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : '';
+          if (!workspaceId) throw new HubError('缺少 workspaceId', 'http/workspace-required', 400);
+          if (body.action === 'policy') return sendJson(res, 200, { ok: true, ...await service.readDelegatedPolicy(workspaceId, delegatedOwner) });
+          const action = body.action === 'set_policy' ? 'delegatedReview.setPolicy'
+            : (body.action === 'force_manual' ? 'delegatedReview.forceManual' : null);
+          if (!action) throw new HubError('不支持此委托规则操作。', 'delegated-review/unknown-operation', 400);
+          const value = await service.handleAction(workspaceId, action, body.payload, { delegatedOwner, signal: peer.signal });
+          return sendJson(res, 200, { ok: true, ...value });
+        }
         if (sub === '/artifacts' || sub === '/artifacts/content') {
           artifactRoute = true;
           if (!isOwner) throw new HubError('需要工作区认证用户访问成果。', 'artifact/owner-required', 403);

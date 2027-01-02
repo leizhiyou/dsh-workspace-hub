@@ -4,6 +4,7 @@ import { consensusSubmissionInfo, isPositiveVersion, makeConsensusBinding } from
 import { normalizeSharedNoteFormat, noteText } from './note-format.js';
 import { afterCoordinationCommit, replaceCoordinationExecutor, satisfyCoordinationWaits, stageCoordinationWakes } from './coordination-wakes.js';
 import { normalizeDeliveryDisclosure, prepareArtifactFreeze } from './artifact-actions.js';
+import { admitDelegatedTask } from './delegated-policy.js';
 import {
   TASK_TYPES,
   TASK_TYPE_KEYS,
@@ -613,6 +614,7 @@ export function installTaskActions(HubService) {
         cancelledAt: null,
         archivedAt: null,
       };
+      admitDelegatedTask(state, task, p.delegated_review);
       state.tasks.push(task);
       this.citeMemoriesForTask(state, task);
       this.log(state, c, {

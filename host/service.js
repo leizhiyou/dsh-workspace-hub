@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import * as store from './store.js';
 import { handleArtifactRequest } from './artifact-actions.js';
 import { consensusSubmissionInfo, isPositiveVersion } from './consensus-submission.js';
+import { delegatedAdmissionView, forceDelegatedManual, publicDelegatedPolicy, reconcileDelegatedAdmissions, requireDelegatedOwner, setDelegatedPolicy } from './delegated-policy.js';
 import { normalizeSharedNoteFormat } from './note-format.js';
 import {
   TASK_TYPES,
@@ -408,6 +409,16 @@ export class HubService {
     return handleArtifactRequest(this, workspaceId, action, payload, context);
   }
 
+  async readDelegatedPolicy(workspaceId, delegatedOwner) {
+    requireDelegatedOwner(delegatedOwner);
+    const ws = this.findWorkspace(workspaceId);
+    this.requireManagedWorkspace(ws.id);
+    return this.withLock(ws.id, async () => {
+      this.requireManagedWorkspace(ws.id);
+      return { policy: publicDelegatedPolicy(await store.loadState(ws.id)) };
+    });
+  }
+
   async handleAction(workspaceId, action, payload = {}, context = {}) {
     const ws = workspaceId
       ? this.findWorkspace(workspaceId)
@@ -427,6 +438,7 @@ export class HubService {
         agent: context.agent || null,
         sessionId: context.sessionId || null,
         artifactOwner: context.artifactOwner === true,
+        delegatedOwner: context.delegatedOwner,
         signal: context.signal,
         notifications: [],
         warnings: [],
@@ -434,7 +446,14 @@ export class HubService {
       let result;
       try {
         result = await this.dispatch(action, c);
-        await store.saveState(state, c.artifactWrite);
+        const invalidated = reconcileDelegatedAdmissions(state, action, c.payload);
+        if (invalidated && result?.task?.id) {
+          const current = state.tasks.find((task) => task.id === result.task.id);
+          const review = current && delegatedAdmissionView(state, current);
+          if (review) result.task.delegatedReview = review;
+        }
+        const requireManaged = c.manageDelegated === true || (action === 'task.create' && c.payload.delegated_review === true);
+        await store.saveState(state, c.artifactWrite, requireManaged);
       } catch (error) {
         if (error instanceof HubError) throw error;
         throw new HubError(error?.message || String(error), 'hub/action-failed', 500);
@@ -456,6 +475,8 @@ export class HubService {
 
   async dispatch(action, c) {
     switch (action) {
+      case 'delegatedReview.setPolicy': return setDelegatedPolicy(this, c);
+      case 'delegatedReview.forceManual': return forceDelegatedManual(this, c);
       // ---- modules ----
       case 'module.create': return this.createModule(c);
       case 'module.update': return this.updateModule(c);
@@ -793,13 +814,19 @@ export class HubService {
       }
     }
     const nowMs = Date.now();
-    const tasksWithProgress = state.tasks.map((task) => ({
-      ...task,
-      progress: this.taskProgressInfo(state, task, nowMs),
-      nextStep: task.nextStep ? { ...task.nextStep } : null,
-      delivery: this.taskDeliveryInfo(task),
-      consensus: this.taskConsensusInfo(task),
-    }));
+    const { delegatedReviewPolicies: _policy, ...publicState } = state;
+    const tasksWithProgress = state.tasks.map((task) => {
+      const { delegatedReview: _admission, ...publicTask } = task;
+      const delegatedReview = delegatedAdmissionView(state, task);
+      return {
+        ...publicTask,
+        ...(delegatedReview ? { delegatedReview } : {}),
+        progress: this.taskProgressInfo(state, task, nowMs),
+        nextStep: task.nextStep ? { ...task.nextStep } : null,
+        delivery: this.taskDeliveryInfo(task),
+        consensus: this.taskConsensusInfo(task),
+      };
+    });
     return {
       ok: true,
       workspaces: this.managedWorkspaces(),
@@ -807,7 +834,7 @@ export class HubService {
       workspaceId: ws.id,
       workspace: this.workspaceInfo(ws),
       state: {
-        ...state,
+        ...publicState,
         tasks: tasksWithProgress,
         // Read-only compatibility for the existing user UI; do not rewrite old notes on load.
         taskNotes: (state.taskNotes || []).map((note) => ({ ...note, content: normalizeSharedNoteFormat(note.content) })),
@@ -1184,6 +1211,7 @@ export class HubService {
   compactTask(state, task) {
     const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
     const current = task.nodes.find((n) => n.status === 'active') || task.nodes.find((n) => n.status === 'pending');
+    const delegatedReview = delegatedAdmissionView(state, task);
     const queueList = task.executor?.sessionId
       ? state.tasks
           .filter((t) => !t.archivedAt && t.status === 'assigned' && t.queueState === 'queued' && t.executor?.sessionId === task.executor.sessionId)
@@ -1244,6 +1272,7 @@ export class HubService {
       worktree: task.worktree ? { ...task.worktree } : null,
       result: task.result ? { ...task.result } : null,
       ...(task.acceptanceReceipt ? { acceptanceReceipt: { ...task.acceptanceReceipt } } : {}),
+      ...(delegatedReview ? { delegatedReview } : {}),
       evidenceHistory: (Array.isArray(task.submissions) ? task.submissions : [])
         .map((sub, index) => ({
           submissionVersion: Number(sub && sub.submissionVersion) || (index + 1),
