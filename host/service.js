@@ -463,7 +463,7 @@ export class HubService {
           || !task || task.archivedAt || isClosedStatus(task.status)) return [];
         const project = workspaceProjectForReview(policy, row.projectId);
         if (!project) return [];
-        return [{ ...developmentUnitView(row), title: task.title, projectLabel: `${project.label}（${project.repository === '.' ? '工作区根目录' : project.repository}）`,
+        return [{ ...developmentUnitView(row), title: task.title, projectLabel: project.label, projectLocation: project.repository,
           chainLabels: Object.fromEntries(project.chains.map(({ id, title }) => [id, title])) }];
       }) : [];
       return { policy: workspaceReviewPolicyView(policy), defaults: workspaceReviewDefaults(),

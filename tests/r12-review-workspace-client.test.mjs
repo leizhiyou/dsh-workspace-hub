@@ -36,7 +36,7 @@ const active = { ...disabled, version: 2, enabled: true, selectedIds: [choices[0
   hardRules: defaults.map((rule, i) => ({ ...rule, id: `H${i + 1}`, required: true })) };
 const unit = { primaryTaskId: 'T-1', title: '同步巡检与轮班', version: 2, expectedToken: 'b'.repeat(64),
   memberIds: ['T-1', 'T-2'], chainIds: ['template', 'schedule'], chainLabels: { template: '模板编辑', schedule: '轮班编排' },
-  projectId: 'inspection', projectLabel: '巡检台', impact: '修改模板时同步轮班',
+  projectId: 'inspection', projectLabel: '巡检台', projectLocation: 'inspection', impact: '修改模板时同步轮班',
   verificationPlan: { unchanged: '不修改权限', success: '保存后显示已同步轮班', failure: '保存失败不触发同步' },
   risk: 'bounded', baseline: 'c'.repeat(40), choice: null };
 
@@ -186,7 +186,7 @@ test('a new workspace defaults to off, pre-fills two rules, and writes only the 
   assert.equal(control(ui.view(), choices[0].label).props.checked, true);
   assert.deepEqual(ui.writes(), []);
   click(ui.view(), '检查授权变更');
-  assert.match(text(ui.view()), /核对工作区开发授权.*项目： 巡检台.*位置： inspection.*业务链路： 模板编辑.*更新现有模板、校验草稿.*功能、缺陷.*修改模板权限.*核对每个异常分支.*验证证据.*可能消耗模型额度/);
+  assert.match(text(ui.view()), /核对工作区开发授权.*项目： 巡检台.*位置： 子目录： "inspection".*业务链路： 模板编辑.*更新现有模板 校验草稿.*功能、缺陷.*修改模板权限.*核对每个异常分支.*验证证据.*可能消耗模型额度/);
   assert.doesNotMatch(text(ui.view()), new RegExp(`值班台|公开真实排班信息|${choices[0].confirmationToken}`));
   assert.deepEqual(ui.writes(), []);
   click(ui.view(), '取消确认');
@@ -255,7 +255,7 @@ test('a stale version or scope drops the preview, reloads, and never retries the
   edit(ui, '可观察的通过条件', '仅调整验证措辞');
   click(ui.view(), '检查授权变更');
   assert.match(text(ui.view()), /已授权业务声明发生变化/);
-  assert.match(text(ui.view()), /原覆盖范围： src\/templates.*现覆盖范围： src\/templates、src\/archived-templates/);
+  assert.match(text(ui.view()), /原覆盖范围： src\/templates.*现覆盖范围： src\/templates src\/archived-templates/);
   assert.equal(button(ui.view(), '确认保存新版本'), undefined);
   assert.equal(ui.writes().length, 1);
   // A checkbox toggle is not the explicit acknowledgement of the scope change.
@@ -266,7 +266,7 @@ test('a stale version or scope drops the preview, reloads, and never retries the
   click(ui.view(), '核对并采用新范围…');
   assert.equal(ui.writes().length, 1);
   click(ui.view(), '检查授权变更');
-  assert.match(text(ui.view()), /重新授权：对照原范围.*原允许操作： 更新现有模板、校验草稿.*本次覆盖范围： src\/templates、src\/archived-templates.*仅调整验证措辞/);
+  assert.match(text(ui.view()), /重新授权：对照原范围.*原允许操作： 更新现有模板 校验草稿.*本次覆盖范围： src\/templates src\/archived-templates.*仅调整验证措辞/);
   await click(ui.view(), '确认保存新版本');
   assert.equal(ui.writes()[1].payload.expected_version, 3);
   assert.deepEqual(ui.writes()[1].payload.selected_scopes, [{ id: newChoice.id, token: newChoice.confirmationToken,
@@ -285,15 +285,69 @@ test('identical business labels are distinguished by both project location and c
   edit(ui, '启用功能开发委托评审', true);
   const names = Array.from(elements(ui.view())).filter((node) => node.type === 'label' && text(node).includes(first.label)).map(text);
   assert.equal(new Set(names).size, 3);
-  assert.match(names[0], /位置：inspection · 链路：templates）/);
-  assert.match(names[1], /位置：inspection-staging/);
-  assert.match(names[2], /位置：inspection · 链路：templates-alt/);
+  assert.match(names[0], /位置： 子目录： "inspection".*链路标识： templates/);
+  assert.match(names[1], /位置： 子目录： "inspection-staging"/);
+  assert.match(names[2], /位置： 子目录： "inspection".*链路标识： templates-alt/);
   edit(ui, names[2], true);
   click(ui.view(), '检查授权变更');
-  assert.match(text(ui.view()), /位置： inspection.*业务链路： 模板编辑 （ templates-alt ）.*src\/templates-alt/);
-  assert.doesNotMatch(text(ui.view()), /位置： inspection-staging/);
+  assert.match(text(ui.view()), /位置： 子目录： "inspection".*业务链路： 模板编辑 链路标识： templates-alt.*src\/templates-alt/);
+  assert.doesNotMatch(text(ui.view()), /位置： 子目录： "inspection-staging"/);
   await click(ui.view(), '确认启用');
   assert.deepEqual(ui.writes()[0].payload.selected_scopes, [{ id: otherChain.id, token: otherChain.confirmationToken }]);
+});
+
+test('the root label cannot collide with any subdirectory name in selection or confirmation', async () => {
+  const top = { ...choices[0], location: '.' };
+  const nested = { ...top, id: '5'.repeat(64), confirmationToken: 'd'.repeat(64), location: '工作区根目录' };
+  const spaces = { ...top, id: '6'.repeat(64), confirmationToken: 'e'.repeat(64), location: '巡检  台' };
+  const invisible = { ...top, id: '7'.repeat(64), confirmationToken: 'f'.repeat(64), location: '巡检台\u034f' };
+  const ui = setup({ catalog: [top, nested, spaces, invisible], respond: ({ action, payload }, state) => {
+    if (action === saveAction) return recordWorkspacePolicy(state, payload);
+  } });
+  await ui.open();
+  edit(ui, '启用功能开发委托评审', true);
+  const labels = Array.from(elements(ui.view())).filter((node) => node.type === 'label' && text(node).includes(top.label)).map(text);
+  assert.match(labels[0], /位置： 根目录（\.）/);
+  assert.match(labels[1], /位置： 子目录： "工作区根目录"/);
+  assert.match(labels[2], /位置： 子目录： "巡检  台"/);
+  assert.match(labels[3], /位置： 子目录： "巡检台\\u\{34f\}"/);
+  const quotedPath = Array.from(elements(ui.view())).find((node) => node.type === 'bdi' && text(node) === '"巡检  台"');
+  assert.equal(quotedPath.props.style.whiteSpace, 'pre-wrap');
+  edit(ui, labels[0], true);
+  edit(ui, labels[1], true);
+  click(ui.view(), '检查授权变更');
+  assert.match(text(ui.view()), /位置： 根目录（\.）.*位置： 子目录： "工作区根目录"/);
+  click(ui.view(), '取消确认');
+  edit(ui, labels[0], false);
+  click(ui.view(), '检查授权变更');
+  assert.doesNotMatch(text(ui.view()), /位置： 根目录（\.）/);
+  await click(ui.view(), '确认启用');
+  assert.deepEqual(ui.writes()[0].payload.selected_scopes, [{ id: nested.id, token: nested.confirmationToken }]);
+});
+
+test('individual authorization facts preserve item boundaries after an exact scope change', async () => {
+  const old = { ...choices[0], coverage: ['templates、templatesExtra'], manualPaths: ['permissions、privacy'], operations: ['校验、同步'] };
+  const updated = { ...old, confirmationToken: 'f'.repeat(64), coverage: ['templates', 'templatesExtra'],
+    manualPaths: ['permissions', 'privacy'], operations: ['校验', '同步'] };
+  const ui = setup({ workspace: { ...active, approvedScopes: [old] }, catalog: [updated] });
+  const items = (label) => {
+    const nodes = [...elements(ui.view())];
+    const fact = nodes.find((node) => node.type === 'div' && node.children[0]?.type === 'b' && text(node.children[0]) === label);
+    assert.ok(fact, `Missing fact: ${label}`);
+    return [...elements(fact)].filter((node) => node.type === 'li').map(text);
+  };
+  await ui.open();
+  assert.match(text(ui.view()), /已保存授权仍按旧范围/);
+  assert.deepEqual(items('原覆盖范围：'), ['templates、templatesExtra']);
+  assert.deepEqual(items('现覆盖范围：'), ['templates', 'templatesExtra']);
+  click(ui.view(), '核对并采用新范围…');
+  click(ui.view(), '检查授权变更');
+  assert.deepEqual(items('原允许操作：'), ['校验、同步']);
+  assert.deepEqual(items('允许操作：'), ['校验', '同步']);
+  assert.deepEqual(items('原人工路径：'), ['permissions、privacy']);
+  assert.deepEqual(items('本次人工路径：'), ['permissions', 'privacy']);
+  assert.deepEqual(items('本次覆盖范围：'), ['templates', 'templatesExtra']);
+  assert.deepEqual(ui.writes(), []);
 });
 
 test('only the old host unsupported-action response opens protocol compatibility', async () => {
@@ -382,7 +436,10 @@ test('the workspace switch can stop an effective legacy version without opening 
 });
 
 test('whole-function review retains the project and chain preview and confirms the current unit token', async () => {
-  const ui = setup({ workspace: active, initialUnits: [unit], respond: ({ action, payload }, state) => {
+  const withOperations = { ...unit, operations: [{ chainId: 'template', names: ['校验', '同步'] }, { chainId: 'schedule', names: ['编排'] }],
+    previousScope: { version: 1, impact: unit.impact, chainIds: unit.chainIds, memberIds: unit.memberIds, verificationPlan: unit.verificationPlan,
+      operations: [{ chainId: 'template', names: ['校验、同步'] }, { chainId: 'schedule', names: ['编排'] }] } };
+  const ui = setup({ workspace: active, initialUnits: [withOperations], respond: ({ action, payload }, state) => {
     if (action !== 'decide_development_unit') return;
     state.units = [{ ...unit, expectedToken: 'd'.repeat(64), choice: payload.choice }];
     return ok({ unit: state.units[0] });
@@ -392,7 +449,14 @@ test('whole-function review retains the project and chain preview and confirms t
   assert.equal(button(ui.view(), '允许委托评审…').props.disabled, true);
   await click(ui.view(), '放弃修改并重读规则');
   click(ui.view(), '允许委托评审…');
-  assert.match(text(ui.view()), /核对整功能选择.*巡检台.*修改模板时同步轮班.*模板编辑（template）.*轮班编排（schedule）.*轮班验证.*保存失败不触发同步.*此选择不是验收/);
+  assert.match(text(ui.view()), /核对整功能选择.*巡检台.*位置： 子目录： "inspection".*修改模板时同步轮班.*模板编辑（template）.*轮班编排（schedule）.*轮班验证.*保存失败不触发同步.*此选择不是验收/);
+  const operationItems = (label) => {
+    const group = [...elements(ui.view())].find((node) => node.type === 'div' && node.children[0]?.type === 'b' && text(node.children[0]) === label);
+    assert.ok(group, `Missing whole-function operation group: ${label}`);
+    return [...elements(group)].filter((node) => node.type === 'li').map(text);
+  };
+  assert.deepEqual(operationItems('原操作：'), ['校验、同步', '编排']);
+  assert.deepEqual(operationItems('本次操作：'), ['校验', '同步', '编排']);
   assert.deepEqual(ui.writes(), []);
   await click(ui.view(), '确认允许委托');
   assert.deepEqual(ui.writes(), [{ workspaceId, action: 'decide_development_unit', payload: {

@@ -3300,7 +3300,14 @@ window.__ModuleLoader__.load({
       && workspaceScopeTexts(choice.operations) && workspaceScopeTexts(choice.manualExceptions)
       && workspaceScopeTexts(choice.coverage) && workspaceScopeTexts(choice.manualPaths)
       && Array.isArray(choice.taskTypes) && choice.taskTypes.length > 0 && choice.taskTypes.every((type) => DEVELOPMENT_TASK_TYPES.includes(type));
-    const workspaceLocationLabel = (location) => location === '.' ? '工作区根目录' : location;
+    const visibleScopeCharacters = (value) => value.replace(/[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+      (ch) => '\\u{' + ch.codePointAt(0).toString(16) + '}');
+    function workspaceLocationLabel(location) {
+      // Raw subdirectory names must never alias a translated name for the root.
+      const quoted = visibleScopeCharacters(JSON.stringify(location));
+      return location === '.' ? '根目录（.）' : h(React.Fragment, null, '子目录：',
+        h('bdi', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, quoted));
+    }
 
     function isWorkspaceDevelopmentPolicy(policy) {
       return Number.isSafeInteger(policy?.version) && policy.version >= 0 && typeof policy.enabled === 'boolean'
@@ -5838,6 +5845,12 @@ window.__ModuleLoader__.load({
         : '停用后，新任务不进入试点。在途委托转人工，已归集的独立评审回执保留。');
     }
 
+    function workspaceScopeValues(label, values, empty) {
+      return h('div', { className: 'wh-confirm-fact' }, h('b', {}, label), values.length
+        ? h('ul', { className: 'wh-readable-lines' }, values.map((value) => h('li', { key: value },
+          h('bdi', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, visibleScopeCharacters(value.replaceAll('\\', '\\\\')))))) : h('span', {}, empty));
+    }
+
     function WorkspaceDevelopmentFields({ draft, choices, approvedScopes, savedEnabled, update }) {
       const available = new Set(choices.map(({ id }) => id));
       const approved = new Map(approvedScopes.map((choice) => [choice.id, choice]));
@@ -5859,17 +5872,17 @@ window.__ModuleLoader__.load({
         h('fieldset', { className: 'wh-delegated-group' }, h('legend', { className: 'wh-field-label' }, '授权项目业务链路'),
           rows.length ? h('div', { className: 'wh-delegated-options' }, rows.map((choice) => {
             const { id, label, location, chainId } = choice;
-            const duplicate = rows.some((other) => other.id !== id && other.location === location && other.label === label);
             const old = approved.get(id);
             const selected = draft.selectedIds.includes(id);
             const changed = available.has(id) && old && old.confirmationToken !== choice.confirmationToken;
             const reviewed = draft.reviewedChanges?.[id] === choice.confirmationToken;
             return h('div', { key: id },
               h('label', { className: 'wh-checkline' }, h('input', { type: 'checkbox', checked: selected, onChange: (e) => choose(id, e.target.checked) }),
-                h('span', {}, label, location ? '（位置：' + workspaceLocationLabel(location) + (duplicate ? ' · 链路：' + chainId : '') + '）' : '')),
-              selected && changed ? h('details', { open: true }, h('summary', {}, reviewed ? '已选择核对新版范围 · 尚未保存' : '业务声明已变化 · 不沿用旧授权'),
-                h('div', {}, '原允许操作：', old.operations.join('、')), h('div', {}, '现允许操作：', choice.operations.join('、')),
-                h('div', {}, '原覆盖范围：', old.coverage.join('、')), h('div', {}, '现覆盖范围：', choice.coverage.join('、')),
+                h('span', {}, label, location ? h('span', { className: 'wh-muted' }, '（位置：', workspaceLocationLabel(location), '）') : null,
+                  chainId ? h('span', { className: 'wh-muted' }, '（链路标识：', chainId, '）') : null)),
+              selected && changed ? h('details', { open: true }, h('summary', {}, reviewed ? '已选择核对新版范围 · 尚未保存' : '业务声明已变化 · 已保存授权仍按旧范围'),
+                workspaceScopeValues('原允许操作：', old.operations), workspaceScopeValues('现允许操作：', choice.operations),
+                workspaceScopeValues('原覆盖范围：', old.coverage), workspaceScopeValues('现覆盖范围：', choice.coverage),
                 !reviewed ? h('button', { type: 'button', className: 'wh-btn xs', onClick: () => update((current) => ({ ...current,
                   reviewedChanges: { ...current.reviewedChanges, [id]: choice.confirmationToken } })) }, '核对并采用新范围…') : null) : null);
           })) : null,
@@ -5888,22 +5901,22 @@ window.__ModuleLoader__.load({
         choices.map(({ id, label, project, location, business, chainId, operations, taskTypes, manualExceptions, coverage, manualPaths }) =>
           h('div', { key: id, className: 'wh-delegated-group wh-confirm-fact' },
             h('b', {}, label),
-            h('div', {}, '项目：', project, '（位置：', workspaceLocationLabel(location), '）'),
-            h('div', {}, '业务链路：', business, '（', chainId, '）'),
-            h('div', {}, '允许操作：', operations.length ? operations.join('、') : '无单列操作'),
+            h('div', {}, '项目：', project), h('div', {}, '位置：', workspaceLocationLabel(location)),
+            h('div', {}, '业务链路：', business), h('div', {}, '链路标识：', chainId),
+            workspaceScopeValues('允许操作：', operations, '无单列操作'),
             h('div', {}, '任务类型：', taskTypes.map((type) => TASK_TYPES[type].label).join('、')),
-            h('div', {}, '人工例外：', manualExceptions.length ? manualExceptions.join('、') : '无单列例外，仍遵循人工边界'),
+            workspaceScopeValues('人工例外：', manualExceptions, '无单列例外，仍遵循人工边界'),
             prior.has(id) ? h('details', { open: true }, h('summary', {}, '重新授权：对照原范围'),
               h('div', {}, '原项目：', prior.get(id).project, ' · ', prior.get(id).business),
-              h('div', {}, '原允许操作：', prior.get(id).operations.join('、')),
+              workspaceScopeValues('原允许操作：', prior.get(id).operations),
               h('div', {}, '原任务类型：', prior.get(id).taskTypes.map((type) => TASK_TYPES[type].label).join('、')),
-              h('div', {}, '原人工例外：', prior.get(id).manualExceptions.join('、') || '无单列例外'),
-              h('div', {}, '原覆盖范围：', prior.get(id).coverage.join('、')),
-              h('div', {}, '本次覆盖范围：', coverage.join('、')),
-              h('div', {}, '原人工路径：', prior.get(id).manualPaths.join('、') || '无单列路径'),
-              h('div', {}, '本次人工路径：', manualPaths.join('、') || '无单列路径'))
-              : h('details', {}, h('summary', {}, '查看覆盖范围'), h('div', {}, coverage.join('、')),
-                manualPaths.length ? h('div', {}, '人工路径：', manualPaths.join('、')) : null))),
+              workspaceScopeValues('原人工例外：', prior.get(id).manualExceptions, '无单列例外'),
+              workspaceScopeValues('原覆盖范围：', prior.get(id).coverage),
+              workspaceScopeValues('本次覆盖范围：', coverage),
+              workspaceScopeValues('原人工路径：', prior.get(id).manualPaths, '无单列路径'),
+              workspaceScopeValues('本次人工路径：', manualPaths, '无单列路径'))
+              : h('details', {}, h('summary', {}, '查看覆盖范围'), workspaceScopeValues('覆盖范围：', coverage),
+                manualPaths.length ? workspaceScopeValues('人工路径：', manualPaths) : null))),
         h('div', { className: 'wh-confirm-fact' }, h('b', {}, '项目必过项'),
           h('ol', { className: 'wh-readable-lines' }, payload.hard_rules.map(({ expect, evidence }, index) =>
             h('li', { key: index }, expect, '（', DELEGATED_EVIDENCE_LABEL[evidence], '）')))),
@@ -5946,14 +5959,20 @@ window.__ModuleLoader__.load({
       const memberLabel = (id) => tasks.get(id)?.title ? id + ' · ' + tasks.get(id).title : id;
       const operationLabels = (rows) => asArray(rows).filter((entry) => unit.chainIds.includes(entry?.chainId)
         || asArray(unit.previousScope?.chainIds).includes(entry?.chainId))
-        .map(({ chainId, names }) => chainLabel(chainId) + '：' + asArray(names).filter(workspaceScopeText).join('、'));
+        .map(({ chainId, names }) => ({ id: chainId, label: chainLabel(chainId), names: asArray(names).filter(workspaceScopeText) }));
       return {
         title: unit.title || primary?.title || unit.primaryTaskId,
         project: workspaceScopeText(unit.projectLabel) ? unit.projectLabel : workspaceScopeText(unit.projectId) ? unit.projectId : '',
+        projectLocation: workspaceScopeText(unit.projectLocation) ? unit.projectLocation : null,
         members: unit.memberIds.map(memberLabel), chains: unit.chainIds.map(chainLabel),
         priorMembers: asArray(unit.previousScope?.memberIds).map(memberLabel), priorChains: asArray(unit.previousScope?.chainIds).map(chainLabel),
         operations: operationLabels(unit.operations), priorOperations: operationLabels(unit.previousScope?.operations),
       };
+    }
+
+    function workspaceUnitOperations(label, groups) {
+      return asArray(groups).length ? h('div', { className: 'wh-confirm-fact' }, h('b', {}, label),
+        groups.map((group) => h('div', { key: group.id }, workspaceScopeValues(group.label + '：', group.names)))) : null;
     }
 
     function DevelopmentUnitFacts({ unit, labels }) {
@@ -5961,13 +5980,14 @@ window.__ModuleLoader__.load({
         unit.previousScope ? h('details', { open: true }, h('summary', {}, '对照上一版范围（第 ' + unit.previousScope.version + ' 版）'),
           h('div', {}, '旧影响：', unit.previousScope.impact), h('div', {}, '原链路：', labels.priorChains.join('、')),
           h('div', {}, '原成员：', labels.priorMembers.join('、')),
-          asArray(labels.priorOperations).length ? h('div', {}, '原操作：', labels.priorOperations.join('；')) : null,
+          workspaceUnitOperations('原操作：', labels.priorOperations),
           ...['unchanged', 'success', 'failure'].map((key) => unit.previousScope.verificationPlan?.[key] !== unit.verificationPlan?.[key]
             ? h('div', { key }, '原' + ({ unchanged: '不变边界', success: '正常验证', failure: '异常验证' })[key] + '：', unit.previousScope.verificationPlan?.[key]) : null)) : null,
-        labels.project ? h('div', { className: 'wh-confirm-fact' }, h('b', {}, '项目：'), labels.project) : null,
+        labels.project ? h('div', { className: 'wh-confirm-fact' }, h('b', {}, '项目：'), labels.project,
+          labels.projectLocation ? h(React.Fragment, null, '（位置：', workspaceLocationLabel(labels.projectLocation), '）') : null) : null,
         h('div', { className: 'wh-confirm-fact' }, h('b', {}, '业务影响：'), h('span', { className: 'wh-delegated-copy' }, unit.impact)),
         h('div', { className: 'wh-confirm-fact' }, h('b', {}, '涉及链路：'), labels.chains.join('、')),
-        asArray(labels.operations).length ? h('div', { className: 'wh-confirm-fact' }, h('b', {}, '本次操作：'), labels.operations.join('；')) : null,
+        workspaceUnitOperations('本次操作：', labels.operations),
         h('div', { className: 'wh-confirm-fact' }, h('b', {}, '整功能成员：'), labels.members.join('、')),
         h('div', { className: 'wh-confirm-fact' }, h('b', {}, '不变边界：'), unit.verificationPlan?.unchanged),
         h('div', { className: 'wh-confirm-fact' }, h('b', {}, '正常验证计划：'), unit.verificationPlan?.success),

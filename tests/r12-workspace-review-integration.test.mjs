@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { after, before, test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as nextLoop, setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -179,14 +179,17 @@ async function fixture(t, name, { multipleMembers = false } = {}) {
     byId.set(agent.id, agent);
   }
   const agent = (role) => agents.get(role);
-  agent('busy').inbox.nextStep.push({ id: 'ordinary-user-input' });
-  const headers = [...byId.keys()].map((id) => ({ id, isSeeded: false, version: 2 }));
+  agent('busy').inbox.nextStep.push({ id: 'ordinary-user-input', role: 'user' });
+  // Live Agent presence, persisted workspace membership, and the event's
+  // payload are deliberately independent sources in this fixture.
+  const members = new Set(byId.keys());
   const ws = { id: workspaceId, title: `隔离开发评审 · ${name}`, defaultEnvironmentId: `env-${workspaceId}`,
-    sessionIds: [...byId.keys()], getSessionHeaders: () => headers };
+    get sessionIds() { return [...members]; },
+    getSessionHeaders: () => [...members].map((id) => ({ id, isSeeded: false, version: 2 })) };
   const workspaceRegistry = {
     get: (id) => id === workspaceId ? ws : undefined,
     list: () => [ws],
-    resolveBySession: (id) => byId.has(id) ? ws : undefined,
+    resolveBySession: (id) => members.has(id) ? ws : undefined,
     archivedSessionIds: [],
     environments: {
       mainDirectory: (id) => id === ws.defaultEnvironmentId ? directory : undefined,
@@ -218,8 +221,26 @@ async function fixture(t, name, { multipleMembers = false } = {}) {
   store.setWorkspaceModes({ [workspaceId]: 'manual' });
   assert.ok((await stat(path.join(store.dataRoot(), 'hub.sqlite'))).isFile());
   const dispose = mountWorkspaceReviewDispatch(service.ctx, service);
-  const idle = (role) => listeners.get('agent/status')({ agent: agent(role), status: 'idle' });
+  const emit = (event, payload) => {
+    const listener = listeners.get(event);
+    assert.equal(typeof listener, 'function', `expected Host subscription for ${event}`);
+    return listener(payload);
+  };
+  const idle = (role) => emit('agent/status', { agent: agent(role), status: 'idle' });
+  const setLive = (role, live) => live ? byId.set(agent(role).id, agent(role)) : byId.delete(agent(role).id);
+  const setMember = (role, member) => member ? members.add(agent(role).id) : members.delete(agent(role).id);
+  const membershipPut = (sessionIds) => emit('domain/changed', {
+    domain: 'workspace', table: 'workspaces', operation: 'put', key: workspaceId, value: { sessionIds: [...sessionIds] },
+  });
+  const discard = (role, lane = 'nextTurn') => {
+    const owner = agent(role);
+    const message = owner.inbox[lane].shift();
+    assert.ok(message, 'the discard event must follow actual input removal');
+    emit('agent/inbox/discarded', { agent: owner, message });
+    return message;
+  };
   async function settled() {
+    await nextLoop(); // Durable workspace changes trigger dispatch on the next loop turn.
     const deadline = performance.now() + 15_000;
     while (service.workspaceReviewDriver.pending.has(workspaceId) && performance.now() < deadline) await delay(10);
     assert.equal(service.workspaceReviewDriver.pending.has(workspaceId), false, 'isolated review scheduler did not settle');
@@ -388,7 +409,8 @@ async function fixture(t, name, { multipleMembers = false } = {}) {
     return { ...view, requestId };
   }
 
-  return { project, adjacent, agent, deliveries, idle, settled, endTurn, request, ownerReview, policy, enable,
+  return { project, adjacent, agent, deliveries, idle, emit, discard, setLive, setMember, membershipPut,
+    memberIds: () => ws.sessionIds, settled, endTurn, request, ownerReview, policy, enable,
     create, review, task, unitInput, propose, assign, setChoice, criteria, start, submit, take, opening, state, reservations,
     stored: async (id) => (await state()).tasks.find((entry) => entry.id === id) };
 }
@@ -585,8 +607,7 @@ for (const alternative of ['standby', 'reviewer']) {
     if (next === first) {
       assert.deepEqual(await f.reservations(), [skipped]);
       assert.deepEqual(f.deliveries, []);
-      assert.equal(first.inbox.nextTurn.shift(), ordinary);
-      f.idle('reviewer');
+      assert.equal(f.discard('reviewer'), ordinary);
       await f.settled();
       assert.equal(entries, 2);
     }
@@ -701,4 +722,122 @@ test('a rotated unknown notice can be acknowledged as retired without disclosing
   assert.notEqual(replacement.requestId, retired.requestId);
   assert.deepEqual(f.deliveries.map(({ message }) => message.id), [original.id, replacement.requestId]);
   await rejection(f.review('reviewer', 'read', { id }), 'reviewer-required', 403);
+});
+
+for (const joinsBy of ['creation', 'membership']) {
+  test(`an idle human-created session wakes pending review after ${joinsBy === 'creation' ? 'the Host creation event' : 'persisted membership becomes visible in the registry'}`, async (t) => {
+    const f = await fixture(t, `live-join-${joinsBy}`);
+    const recipient = f.agent('reviewer');
+    f.setLive('reviewer', false);
+    f.setMember('reviewer', false);
+    f.agent('standby').status = 'running';
+    await f.enable();
+    const { id } = await f.create('有人工创建的空闲会话后再安排评审');
+    await f.propose(id, await f.unitInput(id, ['templates']));
+    await f.assign(id, 'executor');
+    await f.criteria(id);
+    await f.settled();
+    assert.deepEqual(await f.reservations(), []);
+    assert.deepEqual(f.deliveries, []);
+
+    // Model an ordinary user-created session arriving through the Host, not a
+    // Hub call to sessionController.create (forbidden by the fixture).
+    f.setLive('reviewer', true);
+    if (joinsBy === 'creation') {
+      f.setMember('reviewer', true);
+      await f.emit('agent/created', { agent: recipient });
+    } else {
+      await f.emit('agent/created', { agent: recipient });
+      await f.settled();
+      assert.deepEqual(await f.reservations(), []);
+
+      const announcedIds = [...f.memberIds(), recipient.id];
+      await f.membershipPut(announcedIds);
+      await f.settled();
+      assert.deepEqual(await f.reservations(), [], 'a storage event snapshot cannot grant membership');
+      assert.deepEqual(f.deliveries, []);
+
+      // The same correct payload now accompanies a durable write. Its actual
+      // registry projection lags the event until the next loop turn.
+      const projected = nextLoop().then(() => f.setMember('reviewer', true));
+      const announced = f.membershipPut(announcedIds);
+      assert.ok(!f.memberIds().includes(recipient.id));
+      await projected;
+      await announced;
+    }
+    await f.settled();
+    const rows = await f.reservations();
+    assert.equal(rows.length, 1);
+    const [booking] = rows;
+    assert.deepEqual([booking.taskId, booking.phase, booking.sessionId, booking.status], [id, 'opening', recipient.id, 'queued']);
+    assert.deepEqual(f.deliveries.map(({ role, message }) => [role, message.id]), [['reviewer', booking.requestId]]);
+  });
+}
+
+test('permanent session deletion releases only its seat, but temporary absence and foreign deletion must not', async (t) => {
+  const f = await fixture(t, 'permanent-deletion');
+  await f.enable();
+
+  async function prepare(title) {
+    const { id } = await f.create(title);
+    await f.propose(id, await f.unitInput(id, ['templates']));
+    await f.assign(id, 'executor');
+    return id;
+  }
+
+  const old = await prepare('回执不明的原独立评审');
+  const removed = f.agent('reviewer');
+  loseNextReceipt(removed);
+  await f.criteria(old);
+  await f.settled();
+  const retained = await prepare('应继续保留的另一席位');
+  await f.criteria(retained);
+  await f.settled();
+  const [unknown, unaffected] = await f.reservations();
+  assert.deepEqual([unknown.taskId, unknown.sessionId, unknown.status], [old, removed.id, 'unknown']);
+  assert.deepEqual([unaffected.taskId, unaffected.sessionId, unaffected.status], [retained, f.agent('standby').id, 'queued']);
+
+  // A cold/unloaded Agent disappears from live lookup while its persisted
+  // membership and unknown notice remain. Neither proves actual deletion.
+  f.setLive('reviewer', false);
+  assert.ok(f.memberIds().includes(removed.id));
+  f.discard('busy', 'nextStep');
+  const waiting = await prepare('有空席才可派审的新功能');
+  await f.criteria(waiting);
+  await f.settled();
+  assert.deepEqual(await f.reservations(), [unknown, unaffected]);
+  assert.equal(f.deliveries.length, 2);
+
+  await f.emit('workspace/session-deleted', { sessionIds: [`${removed.id}-other`] });
+  await f.settled();
+  assert.deepEqual(await f.reservations(), [unknown, unaffected]);
+
+  f.setMember('reviewer', false); // Membership can already be removed when the terminal event arrives.
+  await f.emit('workspace/session-deleted', { sessionIds: [removed.id] });
+  await f.settled();
+  const rows = await f.reservations();
+  assert.equal(rows.length, 3);
+  const [closed, stillQueued, replacement] = rows;
+  assert.deepEqual([closed.id, closed.status, closed.key, closed.requestId], [unknown.id, 'closed', unknown.key, unknown.requestId]);
+  assert.notEqual(closed.neverSent, true);
+  assert.deepEqual(stillQueued, unaffected);
+  const available = f.agent('busy');
+  assert.deepEqual([replacement.taskId, replacement.sessionId, replacement.status], [waiting, available.id, 'queued']);
+  assert.notEqual(replacement.key, unknown.key);
+  assert.deepEqual(f.deliveries.map(({ message }) => message.id), [unknown.requestId, unaffected.requestId, replacement.requestId]);
+
+  // Finish the replacement opening, so another free seat and idle session
+  // exist. The already-delivered key still may not replay.
+  available.status = 'running';
+  assert.equal(available.inbox.nextTurn.shift()?.id, replacement.requestId);
+  assert.deepEqual(await f.review('busy', 'acknowledge_dispatch', { request_id: replacement.requestId }),
+    { acknowledged: true, taskId: waiting, phase: 'opening' });
+  const observed = await f.review('busy', 'read', { id: waiting });
+  await f.review('busy', 'confirm_criteria', { ...binding(waiting, observed), development_unit_key: observed.developmentScope.expectedToken });
+  available.status = 'idle';
+  f.idle('busy');
+  await f.settled();
+  assert.deepEqual((await f.reservations()).map(({ taskId, status }) => [taskId, status]),
+    [[old, 'closed'], [retained, 'queued'], [waiting, 'done']]);
+  assert.equal(f.deliveries.length, 3);
 });

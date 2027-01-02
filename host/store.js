@@ -495,6 +495,17 @@ function storedDelegatedRecordsSignature(db, workspaceId) {
     .all(workspaceId).map((row) => [row.id, row.data_json]));
 }
 
+/** Locate only pending reservation metadata for session identities from a terminal Host event. */
+export function reviewSeatsForDeletedSessions(sessionIds) {
+  return getDb().prepare(`SELECT workspace_id AS workspaceId, id FROM delegated_review_policies
+    WHERE id GLOB 'development-review-reservation:*' AND CASE WHEN json_valid(data_json) THEN
+      json_extract(data_json, '$.kind') = 'development-review-reservation'
+      AND json_extract(data_json, '$.status') NOT IN ('done', 'closed')
+      AND json_extract(data_json, '$.sessionId') IN (SELECT value FROM json_each(?))
+      ELSE 0 END
+    ORDER BY workspace_id, id`).all(JSON.stringify(sessionIds));
+}
+
 function rmQuiet(file) {
   try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
 }

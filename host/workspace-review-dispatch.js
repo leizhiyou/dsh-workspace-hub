@@ -5,7 +5,7 @@ import { developmentPolicyOf, trustedOrdinarySession } from './delegated-policy.
 import { checkWorkspaceReviewReader, reviewerIndependent, waitingWorkspaceReview, workspaceReviewBinding } from './delegated-review.js';
 import { reserveReview, REVIEW_CAPACITY, reviewReservations, sessionReadyForReview, transitionReview } from './review-reservations.js';
 import { isWorkspaceReviewPolicy, workspaceProjectForReview } from './review-workspace-policy.js';
-import { loadState, saveState } from './store.js';
+import { getWorkspaceMode, loadState, reviewSeatsForDeletedSessions, saveState } from './store.js';
 import { currentLocalReviewDirectory, withinReviewProject } from './review-session-location.js';
 
 const terminal = (row) => ['done', 'closed'].includes(row.status);
@@ -90,7 +90,7 @@ export async function deliverWorkspaceReview(service, ws, state, task, booking, 
 }
 
 export async function scheduleWorkspaceReviews(service, ws, signal) {
-  if (signal.aborted || !service.supportsWorkspaceReviewReuse()) return;
+  if (signal.aborted || !ws?.id || !service.supportsWorkspaceReviewReuse() || !getWorkspaceMode(ws.id)) return;
   return service.withLock(ws.id, async () => {
     if (signal.aborted) return;
     service.requireManagedWorkspace(ws.id);
@@ -191,6 +191,38 @@ export async function scheduleWorkspaceReviews(service, ws, signal) {
   });
 }
 
+async function closeDeletedSessionSeats(service, sessionIds, signal) {
+  if (signal.aborted || !Array.isArray(sessionIds)) return;
+  const gone = new Set(sessionIds.filter((id) => typeof id === 'string' && id.length > 0));
+  if (!gone.size) return;
+  const matches = new Map();
+  for (const row of reviewSeatsForDeletedSessions([...gone])) {
+    if (!matches.has(row.workspaceId)) matches.set(row.workspaceId, new Set());
+    matches.get(row.workspaceId).add(row.id);
+  }
+  for (const [workspaceId, ids] of matches) {
+    if (signal.aborted) return;
+    // A permanent Host deletion proves that this exact original recipient is
+    // no longer running, not whether the message was ever delivered. Keep
+    // closed records as tombstones; never replay a potentially received key.
+    const changed = await service.withLock(workspaceId, async () => {
+      if (signal.aborted || !getWorkspaceMode(workspaceId)) return false;
+      const state = await loadState(workspaceId);
+      let dirty = false;
+      for (const row of reviewReservations(state)) {
+        if (ids.has(row.id) && gone.has(row.sessionId) && !terminal(row)) {
+          dirty = Boolean(transitionReview(state, row.id, 'closed', nowIso())) || dirty;
+        }
+      }
+      if (dirty) await saveState(state, null, true);
+      return dirty;
+    });
+    if (changed && !signal.aborted && service.ctx.workspaceRegistry.get(workspaceId)) {
+      service.scheduleWorkspaceDevelopmentReviews(workspaceId);
+    }
+  }
+}
+
 export function installWorkspaceReviewDispatch(HubService) {
   Object.assign(HubService.prototype, {
     supportsWorkspaceReviewReuse() {
@@ -233,5 +265,22 @@ export function mountWorkspaceReviewDispatch(ctx, service) {
   const disposeIdle = ctx.on('agent/status', (event) => { if (event?.status === 'idle') schedule(event); });
   const disposeNew = ctx.on('agent/created', schedule);
   const disposeResume = ctx.on('agent/resumed', schedule);
-  return () => { controller.abort(); disposeIdle?.(); disposeNew?.(); disposeResume?.(); service.workspaceReviewDriver = null; };
+  const disposeDiscard = ctx.on('agent/inbox/discarded', (event) => {
+    const agent = event?.agent;
+    if (agent?.status === 'idle' && agent.inbox?.nextStep?.length === 0 && agent.inbox.nextTurn?.length === 0) schedule(event);
+  });
+  const disposeMembership = ctx.on('domain/changed', (event) => {
+    if (controller.signal.aborted || event?.domain !== 'workspace' || event.table !== 'workspaces' || event.operation !== 'put'
+      || typeof event.key !== 'string' || !Array.isArray(event.value?.sessionIds)) return;
+    // The durable storage event can precede the in-memory workspace projection.
+    // Observe actual membership on the following event-loop turn, not the payload.
+    setImmediate(() => { if (!controller.signal.aborted) service.scheduleWorkspaceDevelopmentReviews(event.key); });
+  });
+  const disposeDelete = ctx.on('workspace/session-deleted', ({ sessionIds } = {}) =>
+    closeDeletedSessionSeats(service, sessionIds, controller.signal));
+  return () => {
+    controller.abort();
+    disposeIdle?.(); disposeNew?.(); disposeResume?.(); disposeDiscard?.(); disposeMembership?.(); disposeDelete?.();
+    service.workspaceReviewDriver = null;
+  };
 }
