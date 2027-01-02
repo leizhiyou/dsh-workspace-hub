@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { HubError, nowIso } from './constants.js';
 import { collectedDelegatedReceipt, delegatedAdmissionReason, delegatedAdmissionView, delegatedPolicyForTask, delegatedPolicyOf, developmentPolicyOf, trustedOrdinarySession } from './delegated-policy.js';
-import { developmentAcceptanceView, developmentCoverageOf, developmentDecisionToken, developmentEvidenceReason, developmentPrimaryForMember, developmentReadiness, developmentUnitFor, developmentUnitView, proposeDevelopmentUnit } from './delegated-development.js';
+import { developmentAcceptanceView, developmentCoverageOf, developmentDecisionToken, developmentEvidenceReason, developmentPrimaryForMember, developmentReadiness, developmentUnitFor, developmentUnitView, normalizeWorkspaceReviewOperations, projectScopeForDevelopment, proposeDevelopmentUnit } from './delegated-development.js';
+import { isWorkspaceReviewPolicy, sameWorkspaceReviewAnchor, workspaceReviewProjects, workspaceReviewSubject } from './review-workspace-policy.js';
+import { assignedReview, hasReviewConflict, reviewReservations, transitionReview } from './review-reservations.js';
 import { captureCodeReviewSource, readCodeReviewSource } from './artifact-source.js';
 import { listArtifactDrafts, listArtifactSnapshots } from './store.js';
 
@@ -72,11 +74,12 @@ function readable(service, task, sid) {
   return Boolean(sid) && service.taskContentRestricted?.(task, sid) === false;
 }
 
-function reviewerEligible(service, ws, task, policy, sid, state) {
-  if (!policy?.reviewerSessionIds.includes(sid) || !readable(service, task, sid)
+export function reviewerIndependent(service, ws, task, policy, sid, state) {
+  if ((!isWorkspaceReviewPolicy(policy) && !policy?.reviewerSessionIds.includes(sid)) || !readable(service, task, sid)
     || !trustedOrdinarySession(service, ws, sid)) return false;
   const group = codeLane(task) && state ? developmentUnitFor(state, task.id) : null;
   if (codeLane(task) && !group) return false;
+  if (isWorkspaceReviewPolicy(policy) && hasReviewConflict(state, task, group, sid)) return false;
   const members = group ? group.members.map(({ id }) => id === task.id ? task : state.tasks.find((member) => member.id === id)) : [task];
   const executors = new Set();
   for (const member of members) {
@@ -92,8 +95,21 @@ function reviewerEligible(service, ws, task, policy, sid, state) {
   return [...executors].every((id) => trustedOrdinarySession(service, ws, id));
 }
 
+function currentReviewAssignment(state, task, policy, sid) {
+  const binding = workspaceReviewBinding(state, task, policy);
+  return binding && assignedReview(state, { ...binding, sessionId: sid });
+}
+
+function reviewerEligible(service, ws, task, policy, sid, state) {
+  return reviewerIndependent(service, ws, task, policy, sid, state)
+    && (!isWorkspaceReviewPolicy(policy) || Boolean(currentReviewAssignment(state, task, policy, sid)));
+}
+
 function coordinatorEligible(service, state, task, sid) {
   const req = state.requirements.find((row) => row.id === task.requirementId);
+  if (task?.delegatedReview?.configuration === 'workspace' && !task.requirementId) {
+    return task.sourceSessionId === sid && Boolean(workspaceReviewSubject(state, task)) && readable(service, task, sid);
+  }
   return Boolean(req && !req.archivedAt && service.requirementCoordinatorId(req) === sid && readable(service, task, sid));
 }
 
@@ -135,7 +151,9 @@ function currentCriteria(policy, task, state) {
 
 function independentConfirmation(service, c, task, policy, criteria) {
   const row = criteria?.confirmation;
-  return row?.version === criteria?.version && row?.at && reviewerEligible(service, c.ws, task, policy, row.sessionId, c.state) ? row : null;
+  return row?.version === criteria?.version && row?.at
+    && (!isWorkspaceReviewPolicy(policy) || row.reviewRequestId)
+    && reviewerIndependent(service, c.ws, task, policy, row.sessionId, c.state) ? row : null;
 }
 
 function trustedSubmitter(service, ws, task, sid) {
@@ -198,6 +216,9 @@ const DEVELOPMENT_WAIT = new Set(['development-unit-missing', 'development-owner
 
 export function requiresDelegatedClaimChoice(state, task) {
   const reason = activeReason(state, task);
+  // Merely allowing a class of work does not block unrelated new tasks from
+  // ordinary work. They must be explicitly registered before the first start.
+  if (task.delegatedReview?.configuration === 'workspace' && reason === 'development-unit-missing') return false;
   return !task.startedAt && ['unclaimed', 'assigned'].includes(task.status)
     && (!reason || (codeLane(task) && (DEVELOPMENT_WAIT.has(reason) || reason === 'development-member-only')));
 }
@@ -246,7 +267,7 @@ export function markDelegatedStart(service, c, task) {
     ...(unit && confirmation ? { developmentUnitKey: developmentDecisionToken(unit) } : {}) };
   c.manageDelegated = true;
   if (confirmation) beforeCommit(c, () => {
-    if (activeReason(c.state, target) || !reviewerEligible(service, c.ws, target, policy, confirmation.sessionId, c.state)) {
+    if (activeReason(c.state, target) || !reviewerIndependent(service, c.ws, target, policy, confirmation.sessionId, c.state)) {
       row.firstStart.criteriaVersion = null;
       row.firstStart.confirmation = null;
       delete row.firstStart.developmentUnitKey;
@@ -329,7 +350,8 @@ function groupEvidence(state, service, ws, task, policy, unit, head) {
       fixedFingerprint: source.stamp.fingerprint, inlineFingerprint: source.inlineFingerprint });
   }
   return { scopeVersion: unit.revision, impact: unit.impact, chainIds: [...unit.chainIds],
-    verificationPlan: { ...unit.verificationPlan }, verification, members };
+    verificationPlan: { ...unit.verificationPlan }, verification, members,
+    ...(unit.projectId ? { operations: structuredClone(unit.operations), manualExceptions: projectScopeForDevelopment(policy, task, unit)?.manualExceptions || [] } : {}) };
 }
 
 function groupEvidenceKey(state, service, ws, task, policy, unit, head) {
@@ -396,7 +418,7 @@ async function stageDevelopmentSubmission(service, c, task) {
   if (initial) return refuse(initial);
   let code;
   try {
-    const repository = policy.developmentScopes.find(({ requirementId }) => requirementId === task.requirementId).repository;
+    const { repository } = projectScopeForDevelopment(policy, task, unit);
     code = await captureCodeReviewSource(service, c, { repository, base: unit.baseline, head: payload.code_commit });
   } catch (error) {
     if (!(error instanceof HubError)) throw error;
@@ -479,6 +501,52 @@ function activeClaim(service, ws, task, policy, submission, state) {
     && reviewerEligible(service, ws, task, policy, claim.sessionId, state) ? claim : null;
 }
 
+/** Identifies one specific opening or final review. A changed scope, rule or evidence never inherits a seat. */
+export function workspaceReviewBinding(state, task, policy = developmentPolicyOf(state)) {
+  if (!task || task.archivedAt || task.blocked || task.status === 'blocked' || !isWorkspaceReviewPolicy(policy)
+    || policy.enabled !== true || !codeLane(task) || activeReason(state, task)) return null;
+  const unit = developmentUnitFor(state, task.id);
+  const criteria = currentCriteria(policy, task, state);
+  if (!unit || !criteria || unit.primaryTaskId !== task.id) return null;
+  const phase = task.status === 'review' ? 'submission' : 'opening';
+  if (phase === 'opening' && !EDITABLE.has(task.status)) return null;
+  const review = phase === 'submission' ? task.delegatedReview?.submission : null;
+  if (phase === 'submission' && (!positive(review?.version) || !review.groupEvidence || review.version !== task.result?.submissionVersion)) return null;
+  return { taskId: task.id, generation: policy.generation, phase,
+    key: fingerprint([developmentDecisionToken(unit), criteria.version, review?.version, review?.groupEvidence]) };
+}
+
+export function waitingWorkspaceReview(service, ws, state, task) {
+  const policy = developmentPolicyOf(state);
+  const binding = workspaceReviewBinding(state, task, policy);
+  if (!binding) return null;
+  if (binding.phase === 'opening') return independentConfirmation(service, { ws, state }, task, policy, currentCriteria(policy, task, state)) ? null : binding;
+  const row = task.delegatedReview.submission;
+  if (row.outcome || submissionReason(service, ws, task, policy, row, state) || externalReason(ws, task)) return null;
+  return binding;
+}
+
+export async function checkWorkspaceReviewReader(service, ws, state, task, agent, binding) {
+  const policy = developmentPolicyOf(state);
+  const unit = developmentUnitFor(state, task.id);
+  if (!unit || !reviewerIndependent(service, ws, task, policy, agent?.id, state)) return false;
+  const context = { ws, state, agent };
+  try {
+    if (binding.phase === 'opening') await readCodeReviewSource(service, context, unit.baselineStamp);
+    else await readDevelopmentEvidence(service, context, task);
+    return reviewerIndependent(service, ws, task, policy, agent.id, state);
+  } catch (error) {
+    if (!(error instanceof HubError)) throw error;
+    return false;
+  }
+}
+
+function completeWorkspaceReview(c, assignment, at) {
+  if (!assignment) return;
+  if (assignment.status === 'queued') transitionReview(c.state, assignment.id, 'running', at);
+  transitionReview(c.state, assignment.id, 'done', at);
+}
+
 function reviewView(service, ws, state, task) {
   const row = task.delegatedReview;
   if (developmentCoverageOf(task)) return delegatedAdmissionView(state, task);
@@ -496,8 +564,22 @@ function reviewView(service, ws, state, task) {
   const primary = codeLane(task) && developmentPrimaryForMember(state, task);
   const versions = { admissionVersion: row.admissionVersion || null,
     ...(codeLane(task) ? { lane: 'development', ...(featureAcceptance ? { featureAcceptance } : {}), ...(primary ? { memberOfFeature: true } : {}) } : {}),
+    ...(isWorkspaceReviewPolicy(policy) ? { workspaceMode: true } : {}),
     policyVersion: row.admissionVersion || null,
     criteriaVersion: submission?.criteriaVersion || criteria?.version || 0, submissionVersion: reviewVersion };
+  const pendingDispatch = isWorkspaceReviewPolicy(policy) && waitingWorkspaceReview(service, ws, state, task);
+  if (pendingDispatch) {
+    const bookings = reviewReservations(state);
+    const current = bookings.find((entry) => entry.taskId === task.id && !['done', 'closed'].includes(entry.status));
+    const stopped = bookings.some((entry) => entry.taskId === task.id && entry.phase === pendingDispatch.phase
+      && entry.key === pendingDispatch.key && entry.status === 'closed' && entry.neverSent !== true);
+    versions.dispatchReasonLabel = current?.status === 'unknown' || current?.status === 'sending'
+      ? '评审派发结果待确认；系统不会重复发送。'
+      : current ? '已为整功能安排独立评审。'
+        : stopped ? '本版评审已结束但未完成核对。请协调会话核对后重提，或保留人工。'
+        : bookings.filter((entry) => !['done', 'closed'].includes(entry.status)).length >= 2 ? '评审名额已满，等待可用席位。'
+          : '等待有权限且未参与本功能的空闲会话；不会自动新建会话。';
+  }
   const reason = activeReason(state, task) || (task.status === 'review'
     ? submissionReason(service, ws, task, policy, submission, state)
     : task.startedAt && !positive(row.firstStart?.criteriaVersion) ? 'start-unconfirmed' : null);
@@ -506,7 +588,8 @@ function reviewView(service, ws, state, task) {
     const waiting = !opening ? 'criteria-missing' : !independentConfirmation(service, { ws, state }, primary, policy, opening) ? 'criteria-unconfirmed' : null;
     return { state: 'eligible', reason: waiting, reasonLabel: waiting ? LABELS.get(waiting) : LABELS.get(reason), ...versions };
   }
-  if (reason) return { state: codeLane(task) && DEVELOPMENT_WAIT.has(reason) ? 'eligible' : 'manual',
+  if (reason) return { state: codeLane(task) && DEVELOPMENT_WAIT.has(reason)
+    && !(isWorkspaceReviewPolicy(policy) && reason === 'development-unit-missing') ? 'eligible' : 'manual',
     reason, reasonLabel: reasonLabel(state, task, reason), ...versions };
   if (task.status !== 'review') {
     const waiting = !criteria ? 'criteria-missing' : !independentConfirmation(service, { ws, state }, task, policy, criteria) ? 'criteria-unconfirmed' : null;
@@ -560,10 +643,14 @@ function observation(service, c, task, policy, { includeEvidence = false, code =
     const member = c.state.tasks.find((entry) => entry.id === id);
     return member && readable(service, member, c.agent.id);
   }) ? { version: unit.revision, expectedToken: developmentDecisionToken(unit), impact: unit.impact, baseline: unit.baseline,
+    ...(unit.projectId ? { projectId: unit.projectId, operations: structuredClone(unit.operations),
+      manualExceptions: projectScopeForDevelopment(policy, task, unit)?.manualExceptions || [] } : {}),
     chainIds: [...unit.chainIds], memberIds: unit.members.map(({ id }) => id), verificationPlan: { ...unit.verificationPlan } } : null;
   return { task: metadata, criteriaVersion: view?.criteriaVersion || 0, submissionVersion: view?.submissionVersion || 0,
     ...(codeLane(task) && coordinatorEligible(service, c.state, task, c.agent.id)
       ? { criteriaHeadVersion: task.delegatedReview?.criteria?.version ?? 0 } : {}),
+    ...(isWorkspaceReviewPolicy(policy) && coordinatorEligible(service, c.state, task, c.agent.id)
+      ? { developmentProjects: workspaceReviewProjects(policy) } : {}),
     criteria: criteriaCopy(submission?.criteria || criteria?.items || []),
     claimVersion: claim?.version || 0,
     criteriaConfirmed: Boolean(claim?.confirmedAt || (criteria?.confirmation?.sessionId === c.agent.id && view?.reason !== 'criteria-unconfirmed')),
@@ -690,6 +777,11 @@ function codeObservations(input, material) {
   if (input?.manualBoundary !== 'not_touched' || JSON.stringify(observedChainIds) !== JSON.stringify(material.chainIds)) {
     throw fail('development-observed-boundary', '实际链路不一致、触及人工底线或无法排除风险时不能通过。请报告需修改及边界发现。', 409);
   }
+  const observedOperations = material.operations && normalizeWorkspaceReviewOperations(input?.observedOperations,
+    material.operations.map(({ chainId, names }) => ({ id: chainId, operations: names })), material.chainIds);
+  if (material.operations && (!observedOperations || JSON.stringify(observedOperations) !== JSON.stringify(material.operations))) {
+    throw fail('development-observed-boundary', '实际操作和本次获准的业务操作不一致，不能通过。', 409);
+  }
   const pending = new Set(material.members.map(({ id }) => id));
   const members = Array.from(input.members, (item) => {
     const note = trimmed(item?.note);
@@ -698,7 +790,8 @@ function codeObservations(input, material) {
     }
     return { id: item.id, note };
   });
-  return { scope, success, failure, members, observedChainIds, manualBoundary: input.manualBoundary };
+  return { scope, success, failure, members, observedChainIds, manualBoundary: input.manualBoundary,
+    ...(observedOperations ? { observedOperations } : {}) };
 }
 
 export async function runDelegatedReview(service, c, op) {
@@ -708,7 +801,9 @@ export async function runDelegatedReview(service, c, op) {
   if (op === 'list') {
     const policies = [delegatedPolicyOf(state), developmentPolicyOf(state)].filter((rule) => rule?.enabled);
     if (!policies.length) return { tasks: [] };
-    if (!policies.some((rule) => rule.reviewerSessionIds.includes(sid))) throw fail('reviewer-required', '仅评审池内的合资格会话可查看委托队列。', 403);
+    if (!policies.some((rule) => isWorkspaceReviewPolicy(rule) || rule.reviewerSessionIds.includes(sid))) {
+      throw fail('reviewer-required', '仅已安排的独立评审会话可查看委托队列。', 403);
+    }
     const tasks = [];
     for (const submitted of [true, false]) {
       for (const task of state.tasks) {
@@ -722,6 +817,22 @@ export async function runDelegatedReview(service, c, op) {
       }
     }
     return { tasks };
+  }
+
+  if (op === 'acknowledge_dispatch') {
+    const booking = reviewReservations(state).find((entry) => entry.sessionId === sid && entry.requestId === p.request_id);
+    const current = booking && state.tasks.find(({ id }) => id === booking.taskId);
+    const policy = developmentPolicyOf(state);
+    const binding = current && workspaceReviewBinding(state, current, policy);
+    if (!binding || binding.key !== booking.key || binding.generation !== booking.generation || binding.phase !== booking.phase
+      || !reviewerIndependent(service, c.ws, current, policy, sid, state)
+      || !['sending', 'unknown', 'queued', 'running'].includes(booking.status)) {
+      throw fail('stale-review-dispatch', '没有与本会话和当前整功能匹配的评审派发。', 409);
+    }
+    c.manageDelegated = true;
+    if (booking.status !== 'running') transitionReview(state, booking.id, 'running', nowIso());
+    else c.skipStateSave = true;
+    return { acknowledged: true, taskId: current.id, phase: binding.phase };
   }
 
   const task = service.requireTask(state, p.id);
@@ -742,7 +853,7 @@ export async function runDelegatedReview(service, c, op) {
     c.manageDelegated = true;
     if (changed) {
       const previous = developmentUnitFor(state, task.id);
-      const repository = policy.developmentScopes.find(({ requirementId }) => requirementId === task.requirementId).repository;
+      const { repository, anchor } = projectScopeForDevelopment(policy, task, record);
       let baseline;
       try { baseline = await captureCodeReviewSource(service, c, { repository, base: record.baseline, head: record.baseline }); }
       catch (error) {
@@ -750,11 +861,21 @@ export async function runDelegatedReview(service, c, op) {
         throw fail('development-baseline-unverified', '整功能开工前须能在已授权的仓库核对固定基线。');
       }
       assertCoordinator();
-      if (baseline.files.length || (previous && !sameCodeRepository(previous.baselineStamp, baseline.stamp))) {
+      if (baseline.files.length || (isWorkspaceReviewPolicy(policy) && !sameWorkspaceReviewAnchor(anchor, baseline.stamp))
+        || (previous && !sameCodeRepository(previous.baselineStamp, baseline.stamp))) {
         throw fail('development-baseline-unverified', '基线仓库已变化，不能沿用旧功能范围。');
       }
       record.baselineStamp = baseline.stamp;
       state.delegatedReviewPolicies = [...state.delegatedReviewPolicies.filter(({ id }) => id !== record.id), record];
+      if (isWorkspaceReviewPolicy(policy)) {
+        // Registering the concrete unit, not just a generic class checkbox,
+        // takes it out of ordinary automatic execution routing.
+        for (const { id } of record.members) {
+          const member = service.requireTask(state, id);
+          member.autoDispatch = false;
+          member.allowSubagentDelegation = false;
+        }
+      }
       logReview(service, c, task, 'unit-proposed', '已登记整功能范围', `影响范围第 ${record.revision} 版`);
     } else c.skipStateSave = true;
     beforeCommit(c, assertCoordinator);
@@ -795,6 +916,7 @@ export async function runDelegatedReview(service, c, op) {
   }
 
   assertReviewer(service, c, task, policy);
+  const assignment = isWorkspaceReviewPolicy(policy) ? currentReviewAssignment(state, task, policy, sid) : null;
   if (op === 'confirm_criteria' && task.status !== 'review') {
     assertEditable(state, task);
     const criteria = currentCriteria(policy, task, state);
@@ -804,10 +926,10 @@ export async function runDelegatedReview(service, c, op) {
     if (codeLane(task) && p.development_unit_key !== criteria.unitKey) {
       throw fail('stale-development-unit', '请先读取整功能的影响与成员，再按所见范围确认准则。');
     }
-    beforeCommit(c, () => { assertActive(state, task); assertReviewer(service, c, task, policy); });
+    beforeCommit(c, () => { assertActive(state, task); assertReviewer(service, c, task, policy); completeWorkspaceReview(c, assignment, nowIso()); });
     if (criteria.confirmation?.sessionId === sid) return { ...observation(service, c, task, policy), already: true };
     const at = nowIso();
-    criteria.confirmation = { version: criteria.version, sessionId: sid, at };
+    criteria.confirmation = { version: criteria.version, sessionId: sid, at, ...(assignment ? { reviewRequestId: assignment.requestId } : {}) };
     if (codeLane(task)) recordDevelopmentResume(state, task, criteria);
     task.updatedAt = at;
     logReview(service, c, task, 'criteria-confirmed', '已确认开工准则', `准则第 ${criteria.version} 版`);
@@ -845,7 +967,7 @@ export async function runDelegatedReview(service, c, op) {
   if (op === 'release') {
     submission.claim = null;
     task.updatedAt = nowIso();
-    beforeCommit(c, finalReviewCheck);
+    beforeCommit(c, () => { finalReviewCheck(); completeWorkspaceReview(c, assignment, nowIso()); });
     logReview(service, c, task, 'released', '独立评审已释放接单', `提交第 ${submission.version} 稿`);
     return observation(service, c, task, policy);
   }
@@ -882,7 +1004,7 @@ export async function runDelegatedReview(service, c, op) {
     submission.claim = null;
     submission.outcome = { decision: p.decision, comment, at, claimVersion: claim.version, evidenceKey: key, observedRefs };
     task.updatedAt = at;
-    beforeCommit(c, finalReviewCheck);
+    beforeCommit(c, () => { finalReviewCheck(); completeWorkspaceReview(c, assignment, at); });
     if (boundaryFinding) beforeCommit(c, () => {
       row.observedBoundary = { scopeVersion: evidence.development.scopeVersion, finding: boundaryFinding,
         submissionVersion: submission.version, reviewerSessionId: sid, at };
@@ -921,6 +1043,7 @@ export async function runDelegatedReview(service, c, op) {
     }
     submission.claim = null;
     submission.outcome = { decision: 'passed', at, observedRefs };
+    completeWorkspaceReview(c, assignment, at);
     if (developmentObservations) {
       const members = evidence.development.members.map(({ id, submissionVersion, fixedFingerprint }) => ({ id, submissionVersion, fixedFingerprint }));
       // Reopening or writing a later submission may replace row.submission, but
@@ -934,7 +1057,8 @@ export async function runDelegatedReview(service, c, op) {
         reviewerSessionId: receipt.reviewerSessionId, unitKey: submission.unitKey, observedRefs,
         fixedCode: { base: code.stamp.base, head: code.stamp.head, fingerprint: code.stamp.fingerprint },
         scope: { version: evidence.development.scopeVersion, impact: evidence.development.impact,
-          chainIds: evidence.development.chainIds, verificationPlan: evidence.development.verificationPlan },
+          chainIds: evidence.development.chainIds, verificationPlan: evidence.development.verificationPlan,
+          ...(evidence.development.operations ? { operations: evidence.development.operations, manualExceptions: evidence.development.manualExceptions } : {}) },
         verification: evidence.development.verification, observations: developmentObservations, checks, members,
       }];
       completeReviewedDevelopmentMembers(service, c, task, members, at);

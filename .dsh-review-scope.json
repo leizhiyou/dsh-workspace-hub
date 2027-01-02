@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "project": "工作区任务中心",
+  "chains": [
+    {
+      "id": "shared-note-layout",
+      "title": "共享笔记的文字排版",
+      "paths": ["host/note-format.js", "tests/t58.test.mjs"],
+      "operations": ["调整可逆的分段、编号或空行显示", "修复排版误判但保留原文、数字和代码"],
+      "taskTypes": ["feature", "bug"]
+    }
+  ],
+  "manualPaths": [],
+  "manualExceptions": ["改变共享可见性、权限或验收流程", "批量改写真实历史笔记或迁移数据库"]
+}

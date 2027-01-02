@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { HubError, nowIso } from './constants.js';
 import { developmentAcceptanceView, developmentCoverageOf, developmentPrimaryForMember, developmentReadiness, hasDevelopmentScope, isDevelopmentReviewType, normalizeDevelopmentScopes } from './delegated-development.js';
+import { buildWorkspaceReviewPolicy, isWorkspaceReviewPolicy, validWorkspaceReviewPolicy, workspaceReviewPolicyView, workspaceReviewSubject } from './review-workspace-policy.js';
 
 const ownerContexts = new WeakSet();
 const POLICY_ID = 'delegated-review';
@@ -11,7 +12,7 @@ const ACTIVE_SCOPE = new Set(['confirmed', 'active']);
 const TERMINAL = new Set(['done', 'cancelled', 'failed']);
 const MUTATIONS = new Set(['task.update', 'task.set_acceptance', 'task.attach', 'task.archive',
   'task.archive_many', 'task.reopen', 'task.retry', 'task.claim', 'task.assign', 'task.enqueue', 'task.dispatch_session',
-  'task.dispatch_subagent', 'requirement.update', 'requirement.hold', 'requirement.archive']);
+  'task.dispatch_subagent', 'requirement.update', 'requirement.set_coordinator', 'requirement.hold', 'requirement.archive']);
 
 const positiveInteger = (value) => Number.isSafeInteger(value) && value > 0;
 const text = (value) => typeof value === 'string' ? value.trim() : '';
@@ -93,7 +94,8 @@ function ruleOf(state, id) {
   if (!row || !positiveInteger(row.version) || typeof row.generation !== 'string' || !row.generation) return null;
   if (typeof row.enabled !== 'boolean' || !Array.isArray(row.scopes) || !Array.isArray(row.types)
     || !Array.isArray(row.hardRules) || !Array.isArray(row.reviewerSessionIds)) return null;
-  if (row.enabled && (!row.scopes.length || !row.types.length || !row.hardRules.length)) return null;
+  if (row.enabled && (!(row.scopes.length || (id === DEVELOPMENT_POLICY_ID && isWorkspaceReviewPolicy(row)))
+    || !row.types.length || !row.hardRules.length)) return null;
   return row;
 }
 
@@ -104,6 +106,7 @@ export function delegatedPolicyOf(state) {
 export function developmentPolicyOf(state) {
   const row = ruleOf(state, DEVELOPMENT_POLICY_ID);
   if (!row || !Array.isArray(row.developmentScopes) || !row.types.every(isDevelopmentReviewType)) return null;
+  if (isWorkspaceReviewPolicy(row)) return validWorkspaceReviewPolicy(row, state.workspaceId) ? row : null;
   try {
     const scopes = normalizeDevelopmentScopes(row.developmentScopes, row.scopes.map(({ id }) => id));
     if (row.enabled && (!scopes.length || scopes.length !== row.scopes.length)) return null;
@@ -153,7 +156,33 @@ export function setDelegatedPolicy(service, c) {
 }
 
 export function setDevelopmentPolicy(service, c) {
+  const row = developmentPolicyOf(c.state);
+  if (isWorkspaceReviewPolicy(row)) {
+    requireDelegatedOwner(c.delegatedOwner, c.agent);
+    throw new HubError('当前使用工作区级开发委托，请从新版工作区设置修改。', 'delegated-review/workspace-policy-in-use', 409);
+  }
   return setReviewPolicy(service, c, true);
+}
+
+export function setWorkspaceDevelopmentPolicy(service, c, discovered) {
+  requireDelegatedOwner(c.delegatedOwner, c.agent);
+  c.manageDelegated = true;
+  const previous = developmentPolicyOf(c.state);
+  const { row, unchanged } = buildWorkspaceReviewPolicy({ workspaceId: c.ws.id, policyId: DEVELOPMENT_POLICY_ID,
+    previous, input: c.payload, discovered, makeRules: hardRulesOf });
+  if (unchanged) {
+    c.skipStateSave = true;
+    return { policy: workspaceReviewPolicyView(previous), unchanged: true };
+  }
+  // Keep the prior per-requirement configuration for audit, not as a fallback grant.
+  const priorLegacy = previous && !isWorkspaceReviewPolicy(previous) ? [{ ...previous,
+    id: 'delegated-review-development-original-configuration', kind: 'inactive-legacy-review-configuration' }] : [];
+  const replacementIds = new Set([row.id, ...priorLegacy.map(({ id }) => id)]);
+  c.state.delegatedReviewPolicies = [...(c.state.delegatedReviewPolicies || []).filter(({ id }) => !replacementIds.has(id)), ...priorLegacy, row];
+  service.log(c.state, c, { type: 'task', action: 'delegated-workspace-policy-changed', level: 'key',
+    label: '委托评审 · 工作区规则', title: row.enabled ? `确认工作区开发委托规则第 ${row.version} 版` : '停用工作区开发委托',
+    description: row.enabled ? `仅随后新建并命中已确认范围的工作；授权业务范围 ${row.grants.length} 个。` : '未通过的旧委托失效，历史回执不受影响。' });
+  return { policy: workspaceReviewPolicyView(row) };
 }
 
 function setReviewPolicy(service, c, development) {
@@ -230,9 +259,14 @@ function riskReason(state, task, policy) {
   const scope = policy?.scopes?.find((entry) => entry.id === task.requirementId);
   const req = scope && state.requirements.find((row) => row.id === scope.id);
   const development = policy?.id === DEVELOPMENT_POLICY_ID;
-  if (!req || req.archivedAt || !ACTIVE_SCOPE.has(req.status) || scope.fingerprint !== requirementScope(req)
-    || !(development ? isDevelopmentReviewType(task.type) && hasDevelopmentScope(policy, req.id) : TYPES.has(task.type))
-    || !policy.types?.includes(task.type) || task.relatedTo) return 'not-in-scope';
+  const workspace = development && isWorkspaceReviewPolicy(policy);
+  if (workspace) {
+    const subject = workspaceReviewSubject(state, task);
+    if (!subject || (task.delegatedReview?.workspaceSubject && subject !== task.delegatedReview.workspaceSubject)
+      || !isDevelopmentReviewType(task.type)) return 'not-in-scope';
+  } else if (!req || req.archivedAt || !ACTIVE_SCOPE.has(req.status) || scope.fingerprint !== requirementScope(req)
+    || !(development ? isDevelopmentReviewType(task.type) && hasDevelopmentScope(policy, req.id) : TYPES.has(task.type))) return 'not-in-scope';
+  if (!policy.types?.includes(task.type) || task.relatedTo) return 'not-in-scope';
   if (Array.isArray(task.acceptanceSteps) && task.acceptanceSteps.length) return 'manual-steps';
   if (task.acceptanceNote) return 'manual-required';
   if (!text(task.description) || !text(task.acceptance)) return 'unknown-risk';
@@ -249,10 +283,13 @@ export function admitDelegatedTask(c, task) {
   // Never call from edit, move, reopen, resubmit, or automatic session tracking.
   const { state } = c;
   const development = isDevelopmentReviewType(task.type) ? developmentPolicyOf(state) : null;
+  const workspace = isWorkspaceReviewPolicy(development);
+  const workspaceSubject = workspace && workspaceReviewSubject(state, task);
   const developmentAdmission = development?.enabled === true && development.types.includes(task.type)
-    && hasDevelopmentScope(development, task.requirementId);
+    && (workspace ? Boolean(workspaceSubject) : hasDevelopmentScope(development, task.requirementId));
   const policy = developmentAdmission ? development : delegatedPolicyOf(state);
-  if (policy?.enabled !== true || !policy.scopes.some(({ id }) => id === task.requirementId)) return;
+  const workspaceAdmission = developmentAdmission && workspace;
+  if (policy?.enabled !== true || (!workspaceAdmission && !policy.scopes.some(({ id }) => id === task.requirementId))) return;
   let reason = riskReason(state, task, policy);
   const declaration = c.payload.delegated_review;
   if (declaration != null && typeof declaration !== 'boolean') {
@@ -268,8 +305,9 @@ export function admitDelegatedTask(c, task) {
     ...lane,
     admissionVersion: policy.version, generation: policy.generation, scope: taskScope(task),
     admittedAt: nowIso(), executorSessionIds: [],
+    ...(workspaceAdmission ? { configuration: 'workspace', workspaceSubject } : {}),
   };
-  if (!reason) {
+  if (!reason && !workspaceAdmission) {
     task.autoDispatch = false;
     task.allowSubagentDelegation = false;
   }

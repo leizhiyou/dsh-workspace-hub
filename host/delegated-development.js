@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { HubError } from './constants.js';
 import { consensusSubmissionInfo } from './consensus-submission.js';
+import { isWorkspaceReviewPolicy, workspaceProjectForReview, workspaceReviewSubject } from './review-workspace-policy.js';
 
 const PREFIX = 'delegated-development:';
 const DEV_TYPES = new Set(['feature', 'bug']);
@@ -33,6 +34,8 @@ const requirementFingerprint = (req) => hash([req.id, req.title, req.description
 
 export const isDevelopmentReviewType = (type) => DEV_TYPES.has(type);
 export const hasDevelopmentScope = (policy, requirementId) => Boolean(configuredScope(policy, requirementId));
+export const projectScopeForDevelopment = (policy, task, unit) => isWorkspaceReviewPolicy(policy)
+  ? workspaceProjectForReview(policy, unit?.projectId) : configuredScope(policy, task?.requirementId);
 
 export function developmentCoverageOf(task) {
   const coverage = task?.delegatedReview?.developmentCoverage;
@@ -98,14 +101,39 @@ export function normalizeDevelopmentScopes(input, authorizedRequirements) {
 function configuredTask(state, policy, task) {
   const record = task?.delegatedReview;
   const req = state.requirements?.find((row) => row.id === task?.requirementId);
+  const workspace = isWorkspaceReviewPolicy(policy);
+  const subject = workspace && workspaceReviewSubject(state, task);
+  const configured = workspace ? Boolean(subject && record?.configuration === 'workspace' && record.workspaceSubject === subject)
+    : Boolean(configuredScope(policy, task?.requirementId) && req && !req.archivedAt && ['confirmed', 'active'].includes(req.status)
+      && policy.scopes?.some(({ id, fingerprint }) => id === task.requirementId && fingerprint === requirementFingerprint(req)));
   return policy?.enabled === true && isDevelopmentReviewType(task?.type) && policy.types?.includes(task.type)
-    && Boolean(configuredScope(policy, task.requirementId)) && Boolean(req && !req.archivedAt && ['confirmed', 'active'].includes(req.status))
-    && policy.scopes?.some(({ id, fingerprint }) => id === task.requirementId && fingerprint === requirementFingerprint(req))
+    && configured
     && !task.archivedAt && MEMBER_STATES.has(task.status)
     && !task.relatedTo && !task.attachedToTaskId && !task.worktree && !task.executor?.createdByHub && task.executor?.kind !== 'subagent'
     && !string(task.acceptanceNote) && !(task.acceptanceSteps?.length) && !task.consensus?.required
     && Boolean(record?.lane === 'development' && record.admissionVersion === policy.version && record.generation === policy.generation
       && typeof record.scope === 'string' && !record.manualReason);
+}
+
+const sameDevelopmentSubject = (workspace, primary, task) => (task?.requirementId || null) === (primary?.requirementId || null)
+  && (!workspace || (task?.delegatedReview.workspaceSubject === primary?.delegatedReview.workspaceSubject));
+
+function chainsIncludeKind(config, chainIds, kind) {
+  return chainIds.every((id) => config.chains.some((chain) => chain.id === id && chain.taskTypes.includes(kind)));
+}
+
+export function normalizeWorkspaceReviewOperations(input, chains, chainIds) {
+  if (!Array.isArray(input) || input.length !== chainIds.length || !Array.isArray(chains)
+    || input.some((entry) => !entry || !chainIds.includes(entry.chainId)) || new Set(input.map(({ chainId }) => chainId)).size !== input.length) return null;
+  const operations = [];
+  for (const chainId of [...chainIds].sort()) {
+    const names = input.find((entry) => entry.chainId === chainId)?.names;
+    const allowed = chains.find(({ id }) => id === chainId)?.operations;
+    if (!Array.isArray(names) || !names.length || !Array.isArray(allowed) || names.length > allowed.length
+      || new Set(names).size !== names.length || names.some((name) => typeof name !== 'string' || !allowed.includes(name))) return null;
+    operations.push({ chainId, names: [...names].sort() });
+  }
+  return operations;
 }
 
 function units(state) {
@@ -137,7 +165,9 @@ export function proposeDevelopmentUnit(state, policy, input) {
   if (Object.values(verificationPlan).some((item) => !item || item.length > 600)) throw invalidUnit();
   const primary = state.tasks?.find(({ id }) => id === input.primaryTaskId);
   if (!configuredTask(state, policy, primary) || TERMINAL.has(primary.status)) throw invalidUnit();
-  const config = configuredScope(policy, primary.requirementId);
+  const workspace = isWorkspaceReviewPolicy(policy);
+  const config = projectScopeForDevelopment(policy, primary, input);
+  if (!config) throw boundary('development-project-unverified', '请登记已授权的项目与实际业务链路，不能从任务名称推定。');
   const rows = units(state);
   const previous = rows.find(({ id }) => id === unitId(primary.id));
   if ((previous?.revision ?? 0) !== input.expectedRevision) {
@@ -148,7 +178,7 @@ export function proposeDevelopmentUnit(state, policy, input) {
     throw boundary('development-unit-limit', '在途功能范围已达上限，请先处理已登记的在途功能。');
   }
   if (previous && (previous.generation !== policy.generation || previous.requirementId !== primary.requirementId
-    || previous.baseline !== input.baseline)) throw invalidUnit();
+    || previous.baseline !== input.baseline || (workspace && previous.projectId !== config.id))) throw invalidUnit();
   const memberIds = strictList(input.memberIds, MAX_MEMBERS, (id) => {
     if (typeof id !== 'string' || !TASK.test(id)) throw invalidUnit();
     return id;
@@ -158,16 +188,20 @@ export function proposeDevelopmentUnit(state, policy, input) {
     if (typeof id !== 'string' || !config.chains.some((entry) => entry.id === id)) throw invalidUnit();
     return id;
   }, invalidUnit);
+  const operations = workspace && normalizeWorkspaceReviewOperations(input.operations, config.chains, chainIds);
+  if (workspace && !operations) throw boundary('development-operations-unverified', '每条业务链路必须明确登记这次涉及的已授权操作。', 400);
   const members = memberIds.map((id) => {
     const task = state.tasks?.find((item) => item.id === id);
     const alreadyGrouped = previous?.members.some((member) => member.id === id);
     // Membership does not backfill a task that has already begun independently.
-    if (!configuredTask(state, policy, task) || task.requirementId !== primary.requirementId
+    if (!configuredTask(state, policy, task) || !sameDevelopmentSubject(workspace, primary, task)
+      || (workspace && !chainsIncludeKind(config, chainIds, task.type))
       || (!alreadyGrouped && (!['unclaimed', 'assigned'].includes(task.status) || task.startedAt || task.result))
       || rows.some((row) => row.id !== previous?.id && row.members?.some((member) => member.id === id))) throw invalidUnit();
     return { id, scope: task.delegatedReview.scope };
   });
-  const scope = hash([primary.id, primary.requirementId, input.baseline, description, input.risk, members, chainIds, verificationPlan]);
+  const scope = hash([primary.id, primary.requirementId, input.baseline, description, input.risk, members, chainIds, verificationPlan,
+    ...(workspace ? [config.id, primary.delegatedReview.workspaceSubject, operations] : [])]);
   if (previous?.scope === scope) return { record: previous, changed: false };
   const revision = (previous?.revision ?? 0) + 1;
   if (!positive(revision)) throw invalidUnit();
@@ -175,9 +209,11 @@ export function proposeDevelopmentUnit(state, policy, input) {
     id: unitId(primary.id), kind: 'development-unit', revision, scope, primaryTaskId: primary.id,
     requirementId: primary.requirementId, generation: policy.generation, policyVersion: policy.version,
     baseline: input.baseline, impact: description, risk: input.risk, members, chainIds, verificationPlan,
+    ...(workspace ? { projectId: config.id, operations } : {}),
     requiresOwnerDecision: chainIds.length > 1 || Boolean(primary.delegatedReview.observedBoundary),
     ...(previous ? { previousScope: { version: previous.revision, impact: previous.impact, chainIds: [...previous.chainIds],
-      memberIds: previous.members.map(({ id }) => id), verificationPlan: { ...previous.verificationPlan } } } : {}),
+      memberIds: previous.members.map(({ id }) => id), verificationPlan: { ...previous.verificationPlan },
+      ...(previous.operations ? { operations: structuredClone(previous.operations) } : {}) } } : {}),
     // Refining a proposal may invalidate the old grant, never restore power
     // that the Owner explicitly reserved for manual acceptance.
     decision: previous?.decision?.choice === 'manual' ? { ...previous.decision, retained: true } : null,
@@ -251,12 +287,17 @@ export function developmentReadiness(state, policy, task) {
   if (!configuredTask(state, policy, task)) return { reason: 'development-scope-invalid', unit: null };
   const unit = developmentUnitFor(state, task.id);
   if (!unit) return { reason: 'development-unit-missing', unit: null };
+  const workspace = isWorkspaceReviewPolicy(policy);
+  const primary = state.tasks.find(({ id }) => id === unit.primaryTaskId);
+  const config = projectScopeForDevelopment(policy, primary, unit);
   if (unit.generation !== policy.generation || unit.policyVersion !== policy.version || unit.requirementId !== task.requirementId
-    || !configuredTask(state, policy, state.tasks.find(({ id }) => id === unit.primaryTaskId))
+    || !config || !configuredTask(state, policy, primary)
+    || (workspace && !normalizeWorkspaceReviewOperations(unit.operations, config.chains, unit.chainIds))
     || unit.members.some((member) => {
       const entry = state.tasks.find(({ id }) => id === member.id);
       return !configuredTask(state, policy, entry) || entry.delegatedReview.scope !== member.scope
-        || entry.requirementId !== unit.requirementId || developmentUnitFor(state, member.id)?.id !== unit.id;
+        || !sameDevelopmentSubject(workspace, primary, entry) || (workspace && !chainsIncludeKind(config, unit.chainIds, entry.type))
+        || developmentUnitFor(state, member.id)?.id !== unit.id;
     })) return { reason: 'development-scope-invalid', unit };
   if (unit.risk !== 'bounded' || unit.decision?.choice === 'manual') return { reason: 'development-manual', unit };
   if ((unit.chainIds.length > 1 || unit.requiresOwnerDecision) && unit.decision?.choice !== 'delegate') return { reason: 'development-owner-decision', unit };
@@ -268,7 +309,7 @@ export function developmentReadiness(state, policy, task) {
 export function developmentEvidenceReason(state, policy, task, evidence, { member = false } = {}) {
   const { reason, unit } = developmentReadiness(state, policy, task);
   if (reason && !(member && reason === 'development-member-only')) return reason;
-  const config = configuredScope(policy, unit.requirementId);
+  const config = projectScopeForDevelopment(policy, task, unit);
   const { stamp, files } = evidence || {};
   if (stamp?.workspaceId !== state.workspaceId || stamp?.base !== unit.baseline || typeof stamp?.head !== 'string'
     || !BASE.test(stamp.head) || stamp.head.length !== unit.baseline.length || stamp.head === unit.baseline
@@ -284,6 +325,7 @@ export function developmentEvidenceReason(state, policy, task, evidence, { membe
     try { name = relativeName(file?.path); } catch { return 'development-evidence-outside-scope'; }
     if (seen.has(folded(name)) || !CHANGE_TYPES.has(file.change)) return 'development-evidence-missing';
     seen.add(folded(name));
+    if (isWorkspaceReviewPolicy(policy) && folded(name) === '.dsh-review-scope.json') return 'development-manual';
     // For mandatory manual paths use a case-fold to avoid alternate spellings bypassing the restriction.
     if (config.manualPaths.some((root) => within(folded(root), folded(name)))) return 'development-manual';
     const chain = config.chains.find((entry) => entry.paths.some((root) => within(root, name)));
@@ -298,5 +340,6 @@ export function developmentUnitView(unit) {
     memberIds: unit.members.map(({ id }) => id), chainIds: [...unit.chainIds], impact: unit.impact, risk: unit.risk,
     verificationPlan: { ...unit.verificationPlan }, baseline: unit.baseline, choice: unit.decision?.choice || null,
     requiresOwnerDecision: unit.requiresOwnerDecision === true,
+    ...(unit.projectId ? { projectId: unit.projectId, operations: structuredClone(unit.operations) } : {}),
     ...(unit.previousScope ? { previousScope: structuredClone(unit.previousScope) } : {}) };
 }

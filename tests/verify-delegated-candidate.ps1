@@ -72,7 +72,7 @@ try {
     try {
       $files = if ($mode -eq 'lf') { @(Get-ChildItem -LiteralPath 'tests' -File -Filter '*.test.mjs' | Sort-Object Name | ForEach-Object FullName) }
         else { @('tests/client.test.mjs', 'tests/r09-client.test.mjs', 'tests/r10-client.test.mjs') +
-          @('tests/r11-development-client.test.mjs' | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }) }
+          @('tests/r11-development-client.test.mjs', 'tests/r12-review-workspace-client.test.mjs' | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }) }
       $total = 0
       foreach ($file in $files) { $total += InvokeSuite $file }
       [pscustomobject]@{ revision = $commit; mode = $mode; files = $files.Count; passed = $total; failed = 0; skipped = 0 } | ConvertTo-Json -Compress

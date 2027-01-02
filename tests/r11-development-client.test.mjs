@@ -69,6 +69,7 @@ function settings({ policy = disabledPolicy, initialUnits = [], respond, refresh
       if (mocked !== undefined) return mocked;
       switch (request.body.action) {
         case 'policy': return ok({ policy: documentPolicy });
+        case 'workspace_development_policy': return fault(400, '不支持此委托规则操作。');
         case 'development_policy': return ok(config());
         default: throw new Error('Unexpected write: ' + request.body.action);
       }
@@ -141,8 +142,8 @@ test('one settings entry keeps document rules and formal development rules separ
   assert.match(text(ui.view()), /功能开发规则.*未启用（默认）/);
   assert.doesNotMatch(text(ui.view()), /试点/);
   assert.equal(control(ui.view(), '启用功能开发委托评审').props.checked, false);
-  assert.deepEqual(ui.actions(), ['policy', 'development_policy']);
-  const { url, method, headers, body } = ui.requests[1];
+  assert.deepEqual(ui.actions(), ['policy', 'workspace_development_policy', 'development_policy']);
+  const { url, method, headers, body } = ui.requests[2];
   assert.equal(url, route);
   assert.equal(method, 'POST');
   assert.equal(headers['x-workspace-hub'], '1');
@@ -308,7 +309,7 @@ test('a stale unit choice reloads changed impact without reporting success or re
   assert.doesNotMatch(text(ui.view()), /选择已保存/);
   assert.equal(button(ui.view(), '确认允许委托'), undefined);
   assert.equal(ui.writes().length, 1);
-  assert.deepEqual(ui.actions(), ['policy', 'development_policy', 'decide_development_unit', 'development_policy']);
+  assert.deepEqual(ui.actions(), ['policy', 'workspace_development_policy', 'development_policy', 'decide_development_unit', 'development_policy']);
   assert.deepEqual(ui.refreshes, []);
 });
 

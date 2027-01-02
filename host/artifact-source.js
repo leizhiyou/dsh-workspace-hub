@@ -18,6 +18,8 @@ const CODE_REVIEW_LIMITS = Object.freeze({
   blobBytes: 256 * 1024, textBytes: 1024 * 1024, metadataBytes: 8 * 1024 * 1024,
 });
 const CODE_REVIEW_REGULAR_MODES = new Set(['100644', '100755']);
+const PROJECT_DECLARATION = '.dsh-review-scope.json';
+const PROJECT_CATALOG_LIMITS = Object.freeze({ entries: 1024, declarations: 32, bytes: 64 * 1024 });
 const REALPATH = promisify(fsRealpath.native);
 const EXEC_FILE = promisify(execFile);
 const IS_WIN = process.platform === 'win32';
@@ -368,6 +370,33 @@ function asMetadata(bytes) {
   }
 }
 
+function ordinaryCatalogConfig(text) {
+  let section = '';
+  let bareSeen = false;
+  for (const raw of text.split(/\r?\n/u)) {
+    const line = raw.trim();
+    if (!line || /^[#;]/u.test(line)) continue;
+    // The catalog does not run Git or apply its configuration. If a checkout
+    // cannot be classified from simple local metadata, leave it out.
+    if (line.endsWith('\\')) throw denied();
+    if (line.startsWith('[')) {
+      const header = /^\[([a-z][a-z0-9-]*)(?:[ \t]+"(?:[^"\\]|\\["\\])*")?\][ \t]*(?:[#;].*)?$/iu.exec(line);
+      if (!header) throw denied();
+      section = header[1].toLowerCase();
+      if (section === 'include' || section === 'includeif') throw denied();
+      continue;
+    }
+    const setting = /^([a-z][a-z0-9-]*)[ \t]*(?:(?:=[ \t]*(.*))|(?:[#;].*))?$/iu.exec(line);
+    if (!section || !setting) throw denied();
+    const key = `${section}.${setting[1].toLowerCase()}`;
+    if (key === 'core.worktree' || key === 'extensions.worktreeconfig') throw denied();
+    if (key === 'core.bare') {
+      if (bareSeen || !/^(?:(?:false|no|off|0)|"(?:false|no|off|0)")[ \t]*(?:[#;].*)?$/iu.test(setting[2] ?? '')) throw denied();
+      bareSeen = true;
+    }
+  }
+}
+
 async function repositoryAt(authority, location, { fixedOnly = false } = {}) {
   const { root, protectedRoots } = authority;
   const repo = await inspectMember(root, location, protectedRoots, { directory: true });
@@ -388,6 +417,111 @@ async function repositoryAt(authority, location, { fixedOnly = false } = {}) {
     if (!/^ref: refs\/[^\x00-\x20]+$/u.test(head) && !FULL_OID.test(head)) throw denied();
   }
   return { root: repo, gitDir };
+}
+
+function workspaceAnchor(authority) {
+  return { workspaceId: authority.workspaceId, environmentId: authority.environmentId,
+    workspaceRoot: authority.root.path, workspaceIdentity: authority.root.identity };
+}
+
+function repositoryAnchor(authority, repo) {
+  return { ...workspaceAnchor(authority), repositoryRoot: repo.root.path,
+    repositoryIdentity: repo.root.identity, gitIdentity: repo.gitDir.identity };
+}
+
+async function projectCatalogAuthority(service, c) {
+  // The caller has authenticated an Owner. Re-resolve that same registry
+  // workspace, not a caller-supplied path, task checkout or session scope.
+  if (c?.agent != null || !c?.ws?.id) throw unverified();
+  const ws = service.ctx.workspaceRegistry?.get?.(c.ws.id);
+  if (ws?.id !== c.ws.id || ws.defaultEnvironmentId !== c.ws.defaultEnvironmentId) throw denied();
+  return workspaceAuthority(service, { ws });
+}
+
+async function catalogLocations(authority) {
+  const { root, protectedRoots } = authority;
+  const before = await inspectMember(root, root.path, protectedRoots, { directory: true });
+  if (before.path !== root.path) throw changed();
+  const children = [];
+  let count = 0;
+  for await (const entry of await fs.opendir(root.path)) {
+    if (++count > PROJECT_CATALOG_LIMITS.entries) throw unavailable();
+    if (!entry.isDirectory() || entry.isSymbolicLink() || isGitMetadata(entry.name)) continue;
+    try {
+      const candidate = nativePath(path.join(root.path, entry.name));
+      if (relativeBelow(root.path, candidate) !== entry.name) continue;
+      notProtected(protectedRoots, candidate);
+      children.push(candidate);
+    } catch (error) {
+      if (!(error instanceof HubError)) throw error;
+    }
+  }
+  const after = await inspectMember(root, root.path, protectedRoots, { directory: true });
+  if (after.path !== root.path || before.stat.mtimeNs !== after.stat.mtimeNs || before.stat.ctimeNs !== after.stat.ctimeNs) throw changed();
+  return [root.path, ...children.sort()];
+}
+
+async function readCatalogDeclaration(authority, location) {
+  const { root, protectedRoots } = authority;
+  const selected = await inspectMember(root, location, protectedRoots, { directory: true });
+  // These names came from the checked listing, so unlike a registry path they
+  // cannot be 8.3 aliases. Reject ambiguous spellings, including junctions.
+  if (selected.path !== location) throw denied();
+  const declaration = path.join(selected.path, PROJECT_DECLARATION);
+  // Check presence first without reading content. Do not probe Git metadata in
+  // undeclared directories or read the declaration until the checkout qualifies.
+  const marker = await inspectMember(selected, declaration, protectedRoots);
+  if (marker.path !== declaration || marker.stat.size > BigInt(PROJECT_CATALOG_LIMITS.bytes)) throw denied();
+  const repo = await repositoryAt(authority, selected.path, { fixedOnly: true });
+  if (repo.root.path !== selected.path || repo.root.identity !== selected.identity) throw changed();
+  const metadata = async (name) => {
+    const target = path.join(repo.gitDir.path, name);
+    const file = await readMember(repo.gitDir, target, protectedRoots, { metadata: true, cap: MAX_METADATA_BYTES });
+    if (file.absolutePath !== target) throw denied();
+    return asMetadata(file.bytes);
+  };
+  const head = (await metadata('HEAD')).trim();
+  if (!/^ref: refs\/[^\x00-\x20]+$/u.test(head) && !FULL_OID.test(head)) throw denied();
+  ordinaryCatalogConfig(await metadata('config'));
+  for (const name of ['objects', 'refs']) {
+    const target = path.join(repo.gitDir.path, name);
+    const member = await inspectMember(repo.gitDir, target, protectedRoots, { directory: true, metadata: true });
+    if (member.path !== target) throw denied();
+  }
+  const { absolutePath, bytes } = await readMember(selected, declaration, protectedRoots, { cap: PROJECT_CATALOG_LIMITS.bytes });
+  if (absolutePath !== declaration) throw denied();
+  return { repository: relativeBelow(root.path, selected.path) || '.', text: asMetadata(bytes),
+    fingerprint: createHash('sha256').update(bytes).digest('hex'), anchor: repositoryAnchor(authority, repo) };
+}
+
+/** Host-internal input to the authenticated project catalog; not an artifact locator or a grant. */
+export async function readReviewProjectDeclarations(service, c) {
+  return sanitizeErrors(async () => {
+    const authority = await projectCatalogAuthority(service, c);
+    const catalog = [];
+    const readAvailable = (anchor, location) => sanitizeErrors(() => readCatalogDeclaration(anchor, location))
+      .catch((error) => {
+        if (error instanceof HubError && error.code.startsWith('artifact/source-')) return null;
+        throw error;
+      });
+    for (const location of await catalogLocations(authority)) {
+      const entry = await readAvailable(authority, location);
+      if (!entry) continue;
+      if (catalog.length >= PROJECT_CATALOG_LIMITS.declarations) throw unavailable();
+      catalog.push(entry);
+    }
+    const latest = await projectCatalogAuthority(service, c);
+    assertCodeReviewAnchor(workspaceAnchor(latest), workspaceAnchor(authority));
+    const verified = [];
+    for (const entry of catalog) {
+      const observed = await readAvailable(latest, entry.anchor.repositoryRoot);
+      if (observed && entry.fingerprint === observed.fingerprint
+          && Object.entries(entry.anchor).every(([key, value]) => observed.anchor[key] === value)) verified.push(observed);
+    }
+    const final = await projectCatalogAuthority(service, c);
+    assertCodeReviewAnchor(workspaceAnchor(final), workspaceAnchor(latest));
+    return verified;
+  });
 }
 
 async function verifyCheckout(authority, record) {
@@ -911,11 +1045,7 @@ async function codeReviewAccess(service, c, repository) {
   await verifyDirectorySpelling(requested, selected.path);
   const repo = await repositoryAt(authority, selected.path, { fixedOnly: true });
   if (repo.root.identity !== selected.identity || repo.root.path !== selected.path) throw changed();
-  const anchor = {
-    version: 1, workspaceId: authority.workspaceId, environmentId: authority.environmentId,
-    workspaceRoot: authority.root.path, workspaceIdentity: authority.root.identity,
-    repositoryRoot: repo.root.path, repositoryIdentity: repo.root.identity, gitIdentity: repo.gitDir.identity,
-  };
+  const anchor = { version: 1, ...repositoryAnchor(authority, repo) };
   return { authority, scope, repo, anchor };
 }
 

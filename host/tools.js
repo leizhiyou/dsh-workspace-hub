@@ -244,14 +244,20 @@ export function registerTools(ctx, service) {
     properties: { id: prop('string', 'The frozen criterion id.'), evidence: { type: 'string', enum: ['summary', 'tests'] }, note: prop('string', 'What you actually observed in that evidence.') },
     required: ['id', 'evidence', 'note'],
   };
+  const reviewOperations = { type: 'array', minItems: 1, maxItems: 12, items: { type: 'object', additionalProperties: false,
+    properties: { chainId: prop('string', 'One selected business chain.'), names: { type: 'array', minItems: 1, maxItems: 12,
+      items: { type: 'string' } } }, required: ['chainId', 'names'] } };
   add(makeTool({
     name: 'hub_delegated_review',
-    description: 'Use the independent review queue for user-authorized new docs, research, and scoped development work. For development the requirement coordinator records the complete function unit before work. Read the current criteria before confirming. After a submission is queued: claim, read the frozen materials, confirm the frozen criteria yourself, and decide with observations. Rules, user acceptance, requirements and access cannot be changed here.',
+    description: 'Use the independent review queue for user-authorized new docs, research, and scoped development work. For development the requirement coordinator or the creator of a standalone task records the complete function unit before work. In workspace mode, first read the task to see approved developmentProjects and use the correct project ID and business chains, never infer authorization from a task name. Read current criteria before confirming. After a submission is queued: claim, read frozen materials, confirm the frozen criteria yourself, and decide with observations. Rules, user acceptance, requirements and access cannot be changed here.',
     properties: {
-      action: { type: 'string', enum: ['list', 'read', 'propose_development_unit', 'propose_criteria', 'confirm_criteria', 'claim', 'release', 'decide'] },
+      action: { type: 'string', enum: ['list', 'read', 'propose_development_unit', 'propose_criteria', 'confirm_criteria', 'claim', 'release', 'decide', 'acknowledge_dispatch'] },
       id: prop('string', 'Task id; omit for list.'),
+      request_id: prop('string', 'For acknowledge_dispatch only: exact dispatch ID delivered to this session by the task center. It is not a task ID or an approval.'),
       unit: { type: 'object', additionalProperties: false, description: 'For propose_development_unit, id is the single whole-function review task. This records scope, never authorizes it.',
         properties: { expectedRevision: { type: 'integer', minimum: 0 },
+          projectId: prop('string', 'In workspace development mode, select the actual project ID from this main task’s developmentProjects.'),
+          operations: { ...reviewOperations, description: 'In workspace development mode, list the required operations with the exact approved names from developmentProjects.' },
           baseline: prop('string', 'Full fixed Git commit before the whole function is implemented.'),
            impact: prop('string', 'What the whole function changes and does not change.'),
           verificationPlan: { type: 'object', additionalProperties: false,
@@ -276,6 +282,7 @@ export function registerTools(ctx, service) {
           success: prop('string', 'What you observed in the current whole-feature normal-path evidence.'),
           failure: prop('string', 'What you observed in the same-version failure or boundary evidence.'),
           observedChainIds: { type: 'array', minItems: 1, maxItems: 12, items: { type: 'string' }, description: 'Business chains actually affected, not inferred solely from the changed directories.' },
+          observedOperations: { ...reviewOperations, description: 'In workspace development mode, report operations actually observed on the current fixed version. Unknown or different operations prevent passing.' },
           manualBoundary: { type: 'string', enum: ['not_touched', 'touched', 'unknown'], description: 'Whether actual effects reach an always-manual boundary. Only not_touched can pass.' },
           members: { type: 'array', minItems: 1, maxItems: 24, items: { type: 'object', additionalProperties: false,
             properties: { id: prop('string', 'Frozen member task ID.'), note: prop('string', 'What you observed in this member’s version-bound verification.') },

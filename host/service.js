@@ -4,7 +4,9 @@ import { promisify } from 'node:util';
 import * as store from './store.js';
 import { handleArtifactRequest } from './artifact-actions.js';
 import { consensusSubmissionInfo, isPositiveVersion } from './consensus-submission.js';
-import { delegatedAdmissionView, delegatedRequirementScopes, delegatedReviewerOptions, developmentPolicyOf, forceDelegatedManual, isDelegatedOwner, publicAcceptanceReceipt, publicDelegatedPolicy, publicDelegatedResult, publicDevelopmentPolicy, reconcileDelegatedAdmissions, requireDelegatedOwner, setDelegatedPolicy, setDevelopmentPolicy, trustedOrdinarySession } from './delegated-policy.js';
+import { delegatedAdmissionView, delegatedRequirementScopes, delegatedReviewerOptions, developmentPolicyOf, forceDelegatedManual, isDelegatedOwner, publicAcceptanceReceipt, publicDelegatedPolicy, publicDelegatedResult, publicDevelopmentPolicy, reconcileDelegatedAdmissions, requireDelegatedOwner, setDelegatedPolicy, setDevelopmentPolicy, setWorkspaceDevelopmentPolicy, trustedOrdinarySession } from './delegated-policy.js';
+import { discoverDevelopmentCatalog } from './review-project-catalog.js';
+import { WORKSPACE_REVIEW_LIMIT, isWorkspaceReviewPolicy, workspaceProjectForReview, workspaceReviewChoices, workspaceReviewDefaults, workspaceReviewPolicyView } from './review-workspace-policy.js';
 import { decideDevelopmentUnit, developmentAcceptanceView, developmentCoverageOf, developmentPrimaryForMember, developmentUnitView } from './delegated-development.js';
 import { delegatedReviewView, runDelegatedReview } from './delegated-review.js';
 import { normalizeSharedNoteFormat } from './note-format.js';
@@ -36,7 +38,12 @@ import {
 
 const execFileAsync = promisify(execFile);
 const DELEGATED_READS = new Set(['list', 'read']);
-const DELEGATED_WRITES = new Set(['propose_development_unit', 'propose_criteria', 'confirm_criteria', 'claim', 'release', 'decide']);
+const DELEGATED_WRITES = new Set(['propose_development_unit', 'propose_criteria', 'confirm_criteria', 'claim', 'release', 'decide', 'acknowledge_dispatch']);
+const WORKSPACE_REVIEW_CHECKPOINTS = new Set(['delegatedReview.setWorkspaceDevelopmentPolicy', 'delegatedReview.setDevelopmentDecision',
+  'delegatedReview.forceManual', 'delegatedReview.agent.propose_development_unit', 'delegatedReview.agent.propose_criteria',
+  'delegatedReview.agent.confirm_criteria', 'delegatedReview.agent.release', 'delegatedReview.agent.decide',
+  'task.submit', 'task.return', 'task.withdraw_submission', 'task.accept', 'task.add_evidence', 'task.unblock', 'task.queue_resume',
+  'requirement.set_coordinator', 'requirement.hold']);
 const DELEGATED_QUEUE = new Set(['queued', 'claimed', 'changes_requested', 'insufficient_evidence']);
 
 function shortId(id) {
@@ -437,6 +444,32 @@ export class HubService {
     });
   }
 
+  async readWorkspaceDevelopmentPolicy(workspaceId, delegatedOwner) {
+    requireDelegatedOwner(delegatedOwner);
+    const ws = this.findWorkspace(workspaceId);
+    this.requireManagedWorkspace(ws.id);
+    return this.withLock(ws.id, async () => {
+      this.requireManagedWorkspace(ws.id);
+      const state = await store.loadState(ws.id);
+      const policy = developmentPolicyOf(state);
+      const discovered = await discoverDevelopmentCatalog(this, { ws, delegatedOwner });
+      this.requireManagedWorkspace(ws.id);
+      const tasks = new Map(state.tasks.map((task) => [task.id, task]));
+      const units = policy?.enabled && isWorkspaceReviewPolicy(policy) ? state.delegatedReviewPolicies.flatMap((row) => {
+        const task = tasks.get(row.primaryTaskId);
+        if (row.kind !== 'development-unit' || row.generation !== policy.generation || row.policyVersion !== policy.version
+          || !task || task.archivedAt || isClosedStatus(task.status)) return [];
+        const project = workspaceProjectForReview(policy, row.projectId);
+        if (!project) return [];
+        return [{ ...developmentUnitView(row), title: task.title, projectLabel: project.label,
+          chainLabels: Object.fromEntries(project.chains.map(({ id, title }) => [id, title])) }];
+      }) : [];
+      return { policy: workspaceReviewPolicyView(policy), defaults: workspaceReviewDefaults(),
+        choices: workspaceReviewChoices(discovered), units,
+        routing: { limit: WORKSPACE_REVIEW_LIMIT, reuseSupported: this.supportsWorkspaceReviewReuse?.() === true, automaticCreation: false } };
+    });
+  }
+
   setDevelopmentDecision(c) {
     requireDelegatedOwner(c.delegatedOwner, c.agent);
     c.manageDelegated = true;
@@ -546,6 +579,9 @@ export class HubService {
       }
       if (c.afterCommit) result = await c.afterCommit();
       const notifyWarnings = await this.flushNotifications(c);
+      if (WORKSPACE_REVIEW_CHECKPOINTS.has(action) && isWorkspaceReviewPolicy(developmentPolicyOf(c.state))) {
+        this.scheduleWorkspaceDevelopmentReviews?.(ws.id);
+      }
       const warnings = [...c.warnings, ...notifyWarnings];
       if (warnings.length > 0) {
         if (result && typeof result === 'object' && !Array.isArray(result)) {
@@ -563,9 +599,16 @@ export class HubService {
     switch (action) {
       case 'delegatedReview.setPolicy': return setDelegatedPolicy(this, c);
       case 'delegatedReview.setDevelopmentPolicy': return setDevelopmentPolicy(this, c);
+      case 'delegatedReview.setWorkspaceDevelopmentPolicy': {
+        requireDelegatedOwner(c.delegatedOwner, c.agent);
+        const choices = c.payload.enabled === true ? await discoverDevelopmentCatalog(this, c) : [];
+        this.requireManagedWorkspace(c.ws.id);
+        return setWorkspaceDevelopmentPolicy(this, c, choices);
+      }
       case 'delegatedReview.setDevelopmentDecision': return this.setDevelopmentDecision(c);
       case 'delegatedReview.forceManual': return forceDelegatedManual(this, c);
       case 'delegatedReview.agent.propose_development_unit':
+      case 'delegatedReview.agent.acknowledge_dispatch':
       case 'delegatedReview.agent.propose_criteria':
       case 'delegatedReview.agent.confirm_criteria':
       case 'delegatedReview.agent.claim':
