@@ -4,8 +4,8 @@ import { consensusSubmissionInfo, isPositiveVersion, makeConsensusBinding } from
 import { normalizeSharedNoteFormat, noteText } from './note-format.js';
 import { afterCoordinationCommit, replaceCoordinationExecutor, satisfyCoordinationWaits, stageCoordinationWakes } from './coordination-wakes.js';
 import { normalizeDeliveryDisclosure, prepareArtifactFreeze } from './artifact-actions.js';
-import { admitDelegatedTask, delegatedAdmissionReason, requireDelegatedOwner } from './delegated-policy.js';
-import { isDelegatedCompletion, markDelegatedStart, preserveDelegatedFirstClaim, stageDelegatedSubmission } from './delegated-review.js';
+import { admitDelegatedTask, requireDelegatedOwner } from './delegated-policy.js';
+import { assertPreservedDelegatedClaim, isDelegatedCompletion, markDelegatedStart, preserveDelegatedFirstClaim, requiresDelegatedClaimChoice, stageDelegatedSubmission } from './delegated-review.js';
 import {
   TASK_TYPES,
   TASK_TYPE_KEYS,
@@ -850,7 +850,7 @@ export function installTaskActions(HubService) {
         throw new HubError('不支持的委托认领方式。', 'delegated-review/invalid-claim-mode', 400);
       }
       if (delegatedClaim === 'manual' || (delegatedClaim === 'preserve' && !c.agent)) requireDelegatedOwner(c.delegatedOwner, c.agent);
-      if (!c.agent && !delegatedClaim && !task.startedAt && task.delegatedReview?.admissionVersion && !delegatedAdmissionReason(state, task)) {
+      if (!c.agent && !delegatedClaim && requiresDelegatedClaimChoice(state, task)) {
         throw new HubError('请明确选择保留委托资格或按人工认领。', 'delegated-review/claim-mode-required', 409);
       }
       if (delegatedClaim === 'manual' && (task.startedAt || !task.delegatedReview?.admissionVersion)) {
@@ -859,6 +859,10 @@ export function installTaskActions(HubService) {
       const sessionId = c.agent?.id || clean(p.session_id) || c.sessionId;
       if (!sessionId) throw new HubError('认领任务需要会话身份（session_id）', 'task/session-required', 400);
       if (task.status === 'in_progress' && task.executor?.sessionId === sessionId) {
+        if (delegatedClaim === 'preserve') {
+          assertPreservedDelegatedClaim(this, c, task);
+          c.skipStateSave = true;
+        }
         return { task: this.compactTask(state, task), already: true };
       }
       if (task.status !== 'unclaimed' && task.status !== 'assigned') {

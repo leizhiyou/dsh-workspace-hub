@@ -160,26 +160,34 @@ function beforeCommit(c, guard) {
   c.beforeDelegatedCommit = () => { previous?.(); guard(); };
 }
 
-export function preserveDelegatedFirstClaim(service, c, task, executor) {
-  const rejected = () => fail('claim-would-require-manual', '以该会话认领不能保留委托资格。请核对开工准则及评审独立性，或明确选择人工验收。');
-  if (task.startedAt || !task.delegatedReview?.admissionVersion || executor?.kind !== 'session') throw rejected();
+const cannotPreserveClaim = () => fail('claim-would-require-manual', '以该会话认领不能保留委托资格。请核对开工准则及评审独立性，或明确选择人工验收。');
+
+export function requiresDelegatedClaimChoice(state, task) {
+  return !task.startedAt && ['unclaimed', 'assigned'].includes(task.status) && !activeReason(state, task);
+}
+
+function confirmPreservedClaim(service, c, task) {
+  if (task.executor?.kind !== 'session') throw cannotPreserveClaim();
   const policy = delegatedPolicyOf(c.state);
-  const verify = (candidate) => {
-    const criteria = currentCriteria(policy, candidate.delegatedReview);
-    const confirmation = !activeReason(c.state, candidate) && trustedOrdinarySession(service, c.ws, executor.sessionId)
-      && independentConfirmation(service, c, candidate, policy, criteria);
-    if (!confirmation) throw rejected();
-    return confirmation;
-  };
-  const previousExecutors = task.delegatedReview.executorSessionIds;
-  if (!Array.isArray(previousExecutors)) throw rejected();
+  const criteria = currentCriteria(policy, task.delegatedReview);
+  const confirmation = !activeReason(c.state, task) && trustedOrdinarySession(service, c.ws, task.executor.sessionId)
+    && independentConfirmation(service, c, task, policy, criteria);
+  if (!confirmation) throw cannotPreserveClaim();
+  return confirmation;
+}
+
+export function assertPreservedDelegatedClaim(service, c, task) {
+  const confirmation = confirmPreservedClaim(service, c, task);
+  const start = task.delegatedReview.firstStart;
+  if (start?.criteriaVersion !== confirmation.version || start.confirmation?.sessionId !== confirmation.sessionId) throw cannotPreserveClaim();
+}
+
+export function preserveDelegatedFirstClaim(service, c, task, executor) {
+  const previousExecutors = task.delegatedReview?.executorSessionIds;
+  if (!requiresDelegatedClaimChoice(c.state, task) || !Array.isArray(previousExecutors)) throw cannotPreserveClaim();
   const history = [...previousExecutors, task.executor?.sessionId, task.executor?.parentSessionId, executor.sessionId];
-  verify({ ...task, executor, delegatedReview: { ...task.delegatedReview, executorSessionIds: history } });
-  return () => {
-    const confirmation = verify(task);
-    const start = task.delegatedReview.firstStart;
-    if (start?.criteriaVersion !== confirmation.version || start.confirmation?.sessionId !== confirmation.sessionId) throw rejected();
-  };
+  confirmPreservedClaim(service, c, { ...task, executor, delegatedReview: { ...task.delegatedReview, executorSessionIds: history } });
+  return () => assertPreservedDelegatedClaim(service, c, task);
 }
 
 export function markDelegatedStart(service, c, task) {

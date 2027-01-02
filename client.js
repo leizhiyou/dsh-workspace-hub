@@ -11994,13 +11994,18 @@ window.__ModuleLoader__.load({
         setClaiming(t.id);
         try {
           const payload = { id: t.id, session_id: sessionId, ...(delegatedClaim ? { delegated_claim: delegatedClaim } : {}) };
-          return !!(await act('task.claim', payload,
-            delegatedClaim === 'preserve' ? '已认领，并保留委托评审资格。' : delegatedClaim === 'manual'
-              ? '已认领，后续走人工验收。' : '已认领 ' + t.id + '，任务归本会话执行', delegatedClaim ? (failure) => {
+          const result = await act('task.claim', payload, delegatedClaim ? '' : '已认领 ' + t.id + '，任务归本会话执行', delegatedClaim ? (failure) => {
               setModal((current) => current?.type === 'delegated-claim' && current.task.id === t.id
                 ? { ...current, error: errText(failure) } : current);
               if (failure.status === 409) setReloadKey((key) => key + 1);
-            } : undefined));
+            } : undefined);
+          if (result && delegatedClaim) {
+            const state = result.result?.task?.delegatedReview?.state;
+            if (delegatedClaim === 'preserve' && state === 'eligible') showToast('已认领，并保留委托评审资格。');
+            else if (delegatedClaim === 'manual' && state === 'manual') showToast('已认领，后续走人工验收。');
+            else showToast('认领已返回，请刷新核对实际验收方式。', true);
+          }
+          return !!result;
         } finally {
           setClaiming(null);
         }

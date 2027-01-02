@@ -572,6 +572,11 @@ test('first claim cannot silently lose delegation when the claiming session conf
   const { task: assigned } = await f.ownerAction('task.claim', { id, session_id: f.agent('executor').id, delegated_claim: 'preserve' });
   assert.equal(assigned.status, 'in_progress');
   assert.equal(assigned.delegatedReview.state, 'eligible');
+  await unchanged(f, async () => {
+    const repeated = await f.ownerAction('task.claim', { id, session_id: f.agent('executor').id, delegated_claim: 'preserve' });
+    assert.equal(repeated.already, true);
+    assert.equal(repeated.task.delegatedReview.state, 'eligible');
+  });
   assert.equal((await f.submit(id)).delegatedReview.state, 'queued');
 });
 
@@ -587,7 +592,21 @@ test('a changed opening criterion blocks a preserving claim but an Owner can exp
   const { task } = await f.ownerAction('task.claim', { ...payload, delegated_claim: 'manual' });
   assert.equal(task.status, 'in_progress');
   assert.equal(task.delegatedReview.reason, 'claim-manual');
+  await unchanged(f, async () => {
+    http(await f.request('/action', 'task.claim', { ...payload, delegated_claim: 'preserve' }), 409);
+  });
   assert.equal((await f.submit(id)).delegatedReview.state, 'manual');
+});
+
+test('a task with existing bilateral consensus remains claimable through the ordinary path', async () => {
+  const f = await fixture('ordinary-after-consensus');
+  const { id } = await f.create('双方确认任务由普通路径认领');
+  await f.ownerAction('task.set_consensus', { id, required: true });
+  const before = taskRow((await f.full()).state, id);
+  assert.equal(before.delegatedReview.reason, 'consensus-required');
+  const { task } = await f.ownerAction('task.claim', { id, session_id: f.agent('executor').id });
+  assert.equal(task.status, 'in_progress');
+  assert.equal(task.delegatedReview.reason, 'consensus-required');
 });
 
 test('reopened work retains the first independent receipt in history and later user acceptance stays separate', async () => {
