@@ -220,11 +220,11 @@ export function developmentAcceptanceSnapshot(state, task) {
     scopeVersion: unit.revision, pending, subjects, memberCount: subjects.filter(({ excluded }) => !excluded).length };
 }
 
-export function developmentAcceptanceView(state, task) {
+export function developmentAcceptanceView(state, task, owner = false) {
   const snapshot = developmentAcceptanceSnapshot(state, task);
   if (!snapshot) return null;
-  return { key: snapshot.key, scopeVersion: snapshot.scopeVersion, memberCount: snapshot.memberCount, pending: snapshot.pending,
-    members: snapshot.subjects.map(({ id, version, status, issue, excluded }) => ({ id, version, status, issue, excluded })) };
+  return { scopeVersion: snapshot.scopeVersion, memberCount: snapshot.memberCount, pending: snapshot.pending,
+    ...(owner ? { key: snapshot.key, members: snapshot.subjects.map(({ id, version, status, issue, excluded }) => ({ id, version, status, issue, excluded })) } : {}) };
 }
 
 /** Caller must authenticate the Owner before calling. It is not a proof of review or a task acceptance. */

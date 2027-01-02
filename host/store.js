@@ -5,7 +5,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import { STORE_VERSION, DEFAULT_SETTINGS, HubError, nowIso } from './constants.js';
-import { delegatedAdmissionView, DEVELOPMENT_POLICY_ID, publicDelegatedResult } from './delegated-policy.js';
+import { delegatedAdmissionView, DEVELOPMENT_POLICY_ID, publicAcceptanceReceipt, publicDelegatedResult } from './delegated-policy.js';
 
 export function dataRoot() {
   return path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'workspace-hub');
@@ -945,6 +945,8 @@ export async function exportWorkspaceJson(workspaceId) {
     const { delegatedReview: _admission, ...publicTask } = task;
     const delegatedReview = delegatedAdmissionView(state, task);
     return { ...publicTask, ...(task.result ? { result: publicDelegatedResult(task.result) } : {}),
+      ...(task.acceptanceReceipt ? { acceptanceReceipt: publicAcceptanceReceipt(task.acceptanceReceipt) } : {}),
+      ...(Array.isArray(task.acceptanceReceiptHistory) ? { acceptanceReceiptHistory: task.acceptanceReceiptHistory.map(publicAcceptanceReceipt) } : {}),
       ...(Array.isArray(task.submissions) ? { submissions: task.submissions.map(publicDelegatedResult) } : {}),
       ...(delegatedReview ? { delegatedReview } : {}) };
   });

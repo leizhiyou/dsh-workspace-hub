@@ -495,7 +495,7 @@ function reviewView(service, ws, state, task) {
   const featureAcceptance = codeLane(task) ? developmentAcceptanceView(state, task) : null;
   const primary = codeLane(task) && developmentPrimaryForMember(state, task);
   const versions = { admissionVersion: row.admissionVersion || null,
-    ...(codeLane(task) ? { lane: 'development', ...(featureAcceptance ? { featureAcceptance } : {}), ...(primary ? { primaryTaskId: primary.id } : {}) } : {}),
+    ...(codeLane(task) ? { lane: 'development', ...(featureAcceptance ? { featureAcceptance } : {}), ...(primary ? { memberOfFeature: true } : {}) } : {}),
     policyVersion: row.admissionVersion || null,
     criteriaVersion: submission?.criteriaVersion || criteria?.version || 0, submissionVersion: reviewVersion };
   const reason = activeReason(state, task) || (task.status === 'review'
@@ -935,7 +935,7 @@ export async function runDelegatedReview(service, c, op) {
         fixedCode: { base: code.stamp.base, head: code.stamp.head, fingerprint: code.stamp.fingerprint },
         scope: { version: evidence.development.scopeVersion, impact: evidence.development.impact,
           chainIds: evidence.development.chainIds, verificationPlan: evidence.development.verificationPlan },
-        observations: developmentObservations, checks, members,
+        verification: evidence.development.verification, observations: developmentObservations, checks, members,
       }];
       completeReviewedDevelopmentMembers(service, c, task, members, at);
     }

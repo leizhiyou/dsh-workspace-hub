@@ -47,8 +47,10 @@ export function delegatedOwnerContext(peer) {
 }
 
 export function requireDelegatedOwner(context, agent) {
-  if (agent || !ownerContexts.has(context)) throw ownerRequired();
+  if (agent || !isDelegatedOwner(context)) throw ownerRequired();
 }
+
+export const isDelegatedOwner = (context) => ownerContexts.has(context);
 
 // rc.2 ordinary sessions have no origin. Do not infer identity from cwd or a Hub record.
 export function trustedOrdinarySession(service, ws, id, registryHeaders = null) {
@@ -296,6 +298,7 @@ export function collectedDelegatedReceipt(task) {
 
 /** Public projections never show the private notes or locators behind a code review. */
 export function publicDelegatedResult(result) {
+  if (result?.acceptanceReceipt?.development) result = { ...result, acceptanceReceipt: publicAcceptanceReceipt(result.acceptanceReceipt) };
   const receipt = result?.delegatedReviewReceipt;
   if (!receipt?.observedRefs?.code) return result;
   const { source, submissionVersion, policyVersion, criteriaVersion, reviewerSessionId, reviewerLabel, at } = receipt;
@@ -305,12 +308,18 @@ export function publicDelegatedResult(result) {
     observedRefs: { code: { fingerprint: codeFingerprint, scopeVersion, members, groupFingerprint } } } };
 }
 
+export function publicAcceptanceReceipt(receipt) {
+  if (!receipt?.development) return receipt;
+  const { scopeVersion, members } = receipt.development;
+  return { ...receipt, development: { scopeVersion, memberCount: Array.isArray(members) ? members.filter((member) => !member.excluded).length : 0 } };
+}
+
 export function delegatedAdmissionView(state, task) {
   const coverage = developmentCoverageOf(task);
   if (coverage) {
     return { state: 'covered', lane: 'development', reason: null,
       reasonLabel: coverage.source === 'user' ? '已随整功能人工验收归集，不是成员单独签收。' : '已随整功能独立评审归集，不是成员单独签收。',
-      submissionVersion: task.result.submissionVersion, primaryTaskId: coverage.primaryTaskId, primarySubmissionVersion: coverage.primarySubmissionVersion };
+      submissionVersion: task.result.submissionVersion, memberOfFeature: true };
   }
   const receipt = collectedDelegatedReceipt(task);
   if (receipt) return { state: 'passed', reason: null, reasonLabel: null,
@@ -323,7 +332,7 @@ export function delegatedAdmissionView(state, task) {
   const featureAcceptance = lane === 'development' ? developmentAcceptanceView(state, task) : null;
   const primary = lane === 'development' && developmentPrimaryForMember(state, task);
   return { state: reason ? 'manual' : 'eligible', admissionVersion: task.delegatedReview.admissionVersion || null,
-    ...(lane === 'development' ? { lane, ...(featureAcceptance ? { featureAcceptance } : {}), ...(primary ? { primaryTaskId: primary.id } : {}) } : {}),
+    ...(lane === 'development' ? { lane, ...(featureAcceptance ? { featureAcceptance } : {}), ...(primary ? { memberOfFeature: true } : {}) } : {}),
     reason, reasonLabel: reason ? (REASONS.get(reason) || REASONS.get('manual-required')) : null };
 }
 

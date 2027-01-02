@@ -372,3 +372,25 @@ test('manual confirmation displays the member title and pinned submission versio
   assert.equal(ui.api.acceptanceSnapshotMatches(newTask, workspaceId, snapshot), false);
   assert.equal(ui.render(ui.api.TaskAcceptanceDialog, { task: newTask, workspaceId, snapshot }).props.confirmDisabled, true);
 });
+
+test('the receipt opens only its exact authenticated history record, and reports a denied read without rendering it', async () => {
+  const publicReceipt = { submissionVersion: 4, source: 'delegated', observedRefs: { code: { scopeVersion: 2, members: 2 } } };
+  const fixedCode = { base: 'a'.repeat(40), head: 'e'.repeat(40) };
+  for (const owner of [true, false]) {
+    const ui = settings({ respond({ action }) {
+      assert.equal(action, 'development_receipt');
+      return owner ? ok({ taskId: 'T-1', receipt: { submissionVersion: 4, fixedCode, observations: { scope: '模板和排程已核对' }, members: [] } })
+        : fault(403, 'Owner required');
+    } });
+    const block = ui.api.DelegatedReviewReceipt({ receipt: publicReceipt, submission: { submissionVersion: 4 }, workspaceId, taskId: 'T-1' });
+    assert.match(text(block), /范围 第 2 版.*同版核对 2 个任务/);
+    const detail = find(block, (node) => node.type?.name === 'PrivateDevelopmentReceipt');
+    const render = () => ui.render(detail.type, detail.props);
+    await click(render(), '查看详细核对记录（所有者）');
+    assert.deepEqual(ui.requests[0].body, { workspaceId, action: 'development_receipt', payload: { id: 'T-1', submission_version: 4 } });
+    const view = text(render());
+    assert.equal(view.includes(fixedCode.head), owner);
+    assert.equal(view.includes('模板和排程已核对'), owner);
+    assert.equal(view.includes('只有经过认证的工作区所有者'), !owner);
+  }
+});

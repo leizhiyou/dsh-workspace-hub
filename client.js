@@ -2843,7 +2843,7 @@ window.__ModuleLoader__.load({
       if (!Object.hasOwn(DELEGATED_REVIEW_STATUS, state)) return null;
       if (state === 'passed' ? !currentDelegatedReviewReceiptOf(task)
           : state === 'covered' ? task?.status !== 'done' : ['done', 'cancelled', 'failed'].includes(task?.status)) return null;
-      const primary = view.primaryTaskId;
+      const primary = view.memberOfFeature || view.primaryTaskId;
       const label = state === 'covered' ? '已完成 · 随整功能归集'
         : primary && task.status === 'review' ? '等待整功能验收'
           : view.reason === 'development-owner-decision' ? '待用户决定验收方式'
@@ -2855,7 +2855,7 @@ window.__ModuleLoader__.load({
     }
 
     function developmentAcceptanceBlocked(task) {
-      return !!(task?.delegatedReview?.primaryTaskId || task?.delegatedReview?.reason === 'development-owner-decision');
+      return !!(task?.delegatedReview?.memberOfFeature || task?.delegatedReview?.primaryTaskId || task?.delegatedReview?.reason === 'development-owner-decision');
     }
 
     function delegatedManualOnCreateAvailable(mode, type, requirementId) {
@@ -3196,7 +3196,8 @@ window.__ModuleLoader__.load({
       });
     }
     async function delegatedReviewRequest(workspaceId, action, payload = {}, signal) {
-      if (!workspaceId || !['policy', 'set_policy', 'force_manual', 'development_policy', 'set_development_policy', 'decide_development_unit'].includes(action)) {
+      if (!workspaceId || !['policy', 'set_policy', 'force_manual', 'development_policy', 'set_development_policy',
+        'decide_development_unit', 'development_receipt'].includes(action)) {
         throw new Error('缺少委托评审操作范围。');
       }
       const response = await postJson('/delegated-review', { workspaceId, action, payload }, signal);
@@ -3636,6 +3637,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'wh-delegated-detail wh-delegated-copy' },
         review.reasonLabel ? h('div', {}, review.reasonLabel) : null,
         review.outcomeComment ? h('div', {}, '评审说明：', review.outcomeComment) : null,
+        task.delegatedReview?.primarySubmissionVersion ? h('div', {}, '归集主稿：', submissionVersionLabel(task.delegatedReview.primarySubmissionVersion)) : null,
         openTask && task.delegatedReview?.primaryTaskId ? h('button', { type: 'button', className: 'wh-btn xs linklike',
           onClick: () => openTask(task.delegatedReview.primaryTaskId) }, '查看整功能主任务 ' + task.delegatedReview.primaryTaskId + ' →') : null,
       );
@@ -3941,6 +3943,9 @@ window.__ModuleLoader__.load({
         h('b', {}, receipt?.development ? '整功能用户验收回执：' : '用户验收回执：'), receipt
           ? h(React.Fragment, null, receipt.actorLabel, ' · ', h('time', { dateTime: receipt.at, title: fullTimeAttr(receipt.at) }, fmtDateTime(receipt.at)))
           : '未记录本次提交的用户验收回执。',
+        receipt?.development && asArray(receipt.development.members).length ? h('details', {}, h('summary', {}, '回查签收时的成员稿次'),
+          h('ul', { className: 'wh-readable-lines' }, receipt.development.members.map((member) => h('li', { key: member.id },
+            member.id, member.excluded ? ' · 已取消，未归集' : ' · ' + submissionVersionLabel(member.submissionVersion))))) : null,
       );
     }
 
@@ -3971,6 +3976,8 @@ window.__ModuleLoader__.load({
         audit ? h('div', { className: 'wh-form-note' },
           h('div', {}, '固定基线：', h('code', {}, audit.fixedCode.base)),
           h('div', {}, '实际评审提交：', h('code', {}, audit.fixedCode.head)),
+          h('div', {}, '所见正常验证：', audit.verification?.success),
+          h('div', {}, '所见异常验证：', audit.verification?.failure),
           h('div', {}, '实际影响：', audit.observations?.scope),
           h('div', {}, '正常场景观察：', audit.observations?.success),
           h('div', {}, '异常与边界观察：', audit.observations?.failure),
@@ -12421,7 +12428,7 @@ window.__ModuleLoader__.load({
           h(TypeTag, { type: t.type }),
           h('span', { className: 'wh-claim-title' }, t.title),
           h(TaskStatusText, { task: t, showBase: false }),
-          h(DelegatedReviewDetails, { task: t, openTask: jumpTask }),
+          h(DelegatedReviewDetails, { task: t }),
         ),
         h('button', {
           type: 'button', className: 'wh-btn sm primary',
@@ -12453,7 +12460,7 @@ window.__ModuleLoader__.load({
             h(TypeTag, { type: t.type }),
             h(TaskStatusText, { task: t }),
           ),
-          h(DelegatedReviewDetails, { task: t }),
+          h(DelegatedReviewDetails, { task: t, openTask: jumpTask }),
           h('div', { className: 'wh-tcard-meta' },
             isAttached
               ? h('span', { className: 'wh-chip amber' }, '并入 ' + t.attachedToTaskId + ' 的会话')
@@ -12495,7 +12502,7 @@ window.__ModuleLoader__.load({
           const stale = modal.workspaceId !== workspaceId || modal.sessionId !== sessionId || !isDelegatedFirstClaim(latestTask);
           const unconfirmed = shouldWarnDelegatedClaim(latestTask);
           const waitingForScope = ['development-owner-decision', 'development-unit-missing'].includes(latestTask?.delegatedReview?.reason)
-            || !!latestTask?.delegatedReview?.primaryTaskId;
+            || !!(latestTask?.delegatedReview?.memberOfFeature || latestTask?.delegatedReview?.primaryTaskId);
           const start = async (intent) => {
             if (stale || busy || (intent === 'preserve' ? unconfirmed : waitingForScope)) return;
             if (await claim(latestTask, intent)) closeModal();

@@ -4,8 +4,8 @@ import { promisify } from 'node:util';
 import * as store from './store.js';
 import { handleArtifactRequest } from './artifact-actions.js';
 import { consensusSubmissionInfo, isPositiveVersion } from './consensus-submission.js';
-import { delegatedAdmissionView, delegatedRequirementScopes, delegatedReviewerOptions, developmentPolicyOf, forceDelegatedManual, publicDelegatedPolicy, publicDelegatedResult, publicDevelopmentPolicy, reconcileDelegatedAdmissions, requireDelegatedOwner, setDelegatedPolicy, setDevelopmentPolicy, trustedOrdinarySession } from './delegated-policy.js';
-import { decideDevelopmentUnit, developmentUnitView } from './delegated-development.js';
+import { delegatedAdmissionView, delegatedRequirementScopes, delegatedReviewerOptions, developmentPolicyOf, forceDelegatedManual, isDelegatedOwner, publicAcceptanceReceipt, publicDelegatedPolicy, publicDelegatedResult, publicDevelopmentPolicy, reconcileDelegatedAdmissions, requireDelegatedOwner, setDelegatedPolicy, setDevelopmentPolicy, trustedOrdinarySession } from './delegated-policy.js';
+import { decideDevelopmentUnit, developmentAcceptanceView, developmentCoverageOf, developmentPrimaryForMember, developmentUnitView } from './delegated-development.js';
 import { delegatedReviewView, runDelegatedReview } from './delegated-review.js';
 import { normalizeSharedNoteFormat } from './note-format.js';
 import {
@@ -700,7 +700,7 @@ export class HubService {
     for (const task of state.tasks) {
       if (task.archivedAt) continue;
       const delegated = task.status === 'review' || task.delegatedReview?.lane === 'development' ? this.delegatedInfo(state, task) : null;
-      if (delegated?.reason === 'development-owner-decision' && !delegated.primaryTaskId && !isClosedStatus(task.status)) {
+      if (delegated?.reason === 'development-owner-decision' && !delegated.memberOfFeature && !isClosedStatus(task.status)) {
         items.push({ kind: 'delegated-review', count: 1, taskId: task.id, title: task.title,
           label: '待决定整功能验收方式', delegatedState: 'owner-decision',
           detail: '跨链路功能需先在「设置 → 委托评审 → 功能开发」选择是否委托。' });
@@ -708,7 +708,7 @@ export class HubService {
         items.push({ kind: 'delegated-review', count: 1, taskId: task.id, title: task.title,
           label: '独立评审', delegatedState: delegated.state,
           detail: delegated.reasonLabel || '本次提交进入独立评审。排队或接单不代表通过。' });
-      } else if (task.status === 'review' && !delegated?.primaryTaskId) {
+      } else if (task.status === 'review' && !delegated?.memberOfFeature) {
         const steps = Array.isArray(task.acceptanceSteps) ? task.acceptanceSteps : [];
         const done = steps.filter((step) => step && step.done).length;
         const total = steps.length;
@@ -904,7 +904,7 @@ export class HubService {
     });
   }
 
-  async getFullState(workspaceId) {
+  async getFullState(workspaceId, ownerContext) {
     const ws = this.findWorkspace(workspaceId);
     this.requireManagedWorkspace(ws.id);
     const state = await this.prepareStateForRead(ws);
@@ -926,12 +926,23 @@ export class HubService {
       }
     }
     const nowMs = Date.now();
+    const owner = isDelegatedOwner(ownerContext);
     const { delegatedReviewPolicies: _policy, ...publicState } = state;
     const tasksWithProgress = state.tasks.map((task) => {
       const { delegatedReview: _admission, ...publicTask } = task;
       const delegatedReview = this.delegatedInfo(state, task);
+      if (owner && delegatedReview?.lane === 'development') {
+        const feature = developmentAcceptanceView(state, task, true);
+        if (feature) delegatedReview.featureAcceptance = feature;
+        const coverage = developmentCoverageOf(task);
+        const primaryId = coverage?.primaryTaskId || developmentPrimaryForMember(state, task)?.id;
+        if (primaryId) delegatedReview.primaryTaskId = primaryId;
+        if (coverage) delegatedReview.primarySubmissionVersion = coverage.primarySubmissionVersion;
+      }
       return {
         ...publicTask,
+        ...(!owner && task.acceptanceReceipt ? { acceptanceReceipt: publicAcceptanceReceipt(task.acceptanceReceipt) } : {}),
+        ...(!owner && Array.isArray(task.acceptanceReceiptHistory) ? { acceptanceReceiptHistory: task.acceptanceReceiptHistory.map(publicAcceptanceReceipt) } : {}),
         ...(task.result ? { result: publicDelegatedResult(task.result) } : {}),
         ...(Array.isArray(task.submissions) ? { submissions: task.submissions.map(publicDelegatedResult) } : {}),
         ...(delegatedReview ? { delegatedReview } : {}),
@@ -1140,10 +1151,10 @@ export class HubService {
         source: 'block',
       };
     } else if (task.status === 'review' && task.result) {
-      const member = review?.primaryTaskId;
+      const member = review?.memberOfFeature;
       const ownerDecision = review?.reason === 'development-owner-decision';
       const label = member ? '等待整功能验收' : ownerDecision ? '等待用户决定验收方式' : delegated ? '等待独立评审' : '等待用户验收';
-      const detail = member ? `成员已提交，请在 ${member} 核对整功能。` : review?.reasonLabel || (delegated ? label : '结果已提交，等待用户验收');
+      const detail = member ? '成员已提交，请从整功能主任务核对。' : review?.reasonLabel || (delegated ? label : '结果已提交，等待用户验收');
       waiting = { kind: member || delegated ? 'delegated_review' : 'user', label, detail };
       derivedNext = {
         text: member || delegated || ownerDecision ? detail : '等待用户验收结果',
@@ -1391,7 +1402,7 @@ export class HubService {
       failure: task.failure ? { ...task.failure } : null,
       worktree: task.worktree ? { ...task.worktree } : null,
       result: task.result ? { ...publicDelegatedResult(task.result) } : null,
-      ...(task.acceptanceReceipt ? { acceptanceReceipt: { ...task.acceptanceReceipt } } : {}),
+      ...(task.acceptanceReceipt ? { acceptanceReceipt: { ...publicAcceptanceReceipt(task.acceptanceReceipt) } } : {}),
       ...(delegatedReview ? { delegatedReview } : {}),
       evidenceHistory: (Array.isArray(task.submissions) ? task.submissions : [])
         .map((sub, index) => ({

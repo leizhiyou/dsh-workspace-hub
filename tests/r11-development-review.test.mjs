@@ -176,9 +176,11 @@ async function fixture(name) {
   registerTools({ tools: { register(tool) { tools.set(tool.name, tool); return () => {}; } } }, service);
   store.setWorkspaceModes({ [workspaceId]: 'manual' });
 
-  async function request(suffix, action, payload, principal = peer('owner')) {
-    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({ workspaceId, action, payload }))]), {
-      url: route.path + suffix, method: 'POST', headers: { 'x-workspace-hub': '1' },
+  async function request(suffix, action, payload, principal = peer('owner'), method = 'POST') {
+    const body = method === 'GET' ? [] : [Buffer.from(JSON.stringify({ workspaceId, action, payload }))];
+    const req = Object.assign(Readable.from(body), {
+      url: route.path + suffix + (method === 'GET' ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ''),
+      method, headers: { 'x-workspace-hub': '1' },
     });
     const response = {};
     await route.handler(req, {
@@ -191,6 +193,8 @@ async function fixture(name) {
   const action = (role, name, payload) => service.handleAction(null, name, payload, { agent: agent(role) });
   const ownerAction = async (name, payload) => http(await request('/action', name, payload)).result;
   const ownerReview = async (name, payload) => http(await request('/delegated-review', name, payload));
+  const stateAs = async (kind) => http(await request('/state', null, null, peer(kind), 'GET'));
+  const board = (role, id) => service.boardForWorkspace(ws, { view: 'task', id }, { sessionId: agent(role).id });
   const review = (role, op, payload) => service.handleDelegatedReview(agent(role), op, payload);
   const reviewTool = async (role, op, payload) => JSON.parse(await tools.get('hub_delegated_review')
     .execute({ ...payload, action: op }, { agent: agent(role) }));
@@ -301,7 +305,7 @@ async function fixture(name) {
     primaryTaskId: unit.primaryTaskId, expectedToken: unit.expectedToken, choice, confirm: true,
   });
   return {
-    ...source, agent, scopes, directory, request, ownerReview, ownerAction, action, review, view, list, state, stored,
+    ...source, agent, scopes, directory, request, ownerReview, ownerAction, action, review, view, list, state, stored, stateAs, board,
     create, propose, criteria, prepare, start, submit, getClaim, pass, decidePayload, full: () => service.getFullState(ws.id),
     decideUnit: async (unit, choice) => (await ownerReview('decide_development_unit', decidePayload(unit, choice))).unit,
   };
@@ -362,7 +366,12 @@ test('bounded single-chain change needs no task-specific Owner approval and show
   assert.equal(audit.members.length, 1);
   assert.deepEqual(audit.fixedCode, { base: f.baseline, head, fingerprint: seen.evidence.code.fingerprint });
   assert.deepEqual(audit.scope.verificationPlan, verificationPlan);
+  assert.deepEqual(audit.verification, seen.evidence.development.verification);
   assert.equal((await f.state()).events.filter((event) => event.action === choiceEvent).length, 0);
+  await f.ownerAction('task.reopen', { id, reason: '验证旧稿回执独立于重开后的提交' });
+  await f.submit(id, head, tests);
+  assert.equal((await f.stored(id)).delegatedReview.codeEvidence, undefined);
+  assert.deepEqual((await f.ownerReview('development_receipt', lookup)).receipt, audit);
 });
 
 test('one Owner decision opens the whole cross-chain unit; only the primary receives a review receipt', async () => {
@@ -562,19 +571,29 @@ test('manual handling accepts the whole current function once, without a fabrica
   await f.decideUnit(unit, 'manual');
   await f.start(id, 'executor', 'ordinary');
   await f.start(member.id, 'plan-worker', 'ordinary');
+  await f.ownerAction('task.invite_collaborator', { task_id: member.id, session_id: f.agent('outsider').id, reason: '合成成员的待接受只读邀请' });
   const head = await f.commit('Implement a function retained for whole manual review', integratedFiles);
   const tests = await f.verify(head, integratedFiles);
   const submitted = await f.submit(id, head, tests);
-  const early = submitted.delegatedReview.featureAcceptance;
+  const taskInState = (body, taskId = id) => body.state.tasks.find((row) => row.id === taskId);
+  const ownerPreview = async () => taskInState(await f.stateAs('owner')).delegatedReview.featureAcceptance;
+  const early = await ownerPreview();
   assert.equal(early.pending, 1);
   const requestFor = (preview) => ({ id, expected_submission_version: submitted.result.submissionVersion,
     expected_development_group_key: preview.key });
   http(await f.request('/action', 'task.accept', requestFor(early)), 409);
   const child = await f.submit(member.id, head, tests, 'plan-worker');
-  assert.equal(child.delegatedReview.primaryTaskId, id);
+  assert.equal(child.delegatedReview.memberOfFeature, true);
+  assert.equal(child.delegatedReview.primaryTaskId, undefined);
+  assert.equal(taskInState(await f.stateAs('owner'), member.id).delegatedReview.primaryTaskId, id);
   http(await f.request('/action', 'task.accept', { id: member.id, expected_submission_version: child.result.submissionVersion }), 409);
   assert.ok(!(await f.full()).inbox.items.some((item) => item.taskId === member.id && item.kind === 'review'));
-  const later = (await f.view(id)).task.delegatedReview.featureAcceptance;
+  assert.equal((await f.board('outsider', member.id)).restricted, true);
+  const aggregate = (await f.board('outsider', id)).task.delegatedReview.featureAcceptance;
+  assert.deepEqual(aggregate, { scopeVersion: 1, memberCount: 1, pending: 0 });
+  assert.deepEqual(taskInState(await f.stateAs('viewer')).delegatedReview.featureAcceptance, aggregate);
+  assert.equal((await f.view(id)).task.delegatedReview.featureAcceptance.members, undefined);
+  const later = await ownerPreview();
   assert.equal(later.pending, 0);
   assert.equal(later.memberCount, 1);
   assert.deepEqual(later.members, [{ id: member.id, version: child.result.submissionVersion, status: 'review', issue: '', excluded: false }]);
@@ -583,7 +602,10 @@ test('manual handling accepts the whole current function once, without a fabrica
   http(await f.request('/action', 'task.accept', requestFor(later), peer('viewer')), 403);
   const result = await f.ownerAction('task.accept', requestFor(later));
   assert.equal(result.task.acceptanceReceipt.source, 'user');
-  assert.deepEqual(result.task.acceptanceReceipt.development.members, [{ id: member.id, submissionVersion: child.result.submissionVersion, excluded: false }]);
+  assert.deepEqual(result.task.acceptanceReceipt.development, { scopeVersion: 1, memberCount: 1 });
+  const ownerReceipt = taskInState(await f.stateAs('owner')).acceptanceReceipt;
+  assert.deepEqual(ownerReceipt.development.members, [{ id: member.id, submissionVersion: child.result.submissionVersion, excluded: false }]);
+  assert.deepEqual((await f.board('outsider', id)).task.acceptanceReceipt.development, { scopeVersion: 1, memberCount: 1 });
   const covered = await f.stored(member.id);
   assert.equal(covered.status, 'done');
   assert.equal(covered.delegatedReview.developmentCoverage.source, 'user');

@@ -113,7 +113,7 @@ export function installHttpRoute(ctx, service) {
               allWorkspaces: service.listWorkspaces(),
             });
           }
-          const full = await service.getFullState(workspaceId);
+          const full = await service.getFullState(workspaceId, isOwner ? delegatedOwnerContext(peer) : undefined);
           return sendJson(res, 200, full);
         }
         if (req.method === 'POST' && sub === '/workspace-modes') {
@@ -144,7 +144,7 @@ export function installHttpRoute(ctx, service) {
             { actor: { kind: 'user', label: '你' }, artifactOwner: isOwner, delegatedOwner, signal: peer?.signal },
           );
           try {
-            const full = await service.getFullState(workspaceId);
+            const full = await service.getFullState(workspaceId, isOwner ? delegatedOwnerContext(peer) : undefined);
             return sendJson(res, 200, { ...full, result });
           } catch (error) {
             if (action !== 'task.accept') throw error;
