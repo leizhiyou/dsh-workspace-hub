@@ -41,7 +41,8 @@ function InvokeSuite([string] $File) {
   return $passed
 }
 
-$tempParent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
+$tempPath = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
+$tempParent = [IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath $tempPath).ProviderPath)
 $name = 'dsh-delegation-verify-' + [guid]::NewGuid().ToString('N')
 $scratch = Join-Path $tempParent $name
 if (Test-Path -LiteralPath $scratch) { throw 'Temporary path already exists.' }
@@ -86,8 +87,9 @@ try {
 } finally {
   foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
   if (Test-Path -LiteralPath $scratch) {
-    $actual = (Resolve-Path -LiteralPath $scratch).ProviderPath
-    if ($actual -ine $scratch -or (Split-Path -Parent $actual) -ine $tempParent -or (Split-Path -Leaf $actual) -cne $name -or
+    $actual = [IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath $scratch).ProviderPath)
+    $actualParent = [IO.Path]::TrimEndingDirectorySeparator((Split-Path -Parent $actual))
+    if ($actual -ine $scratch -or $actualParent -ine $tempParent -or (Split-Path -Leaf $actual) -cne $name -or
       ((Get-Item -LiteralPath $actual -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Refusing cleanup of an unexpected directory.' }
     Remove-Item -LiteralPath $actual -Recurse -Force
   }
