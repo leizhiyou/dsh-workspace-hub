@@ -5,6 +5,7 @@ import { normalizeSharedNoteFormat, noteText } from './note-format.js';
 import { afterCoordinationCommit, replaceCoordinationExecutor, satisfyCoordinationWaits, stageCoordinationWakes } from './coordination-wakes.js';
 import { normalizeDeliveryDisclosure, prepareArtifactFreeze } from './artifact-actions.js';
 import { admitDelegatedTask } from './delegated-policy.js';
+import { isDelegatedCompletion, markDelegatedStart, stageDelegatedSubmission } from './delegated-review.js';
 import {
   TASK_TYPES,
   TASK_TYPE_KEYS,
@@ -763,6 +764,11 @@ export function installTaskActions(HubService) {
       const p = c.payload;
       const task = this.requireTask(state, p.id);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复再编辑', 'task/archived', 400);
+      const reviewScopeFields = { title: task.title, description: task.description, acceptance: task.acceptance,
+        type: task.type, module_id: task.moduleId, module: task.moduleId, requirement_id: task.requirementId, requirement: task.requirementId };
+      if (isDelegatedCompletion(task) && Object.entries(reviewScopeFields).some(([key, value]) => has(p, key) && clean(p[key]) !== clean(value))) {
+        throw new HubError('委托评审已按原范围归集。请先重开，再修改任务内容或归属。', 'delegated-review/collected-frozen', 409);
+      }
       if (has(p, 'title')) {
         const title = clean(p.title);
         if (!title) throw new HubError('任务标题不能为空', 'task/title-required', 400);
@@ -892,6 +898,7 @@ export function installTaskActions(HubService) {
       }
       const now = nowIso();
       replaceCoordinationExecutor(task, executor, now);
+      if (!task.startedAt && task.delegatedReview?.admissionVersion) markDelegatedStart(this, c, task);
       task.status = 'in_progress';
       task.queueState = null;
       task.queueEnteredAt = null;
@@ -1869,6 +1876,7 @@ export function installTaskActions(HubService) {
       task.lastProgressAt = now;
       task.updatedAt = now;
       this.submitNodes(task);
+      if (task.delegatedReview?.admissionVersion) stageDelegatedSubmission(this, c, task);
       const visibleSharedNotes = (state.taskNotes || []).filter(
         (note) => note.taskId === task.id && ['visible', 'confirmed'].includes(taskNoteVisibility(note)),
       );

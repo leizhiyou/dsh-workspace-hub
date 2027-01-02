@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as store from './store.js';
+import { isDelegatedCompletion } from './delegated-review.js';
 import { normalizeSharedNoteFormat, noteText, splitReadableItems } from './note-format.js';
 import {
   TASK_TYPES,
@@ -654,6 +655,9 @@ export function installSharedActions(HubService) {
     async cleanupWorktreeForTask(state, task) {
       const wt = task.worktree;
       if (!wt || wt.cleanedAt) return { skip: 'none' };
+      if (state.tasks.some((t) => t.id !== task.id && t.worktree?.path === wt.path && isDelegatedCompletion(t))) {
+        return { skip: 'shared-delegated' };
+      }
       const sharingOpen = state.tasks.some(
         (t) => t.id !== task.id && t.worktree?.path === wt.path && !isClosedStatus(t.status),
       );
@@ -711,6 +715,7 @@ export function installSharedActions(HubService) {
       const notes = [];
       const warnings = [];
       const manual = trigger === 'manual';
+      if (isDelegatedCompletion(task)) return { notes: ['委托归集不作为清理文件或归档会话的授权'], warnings };
       if (task.status !== 'done' && !(manual && (task.status === 'cancelled' || task.status === 'failed'))) {
         return { notes: ['任务未完成，不清理'], warnings };
       }
@@ -736,6 +741,7 @@ export function installSharedActions(HubService) {
           worktreeKept = true;
           const labels = {
             'shared-open': '仍有共享该 worktree 的未完成任务',
+            'shared-delegated': '同一 worktree 关联了委托归集，保留资源',
             dirty: '有未提交 / 未跟踪改动',
             unmerged: '分支尚未合并',
             'remove-failed': `移除失败：${result.reason || ''}`,
@@ -754,11 +760,14 @@ export function installSharedActions(HubService) {
         const hubOwned = sidTasks.some((t) => t.executor?.createdByHub);
         if (!hubOwned) return { notes, warnings };
         const archived = (this.ctx.workspaceRegistry.archivedSessionIds || []).includes(sid);
+        const protectedByReview = sidTasks.some((other) => other.id !== task.id && isDelegatedCompletion(other));
         const otherOpen = c.state.tasks.some(
           (t) => t.id !== task.id && t.executor?.sessionId === sid && !isClosedStatus(t.status),
         );
         if (archived) {
           for (const t of sidTasks) t.executor.archived = true;
+        } else if (protectedByReview) {
+          notes.push('同一会话关联了委托归集，未归档会话');
         } else if (otherOpen) {
           notes.push('同一会话还有其他未完成任务，未归档会话');
         } else if (worktreeKept) {

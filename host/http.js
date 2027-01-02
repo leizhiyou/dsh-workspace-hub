@@ -128,11 +128,13 @@ export function installHttpRoute(ctx, service) {
             throw new HubError('验收只能由工作区认证用户执行。', 'task/accept-user-only', 403);
           }
           const payload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? body.payload : {};
+          const delegatedOwner = isOwner && ['requirement.complete', 'requirement.archive'].includes(action)
+            ? delegatedOwnerContext(peer) : undefined;
           const result = await service.handleAction(
             workspaceId,
             action,
             payload,
-            { actor: { kind: 'user', label: '你' }, artifactOwner: isOwner, signal: peer?.signal },
+            { actor: { kind: 'user', label: '你' }, artifactOwner: isOwner, delegatedOwner, signal: peer?.signal },
           );
           try {
             const full = await service.getFullState(workspaceId);

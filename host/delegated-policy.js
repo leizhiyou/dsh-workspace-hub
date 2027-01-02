@@ -184,7 +184,17 @@ export function delegatedAdmissionReason(state, task) {
   return riskReason(state, task, current) || (taskScope(task) !== record.scope ? 'scope-changed' : null);
 }
 
+export function collectedDelegatedReceipt(task) {
+  const receipt = task?.result?.delegatedReviewReceipt;
+  return task?.status === 'done' && receipt?.source === 'delegated' && positiveInteger(receipt.submissionVersion)
+    && receipt.submissionVersion === task.result.submissionVersion ? receipt : null;
+}
+
 export function delegatedAdmissionView(state, task) {
+  const receipt = collectedDelegatedReceipt(task);
+  if (receipt) return { state: 'passed', reason: null, reasonLabel: null,
+    admissionVersion: task.delegatedReview?.admissionVersion || receipt.policyVersion,
+    policyVersion: receipt.policyVersion, criteriaVersion: receipt.criteriaVersion, submissionVersion: receipt.submissionVersion };
   if (!task.delegatedReview) return null;
   const reason = delegatedAdmissionReason(state, task);
   return { state: reason ? 'manual' : 'eligible', admissionVersion: task.delegatedReview.admissionVersion || null,

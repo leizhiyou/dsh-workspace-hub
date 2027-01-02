@@ -231,6 +231,38 @@ export function registerTools(ctx, service) {
     }),
   );
 
+  const reviewItem = {
+    type: 'object', additionalProperties: false,
+    properties: { expect: prop('string', 'Observable expected result.'), evidence: { type: 'string', enum: ['summary', 'tests'] }, required: prop('boolean', 'Whether this extra criterion is mandatory.') },
+    required: ['expect', 'evidence', 'required'],
+  };
+  const reviewCheck = {
+    type: 'object', additionalProperties: false,
+    properties: { id: prop('string', 'The frozen criterion id.'), evidence: { type: 'string', enum: ['summary', 'tests'] }, note: prop('string', 'What you actually observed in that evidence.') },
+    required: ['id', 'evidence', 'note'],
+  };
+  add(makeTool({
+    name: 'hub_delegated_review',
+    description: 'Use the independent review queue for specific user-authorized new inline docs/research tasks. Read the current criteria before confirming. After a submission is queued: claim, read the frozen materials, confirm the frozen criteria yourself, and decide with observations; queueing and claiming do not pass a task. Rules, user acceptance, requirements and access cannot be changed here.',
+    properties: {
+      action: { type: 'string', enum: ['list', 'read', 'propose_criteria', 'confirm_criteria', 'claim', 'release', 'decide'] },
+      id: prop('string', 'Task id; omit for list.'),
+      expected_criteria_version: { type: 'integer', minimum: 0, description: 'For propose_criteria, use 0 only before the first criteria revision.' },
+      items: { type: 'array', maxItems: 12, items: reviewItem, description: 'For propose_criteria; the server inherits all project hard rules separately.' },
+      criteria_version: { type: 'integer', minimum: 1, description: 'Actual criteria version you saw, not a guessed version.' },
+      submission_version: { type: 'integer', minimum: 0, description: 'Actual submission version. Only before submission use 0 for pre-work confirmation.' },
+      claim_version: { type: 'integer', minimum: 0, description: 'Actual claim version. Only for pre-work confirmation use 0.' },
+      evidence_key: prop('string', 'For decide: evidence key returned by read for the reviewed draft; refresh when it changes.'),
+      decision: { type: 'string', enum: ['passed', 'changes_requested', 'insufficient_evidence'] },
+      checks: { type: 'array', maxItems: 24, items: reviewCheck, description: 'For passed, provide observations from the named evidence for all hard criteria.' },
+      comment: prop('string', 'For changes_requested or insufficient_evidence, describe what is missing or needs change.'),
+    },
+    required: ['action'],
+    async execute(args, exec) {
+      return service.handleDelegatedReview(agentOf(exec), args.action, args);
+    },
+  }));
+
   add(makeTool({
     name: 'hub_artifact',
     description: 'Manage authorized task artifact drafts as the current task executor. List, register, refresh or remove drafts. This tool cannot read downloaded/saved submission bytes, see any other task’s files, locate files on a desktop, revoke user access, or accept a task. Use hub_task submit with the returned draft ID and exact draft version to freeze a deliverable.',

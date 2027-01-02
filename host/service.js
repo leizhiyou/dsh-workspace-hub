@@ -4,7 +4,8 @@ import { promisify } from 'node:util';
 import * as store from './store.js';
 import { handleArtifactRequest } from './artifact-actions.js';
 import { consensusSubmissionInfo, isPositiveVersion } from './consensus-submission.js';
-import { delegatedAdmissionView, forceDelegatedManual, publicDelegatedPolicy, reconcileDelegatedAdmissions, requireDelegatedOwner, setDelegatedPolicy } from './delegated-policy.js';
+import { delegatedAdmissionView, forceDelegatedManual, publicDelegatedPolicy, reconcileDelegatedAdmissions, requireDelegatedOwner, setDelegatedPolicy, trustedOrdinarySession } from './delegated-policy.js';
+import { delegatedReviewView, runDelegatedReview } from './delegated-review.js';
 import { normalizeSharedNoteFormat } from './note-format.js';
 import {
   TASK_TYPES,
@@ -33,6 +34,9 @@ import {
 } from './constants.js';
 
 const execFileAsync = promisify(execFile);
+const DELEGATED_READS = new Set(['list', 'read']);
+const DELEGATED_WRITES = new Set(['propose_criteria', 'confirm_criteria', 'claim', 'release', 'decide']);
+const DELEGATED_QUEUE = new Set(['queued', 'claimed', 'changes_requested', 'insufficient_evidence']);
 
 function shortId(id) {
   const s = String(id ?? '');
@@ -419,6 +423,32 @@ export class HubService {
     });
   }
 
+  async handleDelegatedReview(agent, op, payload = {}) {
+    if (!DELEGATED_READS.has(op) && !DELEGATED_WRITES.has(op)) {
+      throw new HubError('不支持此独立评审操作。', 'delegated-review/unknown-operation', 400);
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw new HubError('需要有效的独立评审请求。', 'delegated-review/invalid-request', 400);
+    }
+    // Do not use resolveWorkspaceForAgent: review authority cannot use its
+    // directory and parent-session fallbacks, even for an initial queue read.
+    const ws = agent?.id && this.ctx.workspaceRegistry?.resolveBySession(agent.id);
+    if (!ws || !trustedOrdinarySession(this, ws, agent.id)) {
+      throw new HubError('需要本工作区来源可核验的普通顶层会话。', 'delegated-review/session-required', 403);
+    }
+    this.requireManagedWorkspace(ws.id);
+    if (DELEGATED_WRITES.has(op)) return this.handleAction(ws.id, `delegatedReview.agent.${op}`, payload, { agent });
+    return this.withLock(ws.id, async () => {
+      this.requireManagedWorkspace(ws.id);
+      const state = await store.loadState(ws.id);
+      const actor = await this.actorForAgent(agent);
+      if (!trustedOrdinarySession(this, ws, agent.id)) {
+        throw new HubError('会话已不具备工作区评审资格。', 'delegated-review/session-required', 403);
+      }
+      return runDelegatedReview(this, { state, ws, agent, payload, actor }, op);
+    });
+  }
+
   async handleAction(workspaceId, action, payload = {}, context = {}) {
     const ws = workspaceId
       ? this.findWorkspace(workspaceId)
@@ -449,10 +479,20 @@ export class HubService {
         const invalidated = reconcileDelegatedAdmissions(state, action, c.payload);
         if (invalidated && result?.task?.id) {
           const current = state.tasks.find((task) => task.id === result.task.id);
-          const review = current && delegatedAdmissionView(state, current);
+          const review = current && this.delegatedInfo(state, current);
           if (review) result.task.delegatedReview = review;
         }
         const requireManaged = c.manageDelegated === true || (action === 'task.create' && c.payload.delegated_review === true);
+        // Re-read trusted host identity at the final synchronous boundary.
+        // No asynchronous work can run between this check and the SQLite commit.
+        c.beforeDelegatedCommit?.();
+        if (c.beforeDelegatedCommit && (action === 'task.claim' || action === 'task.submit') && result?.task?.id) {
+          const current = state.tasks.find((task) => task.id === result.task.id);
+          if (current) {
+            result.task.delegatedReview = this.delegatedInfo(state, current);
+            result.task.progress = this.taskProgressInfo(state, current);
+          }
+        }
         await store.saveState(state, c.artifactWrite, requireManaged);
       } catch (error) {
         if (error instanceof HubError) throw error;
@@ -477,6 +517,16 @@ export class HubService {
     switch (action) {
       case 'delegatedReview.setPolicy': return setDelegatedPolicy(this, c);
       case 'delegatedReview.forceManual': return forceDelegatedManual(this, c);
+      case 'delegatedReview.agent.propose_criteria':
+      case 'delegatedReview.agent.confirm_criteria':
+      case 'delegatedReview.agent.claim':
+      case 'delegatedReview.agent.release':
+      case 'delegatedReview.agent.decide': {
+        if (!c.agent?.id || !trustedOrdinarySession(this, c.ws, c.agent.id)) {
+          throw new HubError('需要本工作区来源可核验的普通顶层会话。', 'delegated-review/session-required', 403);
+        }
+        return runDelegatedReview(this, c, action.slice('delegatedReview.agent.'.length));
+      }
       // ---- modules ----
       case 'module.create': return this.createModule(c);
       case 'module.update': return this.updateModule(c);
@@ -592,11 +642,20 @@ export class HubService {
   // Read side
   // ---------------------------------------------------------------------
 
+  delegatedInfo(state, task) {
+    return task.delegatedReview ? delegatedReviewView(this, state, task) || delegatedAdmissionView(state, task) : null;
+  }
+
   buildInbox(state) {
     const items = [];
     for (const task of state.tasks) {
       if (task.archivedAt) continue;
-      if (task.status === 'review') {
+      const delegated = task.status === 'review' ? this.delegatedInfo(state, task) : null;
+      if (delegated && DELEGATED_QUEUE.has(delegated.state)) {
+        items.push({ kind: 'delegated-review', count: 1, taskId: task.id, title: task.title,
+          label: '独立评审', delegatedState: delegated.state,
+          detail: delegated.reasonLabel || '本次提交进入独立评审。排队或接单不代表通过。' });
+      } else if (task.status === 'review') {
         const steps = Array.isArray(task.acceptanceSteps) ? task.acceptanceSteps : [];
         const done = steps.filter((step) => step && step.done).length;
         const total = steps.length;
@@ -815,9 +874,9 @@ export class HubService {
     }
     const nowMs = Date.now();
     const { delegatedReviewPolicies: _policy, ...publicState } = state;
-    const tasksWithProgress = state.tasks.map((task) => {
+  const tasksWithProgress = state.tasks.map((task) => {
       const { delegatedReview: _admission, ...publicTask } = task;
-      const delegatedReview = delegatedAdmissionView(state, task);
+      const delegatedReview = this.delegatedInfo(state, task);
       return {
         ...publicTask,
         ...(delegatedReview ? { delegatedReview } : {}),
@@ -1009,6 +1068,8 @@ export class HubService {
     const conditionTitles = [...new Set(waits.flatMap((w) => (Array.isArray(w.conditions) ? w.conditions : [])).map(signalTitle))];
     const collaborators = (task.collaborators || []).filter((x) => x && x.sessionId);
     const collaboratorLabels = [...new Set(collaborators.map((x) => sessionLabel(x.sessionId)))];
+    const review = task.status === 'review' && task.result ? this.delegatedInfo(state, task) : null;
+    const delegated = review && DELEGATED_QUEUE.has(review.state) ? review : null;
 
     let waiting = null;
     let derivedNext = null;
@@ -1024,11 +1085,13 @@ export class HubService {
         source: 'block',
       };
     } else if (task.status === 'review' && task.result) {
-      waiting = { kind: 'user', label: '等待用户验收', detail: '结果已提交，等待用户验收' };
+      const label = delegated ? '等待独立评审' : '等待用户验收';
+      const detail = delegated ? delegated.reasonLabel || label : '结果已提交，等待用户验收';
+      waiting = { kind: delegated ? 'delegated_review' : 'user', label, detail };
       derivedNext = {
-        text: '等待用户验收结果',
-        owner: '用户',
-        waitingFor: 'user',
+        text: delegated ? detail : '等待用户验收结果',
+        owner: delegated ? '独立评审会话' : '用户',
+        waitingFor: delegated ? 'collaborator' : 'user',
         updatedAt: task.submittedAt || task.result.submittedAt || null,
         updatedBy: null,
         source: 'submit',
@@ -1090,8 +1153,8 @@ export class HubService {
         stateLabel = '可能停滞';
       }
     } else if (task.status === 'review') {
-      stateKey = 'waiting_user';
-      stateLabel = '等待用户验收';
+      stateKey = delegated ? 'waiting_delegated_review' : 'waiting_user';
+      stateLabel = delegated ? '等待独立评审' : '等待用户验收';
     } else if (task.status === 'unclaimed') {
       stateKey = 'unclaimed';
       stateLabel = '待认领';
@@ -1211,7 +1274,7 @@ export class HubService {
   compactTask(state, task) {
     const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
     const current = task.nodes.find((n) => n.status === 'active') || task.nodes.find((n) => n.status === 'pending');
-    const delegatedReview = delegatedAdmissionView(state, task);
+    const delegatedReview = this.delegatedInfo(state, task);
     const queueList = task.executor?.sessionId
       ? state.tasks
           .filter((t) => !t.archivedAt && t.status === 'assigned' && t.queueState === 'queued' && t.executor?.sessionId === task.executor.sessionId)
@@ -1281,6 +1344,7 @@ export class HubService {
           tests: (sub && sub.tests) || '',
           keyPoints: (sub && sub.keyPoints) || '',
           consensusBinding: sub?.consensusBinding?.required === true ? { ...sub.consensusBinding } : null,
+          ...(sub?.delegatedReviewReceipt ? { delegatedReviewReceipt: clone(sub.delegatedReviewReceipt) } : {}),
           lateEvidence: Array.isArray(sub && sub.lateEvidence) ? sub.lateEvidence.map((x) => ({ ...x })) : [],
         }))
         .slice(-20),
