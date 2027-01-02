@@ -114,7 +114,10 @@ async function fixture(name) {
     await action('requirement.confirm', { id: req.id });
     const { requirement: active } = await action('requirement.start', { id: req.id });
     assert.equal(active.status, 'active');
-    return active;
+    const { requirementScopes } = http(await delegated('policy'));
+    const expectedScope = requirementScopes.find(({ id }) => id === active.id);
+    assert.match(expectedScope?.token, /^[0-9a-f]{64}$/);
+    return { ...active, expectedScope };
   };
   const createTask = async (req, label, overrides = {}) => (await action('task.create', {
     title: `隔离样本 · ${label}`, description: '编写清单帮助读者判断交付是否齐备', acceptance: '清单含可观察的交付项',
@@ -123,6 +126,7 @@ async function fixture(name) {
   const enablePayload = (req, version = 0, overrides = {}) => ({
     expected_version: version, confirm: true, enabled: true,
     requirement_ids: [req.id], types: ['docs', 'research'], reviewer_session_ids: [reviewerId],
+    expected_scopes: [{ id: req.id, token: req.expectedScope.token }],
     hard_rules: [{ expect: '清单有可观察项', evidence: 'summary' }], ...overrides,
   });
   return {
@@ -185,6 +189,10 @@ test('the dedicated owner route requires a UI marker and explicit confirmation, 
   const payload = f.enablePayload(req);
   const before = await f.state();
   const initialPolicy = await f.policy();
+  const picker = http(await f.delegated('policy'));
+  assert.deepEqual(picker.eligibleReviewerIds, f.ws.sessionIds);
+  assert.ok(!picker.eligibleReviewerIds.includes(f.cwdOnly.id));
+  assert.equal(Object.hasOwn(await f.view(), 'eligibleReviewerIds'), false);
   const claimedIdentity = { principal: { kind: 'owner' }, actor: { kind: 'user' } };
   for (const peer of [null, viewerPeer]) {
     http(await f.delegated('policy', {}, { peer, extra: claimedIdentity }), 403);
@@ -201,6 +209,20 @@ test('the dedicated owner route requires a UI marker and explicit confirmation, 
   assert.deepEqual(await f.state(), before);
   await setPolicy(f, payload, 1, true);
   assert.equal(Object.hasOwn(await f.view(), 'delegatedReviewPolicies'), false);
+});
+
+test('a policy confirmation cannot authorize requirement content changed after it was read', async () => {
+  const f = await fixture('scope-changed');
+  const req = await f.requirement('已查看的范围');
+  const old = f.enablePayload(req);
+  await f.action('requirement.update', { id: req.id, description: '重新限定交付范围，必须重新查看。' });
+  const before = await f.state();
+  const failure = http(await f.delegated('set_policy', old), 409);
+  assert.match(failure.error, /需求范围已变化/);
+  assert.deepEqual(await f.state(), before);
+  const fresh = http(await f.delegated('policy')).requirementScopes.find(({ id }) => id === req.id);
+  assert.notEqual(fresh.token, req.expectedScope.token);
+  await setPolicy(f, f.enablePayload({ ...req, expectedScope: fresh }), 1, true);
 });
 
 test('only new explicit docs and research tasks with content in the configured scope get admission', async () => {

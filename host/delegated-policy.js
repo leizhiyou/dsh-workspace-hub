@@ -15,6 +15,8 @@ const positiveInteger = (value) => Number.isSafeInteger(value) && value > 0;
 const text = (value) => typeof value === 'string' ? value.trim() : '';
 const fingerprint = (parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const requirementScope = (req) => fingerprint([req.id, req.title, req.description, req.acceptance, req.moduleId || null]);
+const requirementView = (req) => JSON.stringify([req.title, req.description, req.acceptance, req.moduleId, req.status]);
+const scopeToken = (workspaceId, id, scope) => fingerprint([workspaceId, id, scope]);
 const taskScope = (task) => fingerprint([task.requirementId, task.moduleId, task.type, task.title, task.description, task.acceptance, task.acceptanceNote]);
 const REASONS = new Map([
   ['policy-inactive', '此任务创建时的委托规则已停用或换版。'],
@@ -46,13 +48,13 @@ export function requireDelegatedOwner(context, agent) {
 }
 
 // rc.2 ordinary sessions have no origin. Do not infer identity from cwd or a Hub record.
-export function trustedOrdinarySession(service, ws, id) {
+export function trustedOrdinarySession(service, ws, id, registryHeaders = null) {
   if (!id) return null;
   try {
     const registry = service.ctx.workspaceRegistry;
     if (registry?.resolveBySession(id)?.id !== ws.id || !Array.isArray(registry.archivedSessionIds)
       || registry.archivedSessionIds.includes(id)) return null;
-    const headers = ws.getSessionHeaders();
+    const headers = registryHeaders ?? ws.getSessionHeaders();
     const matches = Array.isArray(headers) ? headers.filter((row) => row?.id === id) : [];
     if (matches.length !== 1) return null;
     const header = matches[0];
@@ -62,6 +64,23 @@ export function trustedOrdinarySession(service, ws, id) {
   } catch {
     return null;
   }
+}
+
+export function delegatedReviewerOptions(service, ws) {
+  try {
+    const headers = ws.getSessionHeaders();
+    return Array.isArray(headers) ? [...new Set(headers.map((row) => row?.id).filter((id) =>
+      typeof id === 'string' && trustedOrdinarySession(service, ws, id, headers)))].sort() : [];
+  } catch {
+    return [];
+  }
+}
+
+export function delegatedRequirementScopes(state) {
+  return state.requirements.filter((req) => !req.archivedAt && ACTIVE_SCOPE.has(req.status)).map((req) => {
+    const scope = requirementView(req);
+    return { id: req.id, scope, token: scopeToken(state.workspaceId, req.id, scope) };
+  });
 }
 
 export function delegatedPolicyOf(state) {
@@ -116,11 +135,17 @@ export function setDelegatedPolicy(service, c) {
   const rule = { id: POLICY_ID, generation: randomUUID(), version: version + 1, enabled: p.enabled,
     scopes: [], types: [], reviewerSessionIds: [], hardRules: [], updatedAt: nowIso() };
   if (p.enabled) {
-    rule.scopes = requireList(p.requirement_ids, 16).map((id) => {
+    const ids = requireList(p.requirement_ids, 16);
+    const staleScope = () => new HubError('需求范围已变化或尚未核对。请重新读取并确认试点范围。', 'delegated-review/stale-scope', 409);
+    if (!Array.isArray(p.expected_scopes) || p.expected_scopes.length !== ids.length
+      || p.expected_scopes.some((row) => typeof row?.id !== 'string' || typeof row?.token !== 'string')) throw staleScope();
+    const reviewed = new Map(p.expected_scopes.map((row) => [row.id, row.token]));
+    rule.scopes = ids.map((id) => {
       const req = c.state.requirements.find((row) => row.id === id);
       if (!req || req.archivedAt || !ACTIVE_SCOPE.has(req.status)) {
-        throw new HubError('只能选择本工作区已确认或进行中的需求作为试点范围。', 'delegated-review/invalid-scope', 400);
+        throw staleScope();
       }
+      if (reviewed.get(id) !== scopeToken(c.ws.id, id, requirementView(req))) throw staleScope();
       return { id, fingerprint: requirementScope(req) };
     });
     rule.types = requireList(p.types, TYPES.size);

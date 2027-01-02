@@ -159,9 +159,12 @@ async function fixture(name, { pool = ['reviewer', 'replacement'] } = {}) {
   assert.equal(requirement.coordinatorSessionId, agent('coordinator').id);
   await ownerAction('requirement.confirm', { id: requirement.id });
   await ownerAction('requirement.start', { id: requirement.id });
+  const { requirementScopes } = await ownerReview('policy');
+  const scope = requirementScopes.find(({ id }) => id === requirement.id);
   const { policy } = await ownerReview('set_policy', {
     expected_version: 0, confirm: true, enabled: true,
     requirement_ids: [requirement.id], types: ['docs', 'research'], reviewer_session_ids: pool.map((role) => agent(role).id),
+    expected_scopes: [{ id: scope.id, token: scope.token }],
     hard_rules: hardRules,
   });
   assert.equal(policy.version, 1);

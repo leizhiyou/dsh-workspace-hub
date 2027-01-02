@@ -34,7 +34,7 @@
   "scripts": {
     "test": "node tests/acceptance.test.mjs && node tests/v4.test.mjs && node tests/archive.test.mjs && node tests/v05.test.mjs && node tests/v06.test.mjs && node tests/t46.test.mjs && node tests/t60.test.mjs && node tests/t62.test.mjs && node tests/client.test.mjs && npm run test:delivery && npm run test:delegated",
     "test:delivery": "node tests/artifact-source.test.mjs && node tests/artifact-delivery.test.mjs && node tests/r09-acceptance.test.mjs && node tests/r09-client.test.mjs",
-    "test:delegated": "node --test tests/r10-policy.test.mjs tests/r10-review.test.mjs"
+    "test:delegated": "node --test tests/r10-policy.test.mjs tests/r10-review.test.mjs tests/r10-client.test.mjs"
   },
   "files": [
     "host",

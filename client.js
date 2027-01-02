@@ -327,6 +327,10 @@ window.__ModuleLoader__.load({
       .wh-result-trace-grid dd { margin: 0; color: var(--wh-text2); overflow-wrap: anywhere; }
       .wh-delivery-nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
       .wh-delivery-receipt { margin-bottom: 8px; }
+      .wh-delegated-status { min-width: 0; max-width: 100%; flex-shrink: 1; white-space: normal; overflow-wrap: anywhere; }
+      .wh-d-title-row .wh-delegated-status { height: auto; min-height: 22px; }
+      .wh-delegated-copy { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .wh-delegated-detail { margin: 4px 0; font-size: 11px; color: var(--wh-text2); line-height: 1.55; }
       .wh-delivery-history { margin-top: 8px; }
       .wh-delivery-history > summary { cursor: pointer; color: var(--wh-accent-text); }
       .wh-delivery-history-entry { margin-top: 8px; }
@@ -480,6 +484,12 @@ window.__ModuleLoader__.load({
       .wh-confirm-facts { display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 1.65; }
       .wh-confirm-fact b { font-weight: 600; color: var(--wh-text); }
       .wh-form-taglist { display: flex; gap: 5px; flex-wrap: wrap; }
+      .wh-delegated-policy { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+      .wh-delegated-group { min-width: 0; margin: 0; padding: 6px 8px; border: 1px solid var(--wh-line); border-radius: 8px; }
+      .wh-delegated-group > legend { padding: 0 4px; }
+      .wh-delegated-options { display: grid; gap: 4px; max-height: 140px; overflow-y: auto; }
+      .wh-delegated-policy .wh-checkline span { min-width: 0; }
+      .wh-delegated-focus { margin: 0; }
 
       /* ===== modal ===== */
       .wh-modal-mask { position: absolute; inset: 0; z-index: 100; background: rgba(0,0,0,.46); display: flex; align-items: center; justify-content: center; padding: 22px; }
@@ -806,6 +816,8 @@ window.__ModuleLoader__.load({
       .wh-section-label::after { content: ""; flex: 1; height: 1px; background: var(--wh-line); }
       .wh-claim-row { display: flex; align-items: center; gap: 6px; padding: 6px 7px; border: 1px dashed color-mix(in srgb, var(--wh-amber) 30%, transparent); background: color-mix(in srgb, var(--wh-amber) 3%, transparent); border-radius: 9px; flex-shrink: 0; }
       .wh-claim-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; cursor: pointer; outline: none; border-radius: 5px; }
+      .wh-claim-main.wh-claim-with-review { flex-wrap: wrap; }
+      .wh-claim-with-review > .wh-delegated-detail { flex-basis: 100%; margin: 0; }
       .wh-claim-main:hover .wh-claim-title { color: var(--wh-accent-text); }
       .wh-claim-main:focus-visible { box-shadow: 0 0 0 1px var(--wh-accent); }
       .wh-claim-title { font-size: 11.5px; color: var(--wh-text); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1780,15 +1792,17 @@ window.__ModuleLoader__.load({
       memory: { label: '记忆', cls: 'mem' },
       cleanup: { label: '清理', cls: 'cleanup' },
     };
-    const INBOX_KINDS = ['invite', 'note-review', 'review', 'candidate', 'blocked', 'failed', 'closeable'];
+    const INBOX_KINDS = ['invite', 'note-review', 'review', 'delegated-review', 'candidate', 'blocked', 'failed', 'closeable'];
     const INBOX_KIND_LABEL = {
       invite: '待回复协同邀请', 'note-review': '待确认共享笔记', review: '待验收结果', candidate: '待确认记忆', blocked: '阻塞任务', failed: '失败任务', closeable: '可收口需求',
+      'delegated-review': '待独立评审',
     };
     const INBOX_MESSAGE_KIND_LABEL = {
       'requirement-milestone': '任务里程碑',
       'requirement-report': '协调汇报',
       'requirement-complete': '需求收口',
       'system-notice': '系统通知',
+      'delegated-review': '独立评审',
     };
     const INBOX_SYNC_ACTIONS = new Set([
       'task.confirm_note', 'task.reject_note', 'task.add_note', 'task.toggle_acceptance_step', 'task.accept',
@@ -1816,12 +1830,19 @@ window.__ModuleLoader__.load({
     function inboxPendingDomId(key) {
       return 'wh-inbox-pending-' + String(key || '').replace(/[^a-zA-Z0-9_-]/g, '_');
     }
+    function inboxReviewFocusTarget(item, task) {
+      if (task?.status !== 'review' || task.archivedAt) return null;
+      const delegated = DELEGATED_PENDING_STATES.has(task.delegatedReview?.state);
+      if (item?.kind === 'delegated-review') return delegated && currentSubmissionOf(task) ? 'delivery' : null;
+      return item?.kind === 'review' && !delegated ? 'acceptance' : null;
+    }
     function inboxPendingDetail(item) {
       if (!item) return '';
       if (item.detail) return item.detail;
       const fallback = {
         invite: '有等待回复的协同邀请，前往任务的「协同与共享笔记」处理。',
         review: '任务已提交结果，前往任务详情的「验收步骤」逐项核对并验收。',
+        'delegated-review': '请前往「本次交付」查看独立评审进度。',
         'note-review': '有待确认共享笔记，前往任务详情的「协同与共享笔记」确认共享或不共享。',
         candidate: '候选记忆尚未生效，前往候选记忆详情确认生效或忽略。',
         blocked: '任务被阻塞，前往任务详情查看原因并解除阻塞或调整。',
@@ -1832,12 +1853,19 @@ window.__ModuleLoader__.load({
     }
     function inboxPendingPresentation(item, state) {
       if (!item) return { detail: '', done: 0, total: 0, allDone: false };
+      const task = item.taskId && asArray(state?.tasks).find((t) => t.id === item.taskId);
+      const delegated = delegatedReviewPresentation(task);
+      if (item.kind === 'delegated-review') {
+        const view = DELEGATED_PENDING_STATES.has(delegated?.state) ? delegated
+          : delegatedReviewPresentation({ delegatedReview: { state: item.delegatedState } });
+        return { detail: view?.reasonLabel || inboxPendingDetail(item), done: 0, total: 0, allDone: false,
+          label: view?.label || INBOX_KIND_LABEL['delegated-review'], color: view?.color || 'amber', outcomeComment: view?.outcomeComment || '' };
+      }
       let detail = inboxPendingDetail(item);
       let total = item.acceptanceTotal != null ? (Number(item.acceptanceTotal) || 0) : 0;
       let done = item.acceptanceDone != null ? (Number(item.acceptanceDone) || 0) : 0;
       let allDone = item.acceptanceAllDone != null ? !!item.acceptanceAllDone : (total > 0 && done === total);
       if (item.kind === 'review' && item.taskId) {
-        const task = asArray(state && state.tasks).find((t) => t.id === item.taskId);
         if (task) {
           const steps = asArray(task.acceptanceSteps);
           if (item.acceptanceTotal == null || item.acceptanceDone == null) {
@@ -1851,6 +1879,10 @@ window.__ModuleLoader__.load({
               : '已提交结果，等待验收。';
           }
         }
+      }
+      if (item.kind === 'review' && delegated?.state === 'manual') {
+        return { detail: delegated.reasonLabel || detail, done, total, allDone,
+          label: delegated.label, color: delegated.color, outcomeComment: delegated.outcomeComment };
       }
       return { detail, done, total, allDone };
     }
@@ -1870,8 +1902,12 @@ window.__ModuleLoader__.load({
       if (target.kind === 'requirement') return asArray(state && state.requirements).some((req) => req.id === target.id);
       return false;
     }
+    function isDelegatedReviewPassMessage(message) {
+      return message?.kind === 'delegated-review' && message.event === 'delegated-review-passed';
+    }
     function inboxReportSnapshotLabel(message) {
       if (!message) return '汇报时状态：未知';
+      if (isDelegatedReviewPassMessage(message)) return '汇报时状态：独立评审验收通过（非用户签收）';
       if (message.kind === 'requirement-milestone') {
         const labels = {
           submitted: '任务已提交待验收',
@@ -2015,6 +2051,15 @@ window.__ModuleLoader__.load({
         patch.state = { ...previous.state, tasks };
       }
       return { ...previous, ...patch };
+    }
+    function applyDelegatedManualResponse(previous, response, workspaceId, request) {
+      const saved = response?.task;
+      if (previous?.workspaceId !== workspaceId || saved?.id !== request.id || saved.delegatedReview?.state !== 'manual') return previous;
+      const tasks = asArray(previous.state?.tasks);
+      const next = tasks.map((task) => task.id === request.id && task.status === saved.status && !task.archivedAt
+        && (task.result?.submissionVersion ?? 0) === request.expected_submission_version
+        ? { ...task, delegatedReview: saved.delegatedReview } : task);
+      return { ...previous, state: { ...previous.state, tasks: next }, ...(response.inbox ? { inbox: response.inbox } : {}) };
     }
     function pickResultId(res, prefix) {
       const r = res && res.result;
@@ -2770,6 +2815,54 @@ window.__ModuleLoader__.load({
       return version === null ? '旧版 · 未记录稿次' : '第 ' + version + ' 稿';
     }
 
+    const DELEGATED_REVIEW_STATUS = Object.freeze({
+      eligible: { label: '可委托评审', color: 'accent', tone: 'run' },
+      queued: { label: '待独立评审', color: 'amber', tone: 'amber' },
+      claimed: { label: '独立评审已接单', color: 'accent', tone: 'run' },
+      manual: { label: '待人工验收', color: 'amber', tone: 'amber' },
+      changes_requested: { label: '评审需修改', color: 'red', tone: 'red' },
+      insufficient_evidence: { label: '评审证据不足', color: 'amber', tone: 'amber' },
+      passed: { label: '已完成 · 评审验收通过', color: 'good', tone: 'done' },
+    });
+    const DELEGATED_PENDING_STATES = new Set(['queued', 'claimed', 'changes_requested', 'insufficient_evidence']);
+    const DELEGATED_TASK_TYPES = ['docs', 'research'];
+    const DELEGATED_EVIDENCE_LABEL = Object.freeze({ summary: '提交摘要', tests: '验证证据' });
+
+    function delegatedReviewPresentation(task) {
+      const view = task?.delegatedReview;
+      const state = view?.state;
+      if (!Object.hasOwn(DELEGATED_REVIEW_STATUS, state)) return null;
+      if (state === 'passed' ? !currentDelegatedReviewReceiptOf(task) : ['done', 'cancelled', 'failed'].includes(task?.status)) return null;
+      return { state, ...DELEGATED_REVIEW_STATUS[state],
+        reasonLabel: typeof view.reasonLabel === 'string' ? view.reasonLabel : '',
+        outcomeComment: typeof view.outcomeComment === 'string' ? view.outcomeComment : '' };
+    }
+
+    function delegatedTaskDeclarationAvailable(mode, type, requirementId) {
+      return mode === 'create' && DELEGATED_TASK_TYPES.includes(type) && !!requirementId;
+    }
+
+    function delegatedReceiptOfSubmission(submission) {
+      const version = submission?.submissionVersion;
+      const receipt = submission?.delegatedReviewReceipt;
+      return Number.isSafeInteger(version) && version > 0 && receipt?.source === 'delegated'
+        && receipt.submissionVersion === version ? receipt : null;
+    }
+
+    function currentDelegatedReviewReceiptOf(task) {
+      return task?.status === 'done' ? delegatedReceiptOfSubmission(task.result) : null;
+    }
+
+    function delegatedManualSnapshot(task, workspaceId) {
+      if (!workspaceId || !task?.id || task.archivedAt) return null;
+      const state = task.delegatedReview?.state;
+      const inReview = task.status === 'review' && DELEGATED_PENDING_STATES.has(state);
+      const eligible = ['unclaimed', 'assigned', 'in_progress', 'blocked'].includes(task.status) && state === 'eligible';
+      const version = task.result?.submissionVersion ?? 0;
+      if ((!inReview && !eligible) || !Number.isSafeInteger(version) || version < (inReview ? 1 : 0)) return null;
+      return { workspaceId, taskId: task.id, status: task.status, submissionVersion: version };
+    }
+
     function historicalSubmissionsOf(task) {
       const prior = asArray(task?.submissions);
       const history = (prior.length ? prior : asArray(task?.evidenceHistory)).filter(Boolean).slice().reverse();
@@ -2782,13 +2875,22 @@ window.__ModuleLoader__.load({
       return currentSubmissionOf(task) ? other : [latest, ...other];
     }
 
-    function currentAcceptanceReceiptOf(task) {
-      const result = currentSubmissionOf(task);
-      const receipt = task?.acceptanceReceipt;
-      return task?.status === 'done' && result && receipt?.source === 'user'
-        && receipt.submissionVersion === submissionVersionOf(result)
+    function userReceiptMatchesSubmission(receipt, submission, allowLegacy = false) {
+      const version = submissionVersionOf(submission);
+      return !!submission && (allowLegacy || version !== null) && receipt?.source === 'user'
+        && receipt.submissionVersion === version
         && typeof receipt.actorLabel === 'string' && receipt.actorLabel.trim()
-        && typeof receipt.at === 'string' && Number.isFinite(Date.parse(receipt.at)) ? receipt : null;
+        && typeof receipt.at === 'string' && Number.isFinite(Date.parse(receipt.at));
+    }
+
+    function currentAcceptanceReceiptOf(task) {
+      const receipt = task?.acceptanceReceipt;
+      return task?.status === 'done' && userReceiptMatchesSubmission(receipt, task.result, true) ? receipt : null;
+    }
+
+    function userReceiptOfSubmission(task, submission) {
+      return [submission?.acceptanceReceipt, task?.acceptanceReceipt, ...asArray(task?.acceptanceReceiptHistory).slice().reverse()]
+        .find((receipt) => userReceiptMatchesSubmission(receipt, submission)) || null;
     }
 
     function acceptanceReminderInfo(task) {
@@ -3039,6 +3141,47 @@ window.__ModuleLoader__.load({
         body: JSON.stringify(body || {}),
         signal,
       });
+    }
+    async function delegatedReviewRequest(workspaceId, action, payload = {}, signal) {
+      if (!workspaceId || !['policy', 'set_policy', 'force_manual'].includes(action)) throw new Error('缺少委托评审操作范围。');
+      const response = await postJson('/delegated-review', { workspaceId, action, payload }, signal);
+      if (response?.ok !== true) throw new Error('服务未确认委托评审操作。');
+      return response;
+    }
+
+    function delegatedPolicyPayload(policy, reviewedScopes = []) {
+      const base = { expected_version: policy.version, confirm: true, enabled: policy.enabled };
+      if (!policy.enabled) return base;
+      return { ...base, requirement_ids: policy.requirementIds.slice(), types: policy.types.slice(),
+        expected_scopes: reviewedScopes.map(({ id, token }) => ({ id, token })),
+        reviewer_session_ids: policy.reviewerSessionIds.slice(),
+        hard_rules: policy.hardRules.map(({ expect, evidence }) => ({ expect: expect.trim(), evidence })) };
+    }
+
+    function isDelegatedPolicy(policy) {
+      return Number.isSafeInteger(policy?.version) && policy.version >= 0 && typeof policy.enabled === 'boolean'
+        && (!policy.enabled || policy.version > 0)
+        && ['requirementIds', 'types', 'reviewerSessionIds'].every((key) => Array.isArray(policy[key])
+          && policy[key].every((id) => typeof id === 'string' && id.length > 0))
+        && Array.isArray(policy.hardRules) && policy.hardRules.every((rule) => typeof rule?.expect === 'string'
+          && Object.hasOwn(DELEGATED_EVIDENCE_LABEL, rule.evidence))
+        && (!policy.enabled || !!(policy.requirementIds.length && policy.types.length && policy.hardRules.length));
+    }
+
+    function delegatedPolicyError(draft, requirementIds, reviewerIds) {
+      if (!draft.enabled) return '';
+      if (!draft.requirementIds.length || draft.requirementIds.length > 16 || draft.requirementIds.some((id) => !requirementIds.has(id))) {
+        return '请选择 1 到 16 个仍有效的本工作区需求。';
+      }
+      if (!draft.types.length || draft.types.some((type) => !DELEGATED_TASK_TYPES.includes(type))) return '请选择文档或调研，至少一类。';
+      if (draft.reviewerSessionIds.length > 24 || draft.reviewerSessionIds.some((id) => !reviewerIds.has(id))) {
+        return '请移除已不可选的评审会话；最多选 24 个，也可留空。';
+      }
+      if (!draft.hardRules.length || draft.hardRules.length > 12 || draft.hardRules.some((rule) => !rule.expect.trim()
+        || rule.expect.trim().length > 500 || !Object.hasOwn(DELEGATED_EVIDENCE_LABEL, rule.evidence))) {
+        return '请填写 1 到 12 条必过项（每条 500 字以内），并选择证据来源。';
+      }
+      return '';
     }
     const ARTIFACT_TEXT_TYPES = new Set(['text/plain', 'text/markdown', 'text/csv', 'text/tab-separated-values', 'application/json']);
     const ARTIFACT_RASTER_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -3341,6 +3484,23 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'wh-status ' + (TONE_CLASS[s.tone] || 'is-muted') }, s.label);
     }
 
+    function TaskStatusText({ task, showBase = true }) {
+      const review = delegatedReviewPresentation(task);
+      const base = showBase && (!review || !['review', 'done'].includes(task?.status))
+        ? h(StatusText, { map: TASK_STATUS, value: task?.status }) : null;
+      return review ? h(React.Fragment, null, base,
+        h('span', { className: 'wh-status wh-delegated-status ' + TONE_CLASS[review.tone] }, review.label)) : base;
+    }
+
+    function DelegatedReviewDetails({ task }) {
+      const review = delegatedReviewPresentation(task);
+      if (!review?.reasonLabel && !review?.outcomeComment) return null;
+      return h('div', { className: 'wh-delegated-detail wh-delegated-copy' },
+        review.reasonLabel ? h('div', {}, review.reasonLabel) : null,
+        review.outcomeComment ? h('div', {}, '评审说明：', review.outcomeComment) : null,
+      );
+    }
+
     function SessionState({ status, compact }) {
       const s = SESSION_STATUS[status] || SESSION_STATUS.offline;
       return h('span', { className: 'wh-sess' }, h(Dot, { tone: s.dot }), compact ? s.short : s.label);
@@ -3633,9 +3793,9 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function AcceptanceReceipt({ task }) {
-      if (task?.status !== 'done') return null;
-      const receipt = currentAcceptanceReceiptOf(task);
+    function AcceptanceReceipt({ task, historicalReceipt }) {
+      if (!historicalReceipt && task?.status !== 'done') return null;
+      const receipt = historicalReceipt || currentAcceptanceReceiptOf(task);
       return h('div', { className: 'wh-form-note wh-delivery-receipt' },
         h('b', {}, '用户验收回执：'), receipt
           ? h(React.Fragment, null, receipt.actorLabel, ' · ', h('time', { dateTime: receipt.at, title: fullTimeAttr(receipt.at) }, fmtDateTime(receipt.at)))
@@ -3643,9 +3803,40 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function TaskDeliverySection({ task, workspaceId, busy }) {
+    function DelegatedReviewReceipt({ receipt, submission }) {
+      if (!receipt) return null;
+      const criteria = asArray(receipt.criteria);
+      const checks = new Map(asArray(receipt.checks).filter(Boolean).map((check) => [check.id, check]));
+      const lateEvidence = new Map(asArray(submission?.lateEvidence).filter(Boolean).map((item) => [item.id, item]));
+      const ids = receipt.observedRefs?.supplementIds;
+      const observed = asArray(ids).filter((id) => typeof id === 'string' && id);
+      const version = (value) => Number.isSafeInteger(value) && value > 0 ? '第 ' + value + ' 版' : '未记录';
+      return h('div', { className: 'wh-result-block wh-delivery-receipt wh-delegated-copy' },
+        h('h4', {}, '独立评审回执'),
+        h('p', { className: 'wh-readable-para' }, '评审人：', receipt.reviewerLabel || receipt.reviewerSessionId || '未记录',
+          receipt.reviewerLabel && receipt.reviewerSessionId ? '（' + receipt.reviewerSessionId + '）' : '',
+          ' · ', toDate(receipt.at) ? h('time', { dateTime: receipt.at, title: fullTimeAttr(receipt.at) }, fullTimeAttr(receipt.at)) : '时间未记录'),
+        h('p', { className: 'wh-readable-para' }, submissionVersionLabel(receipt.submissionVersion), ' · 规则 ', version(receipt.policyVersion), ' · 准则 ', version(receipt.criteriaVersion)),
+        h('details', { className: 'wh-delivery-history' },
+          h('summary', {}, '核对项与所见补录'),
+          criteria.length ? h('ul', { className: 'wh-readable-lines' }, criteria.filter(Boolean).map((item, index) => {
+            const check = checks.get(item.id);
+            return h('li', { key: item.id || index }, item.required ? '必过：' : '建议：', item.expect || '未记录',
+              h('div', {}, '证据：', DELEGATED_EVIDENCE_LABEL[item.evidence] || '未记录'),
+              h('div', {}, check?.evidence === item.evidence && check?.note ? '核对记录：' + check.note : '未记录核对。'));
+          })) : h('p', { className: 'wh-readable-para' }, '未记录核对项。'),
+          h('p', { className: 'wh-readable-para' }, '所见补录：', !Array.isArray(ids) ? '未记录' : !observed.length ? '无' : observed.length + ' 条'),
+          observed.length ? h('ul', { className: 'wh-readable-lines' }, observed.map((id) => h('li', { key: id },
+            h('b', {}, id), lateEvidence.get(id)?.content ? h('div', {}, lateEvidence.get(id).content) : ' · 未记录正文'))) : null,
+        ),
+        h('p', { className: 'wh-form-note' }, '独立评审通过不等于用户签收、需求收口、部署发布或清理。'),
+      );
+    }
+
+    function TaskDeliverySection({ task, workspaceId, busy, onForceManual }) {
       const result = currentSubmissionOf(task);
       const version = submissionVersionOf(result);
+      const delegatedReceipt = currentDelegatedReviewReceiptOf(task);
       const review = task.status === 'review' && !task.archivedAt;
       const draftWritable = task.status === 'in_progress' && !task.archivedAt;
       const blockedDraft = task.status === 'blocked' && !task.archivedAt;
@@ -3658,12 +3849,16 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wh-sec-head' },
             h('h3', { className: 'wh-sec-title' }, '本次交付'),
             result ? h(Chip, { tone: task.status === 'done' ? 'good' : 'amber' }, submissionVersionLabel(version)) : null,
-            result ? h(StatusText, { map: TASK_STATUS, value: task.status }) : null,
+            delegatedReviewPresentation(task) ? h(TaskStatusText, { task, showBase: !!result })
+              : result ? h(StatusText, { map: TASK_STATUS, value: task.status }) : null,
             task.archivedAt ? h(Chip, { tone: 'plain' }, '已归档') : null,
           ),
+          h(DelegatedReviewDetails, { task }),
+          onForceManual ? h('div', { className: 'wh-delivery-nav' },
+            h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: onForceManual }, '转人工验收…')) : null,
           result
             ? h(React.Fragment, null,
-                h(AcceptanceReceipt, { task }),
+                delegatedReceipt ? h(DelegatedReviewReceipt, { receipt: delegatedReceipt, submission: result }) : h(AcceptanceReceipt, { task }),
                 h('div', { className: 'wh-form-note' }, '提交于 ' + fmtDateTime(result.submittedAt || task.submittedAt) + (result.submittedByLabel ? ' · ' + result.submittedByLabel : '')),
                 h('nav', { className: 'wh-delivery-nav', 'aria-label': '本次交付核对入口' },
                   link('wh-task-delivery-evidence', result.tests ? (version === null ? '查看旧版验证记录' : '查看提交时验证证据') : '查看验证记录（提交时无证据）'),
@@ -3706,12 +3901,16 @@ window.__ModuleLoader__.load({
           h('summary', {}, '历史交付（' + items.length + '）'),
           items.map((item, index) => {
             const version = submissionVersionOf(item);
+            const delegatedReceipt = delegatedReceiptOfSubmission(item);
+            const userReceipt = userReceiptOfSubmission(task, item);
             const hasDetails = item.summary || item.keyPoints || item.changes || item.risks || item.nextSteps || item.deliveryDisclosure;
             return h('article', { key: version ?? ('legacy-' + index), className: 'wh-result-card wh-delivery-history-entry' },
               h('div', { className: 'wh-sec-head' },
                 h('h4', { className: 'wh-sec-title' }, submissionVersionLabel(version)),
                 item.submittedAt ? h('span', { className: 'wh-muted' }, fmtDateTime(item.submittedAt)) : null,
               ),
+              delegatedReceipt ? h(DelegatedReviewReceipt, { receipt: delegatedReceipt, submission: item })
+                : userReceipt ? h(AcceptanceReceipt, { historicalReceipt: userReceipt }) : null,
               hasDetails ? h(ResultFields, { result: item, task, historical: true }) : null,
               item.tests || asArray(item.lateEvidence).length ? h('button', {
                 type: 'button', className: 'wh-btn xs linklike', onClick: () => focusTaskSection('wh-task-delivery-evidence'),
@@ -3897,6 +4096,39 @@ window.__ModuleLoader__.load({
     function StaleSubmissionDialog({ taskId, onClose }) {
       return h(ConfirmDialog, { title: '提交已变化 · ' + taskId, cancelLabel: '返回核对', confirmDisabled: true, onClose },
         h('p', { className: 'wh-form-err', role: 'status' }, '请返回查看当前提交，再发起这项操作。'));
+    }
+
+    function DelegatedForceManualDialog({ task, workspaceId, snapshot, busy, onForceManual, onClose }) {
+      const current = delegatedManualSnapshot(task, workspaceId);
+      const stale = !current || current.workspaceId !== snapshot.workspaceId || current.taskId !== snapshot.taskId
+        || current.status !== snapshot.status || current.submissionVersion !== snapshot.submissionVersion;
+      const [failure, setFailure] = React.useState('');
+      const sending = React.useRef(false);
+      const disabled = stale || !!failure || busy;
+      return h(ConfirmDialog, { title: '转人工验收 · ' + snapshot.taskId, confirmLabel: '确认转人工验收', cancelLabel: '取消',
+        focusFallback: 'wh-task-delivery', confirmDisabled: disabled,
+        onClose: () => { if (!sending.current) onClose(); },
+        onConfirm: async () => {
+          if (disabled || sending.current) return false;
+          sending.current = true;
+          try {
+            return !!(await onForceManual(snapshot.workspaceId, {
+              id: snapshot.taskId, expected_submission_version: snapshot.submissionVersion, confirm: true,
+            }));
+          } catch (e) {
+            setFailure(e.status === 409 ? '在途评审或稿次已变化，请返回核对。'
+              : [401, 403].includes(e.status) ? '只有宿主所有者可以转人工。' : '未能确认转人工结果。请返回刷新，不要重复提交。');
+            return false;
+          } finally {
+            sending.current = false;
+          }
+        },
+      },
+        failure || stale ? h('p', { className: 'wh-form-err', role: 'status' }, failure || '任务或稿次已变化，请返回核对。') : null,
+        !stale ? h('p', { className: 'wh-dialog-text wh-delegated-copy' }, '任务「' + task.title + '」将退出独立评审'
+          + (snapshot.status === 'review' ? '（' + submissionVersionLabel(snapshot.submissionVersion) + '）' : '')
+          + '。保留已有记录，不会确认人工步骤或验收。') : null,
+      );
     }
 
     function formatArtifactSize(bytes) {
@@ -4267,6 +4499,7 @@ window.__ModuleLoader__.load({
       const [size, setSize] = React.useState(isEdit ? (task.size || '') : (pf.size || ''));
       const [moduleId, setModuleId] = React.useState(isEdit ? (task.moduleId || '') : (pf.module_id || ''));
       const [requirementId, setRequirementId] = React.useState(isEdit ? (task.requirementId || '') : (pf.requirement_id || ''));
+      const [delegatedReview, setDelegatedReview] = React.useState(false);
       const [tagsText, setTagsText] = React.useState(isEdit ? tagsToText(task.tags) : (pf.tags ? tagsToText(pf.tags) : ''));
       const [checklistText, setChecklistText] = React.useState('');
       const [working, setWorking] = React.useState(false);
@@ -4279,6 +4512,8 @@ window.__ModuleLoader__.load({
         return r.status === 'confirmed' || r.status === 'active';
       });
       const moduleOptions = asArray(modules).filter((m) => !m.archivedAt || m.id === moduleId);
+      const canDeclareDelegatedReview = delegatedTaskDeclarationAvailable(mode, type, requirementId);
+      const changeDeliveryScope = (setter) => (e) => { setDelegatedReview(false); setter(e.target.value); };
 
       const submit = async () => {
         if (workingRef.current) return;
@@ -4299,6 +4534,7 @@ window.__ModuleLoader__.load({
         };
         if (isEdit) payload.id = task.id;
         else {
+          if (canDeclareDelegatedReview && delegatedReview) payload.delegated_review = true;
           payload.checklist = splitLines(checklistText);
           const origin = getHubOriginSessionId();
           if (origin) payload.source_session_id = origin;
@@ -4335,9 +4571,9 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'wh-form-grid' },
-          h(Field, { label: '标题', required: true, className: 'span2' }, h('input', { className: 'wh-input', value: title, placeholder: '一句话说明要完成什么', onChange: (e) => setTitle(e.target.value), 'data-autofocus': true })),
+          h(Field, { label: '标题', required: true, className: 'span2' }, h('input', { className: 'wh-input', value: title, placeholder: '一句话说明要完成什么', onChange: changeDeliveryScope(setTitle), 'data-autofocus': true })),
           h(Field, { label: '类型', hint: '节点：' + (TYPE_NODES[type] || '') },
-            h('select', { className: 'wh-input', value: type, onChange: (e) => setType(e.target.value) },
+            h('select', { className: 'wh-input', value: type, onChange: changeDeliveryScope(setType) },
               TASK_TYPE_KEYS.map((k) => h('option', { key: k, value: k }, TASK_TYPES[k].label)),
             ),
           ),
@@ -4355,13 +4591,13 @@ window.__ModuleLoader__.load({
             ),
           ),
           h(Field, { label: '模块', hint: moduleOptions.length === 0 ? '尚未配置模块' : '可选' },
-            h('select', { className: 'wh-input', value: moduleId, onChange: (e) => setModuleId(e.target.value), disabled: moduleOptions.length === 0 },
+            h('select', { className: 'wh-input', value: moduleId, onChange: changeDeliveryScope(setModuleId), disabled: moduleOptions.length === 0 },
               h('option', { value: '' }, moduleOptions.length === 0 ? '未配置模块' : '不指定模块'),
               moduleOptions.map((m) => h('option', { key: m.id, value: m.id }, m.name + (m.archivedAt ? '（已归档）' : ''))),
             ),
           ),
           h(Field, { label: '关联需求', hint: '只能选择已确认或进行中的需求；草案需求需先确认。' },
-            h('select', { className: 'wh-input', value: requirementId, onChange: (e) => setRequirementId(e.target.value) },
+            h('select', { className: 'wh-input', value: requirementId, onChange: changeDeliveryScope(setRequirementId) },
               h('option', { value: '' }, '不关联需求'),
               requirements.map((r) => h('option', { key: r.id, value: r.id }, r.id + ' · ' + r.title + ((REQ_STATUS[r.status] || {}).label ? '（' + REQ_STATUS[r.status].label + '）' : ''))),
             ),
@@ -4370,11 +4606,18 @@ window.__ModuleLoader__.load({
             h('input', { className: 'wh-input', value: tagsText, placeholder: '前端, 体验', onChange: (e) => setTagsText(e.target.value) }),
           ),
           h(Field, { label: '目标 / 描述', hint: DESCRIPTION_HINT, className: 'span2' },
-            h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: description, placeholder: '背景、目标或复现步骤（可选）', onChange: (e) => setDescription(e.target.value) }),
+            h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: description, placeholder: '背景、目标或复现步骤（可选）', onChange: changeDeliveryScope(setDescription) }),
           ),
           h(Field, { label: '验收标准', hint: '每行一条；列表里会逐条展示', className: 'span2' },
-            h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: acceptance, placeholder: '例如：\n列表可按需求分组\n验收通过后结果归集到需求', onChange: (e) => setAcceptance(e.target.value) }),
+            h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: acceptance, placeholder: '例如：\n列表可按需求分组\n验收通过后结果归集到需求', onChange: changeDeliveryScope(setAcceptance) }),
           ),
+          canDeclareDelegatedReview ? h('div', { className: 'span2 wh-form-note wh-delegated-copy' },
+            h('label', { className: 'wh-checkline' }, h('input', { type: 'checkbox', checked: delegatedReview, disabled: working,
+              'aria-describedby': 'wh-task-delegated-declaration-hint', onChange: (e) => setDelegatedReview(e.target.checked) }),
+              h('span', {}, '本任务只交付可在提交里直接核对的文档或调研结果')),
+            h('p', { id: 'wh-task-delegated-declaration-hint', className: 'wh-field-hint' },
+              '这只是交付声明，不授予委托评审权限。只有符合工作区规则的新任务可参加；涉及发布、外部产物或人工验收步骤的任务走人工。'),
+          ) : null,
           isEdit
             ? null
             : h(Field, { label: '检查项（可选）', hint: '每行一条；检查项是任务内的子任务，不独立派发、不单独建 worktree。', className: 'span2' },
@@ -5197,7 +5440,75 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function SettingsModal({ data, act, onClose }) {
+    const DELEGATED_MANUAL_EXCEPTIONS = '有人工步骤、外部产物、双方确认、发布、权限、安全或隐私、真实数据操作、未定体验或风险，以及并入或共享资源的任务仍走人工。';
+
+    function DelegatedPolicyFields({ draft, requirements, reviewers, reviewerListKnown, update }) {
+      const choose = (key, id, checked) => update((current) => ({ ...current,
+        [key]: checked ? [...new Set([...current[key], id])] : current[key].filter((value) => value !== id) }));
+      const options = (title, key, items, empty) => {
+        const known = new Set(items.map(({ id }) => id));
+        const rows = items.concat(draft[key].filter((id) => !known.has(id)).map((id) => ({ id, label: id + '（已不可选，请移除）' })));
+        return h('fieldset', { className: 'wh-delegated-group' }, h('legend', { className: 'wh-field-label' }, title),
+          rows.length ? h('div', { className: 'wh-delegated-options' }, rows.map(({ id, label }) =>
+            h('label', { key: id, className: 'wh-checkline' }, h('input', { type: 'checkbox', checked: draft[key].includes(id),
+              onChange: (e) => choose(key, id, e.target.checked) }), h('span', {}, label)))) : null,
+          empty ? h('div', { className: 'wh-field-hint' }, empty) : null,
+        );
+      };
+      const editRule = (index, key, value) => update((current) => ({ ...current,
+        hardRules: current.hardRules.map((rule, i) => i === index ? { ...rule, [key]: value } : rule) }));
+      return h(React.Fragment, null,
+        h('label', { className: 'wh-checkline' }, h('input', { type: 'checkbox', checked: draft.enabled,
+          onChange: (e) => { const enabled = e.target.checked; update((current) => ({ ...current, enabled })); } }), h('span', {}, '启用委托评审试点')),
+        draft.enabled ? h(React.Fragment, null,
+          options('需求范围（最多 16 个）', 'requirementIds', requirements, requirements.length ? '' : '本工作区没有已确认或进行中的需求。'),
+          options('任务类型', 'types', DELEGATED_TASK_TYPES.map((id) => ({ id, label: TASK_TYPES[id].label }))),
+          options('评审会话（可留空，最多 24 个）', 'reviewerSessionIds', reviewers, reviewerListKnown
+            ? '未选评审人或无人符合该任务的独立性要求时，只排队。'
+            : '暂无法核对本工作区的评审会话。可重读规则，或留空，仅排队。'),
+          h('fieldset', { className: 'wh-delegated-group wh-delegated-policy' }, h('legend', { className: 'wh-field-label' }, '项目必过项（1–12 条）'),
+            draft.hardRules.map((rule, index) => h('fieldset', { key: index, className: 'wh-delegated-group wh-delegated-policy' },
+              h('legend', { className: 'wh-field-label' }, '第 ' + (index + 1) + ' 项'),
+              h('label', { className: 'wh-field' }, h('span', { className: 'wh-field-label' }, '可观察的通过条件'),
+                h('textarea', { className: 'wh-input wh-textarea', rows: 2, maxLength: 500, value: rule.expect,
+                  onChange: (e) => editRule(index, 'expect', e.target.value) })),
+              h('label', { className: 'wh-field' }, h('span', { className: 'wh-field-label' }, '证据来源'),
+                h('select', { className: 'wh-input', value: rule.evidence, onChange: (e) => editRule(index, 'evidence', e.target.value) },
+                  Object.entries(DELEGATED_EVIDENCE_LABEL).map(([key, label]) => h('option', { key, value: key }, label)))),
+              h('div', {}, h('button', { type: 'button', className: 'wh-btn xs',
+                'aria-label': '移除第 ' + (index + 1) + ' 项',
+                onClick: () => update((current) => ({ ...current, hardRules: current.hardRules.filter((_, i) => i !== index) })) }, '移除此项')),
+            )),
+            h('div', {}, h('button', { type: 'button', className: 'wh-btn xs', disabled: draft.hardRules.length >= 12,
+              onClick: () => update((current) => ({ ...current, hardRules: [...current.hardRules, { expect: '', evidence: 'summary' }] })) }, '添加必过项')),
+          ),
+          h('p', { className: 'wh-form-note' }, DELEGATED_MANUAL_EXCEPTIONS),
+        ) : null,
+      );
+    }
+
+    function DelegatedPolicyConfirmation({ snapshot }) {
+      const { payload, requirements, reviewers } = snapshot;
+      const choices = (label, rows, fallback) => h('div', { className: 'wh-confirm-fact' },
+        h('b', {}, label), rows.length ? h('ul', { className: 'wh-readable-lines' }, rows.map(({ id, label }) => h('li', { key: id }, label))) : h('div', {}, fallback));
+      return payload.enabled ? h('div', { className: 'wh-confirm-facts' },
+        choices('需求范围', requirements),
+        ...requirements.filter((req) => req.description || req.acceptance).map((req) => h('details', { key: req.id, className: 'wh-delegated-copy' },
+          h('summary', {}, '查看 ' + req.label + ' 的范围说明'),
+          req.description ? h('div', {}, '需求说明：', h(ReadableLines, { text: req.description })) : null,
+          req.acceptance ? h('div', {}, '验收标准：', h(ReadableLines, { text: req.acceptance })) : null)),
+        h('div', { className: 'wh-confirm-fact' }, h('b', {}, '任务类型：'), payload.types.map((id) => TASK_TYPES[id].label).join('、')),
+        choices('评审会话', reviewers, '未选择评审会话。'),
+        h('div', { className: 'wh-confirm-fact' }, h('b', {}, '项目必过项'),
+          h('ol', { className: 'wh-readable-lines' }, payload.hard_rules.map(({ expect, evidence }, index) =>
+            h('li', { key: index, className: 'wh-delegated-copy' }, expect, '（', DELEGATED_EVIDENCE_LABEL[evidence], '）')))),
+        h('p', { className: 'wh-form-note' }, '仅适用于保存后创建且符合规则的新任务。无人可接单时只排队，不新建评审会话。'),
+        h('p', { className: 'wh-form-note' }, DELEGATED_MANUAL_EXCEPTIONS),
+        h('p', { className: 'wh-form-note' }, '保存新版本会使旧规则下尚未归集的任务转人工；已归集的回执保留。'),
+      ) : h('p', { className: 'wh-form-note' }, '停用后，新任务不进入试点。在途委托转人工，已归集的独立评审回执保留。');
+    }
+
+    function SettingsModal({ data, act, onClose, onPolicySaved }) {
       const settings = (data && data.settings) || {};
       const storage = (data && data.storage) || null;
       const [autoCleanup, setAutoCleanup] = React.useState(settings.autoCleanup !== false);
@@ -5208,6 +5519,120 @@ window.__ModuleLoader__.load({
       const [exportInfo, setExportInfo] = React.useState(null);
       const [storageBusy, setStorageBusy] = React.useState('');
       const workingRef = React.useRef(false);
+      const workspaceId = React.useRef(data?.workspaceId || '').current;
+      const [pilot, setPilot] = React.useState(null);
+      const [confirmation, setConfirmation] = React.useState(null);
+      const readRef = React.useRef(null);
+      const mounted = React.useRef(true);
+      const pilotHeading = React.useRef(null);
+      const pilotEntry = React.useRef(null);
+      const pilotError = React.useRef(null);
+      const pilotWasOpen = React.useRef(false);
+      const inScope = !!workspaceId && workspaceId === data?.workspaceId;
+      const pilotPhase = confirmation ? 'confirm' : pilot?.status;
+      React.useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; readRef.current?.abort(); };
+      }, []);
+      React.useEffect(() => {
+        if (pilotPhase) { pilotWasOpen.current = true; pilotHeading.current?.focus(); }
+        else if (pilotWasOpen.current) { pilotWasOpen.current = false; pilotEntry.current?.focus(); }
+      }, [pilotPhase]);
+      React.useEffect(() => { if (pilot?.error) pilotError.current?.focus(); }, [pilot?.error]);
+      const requirements = asArray(inScope ? data.state?.requirements : null)
+        .filter((req) => req?.id && !req.archivedAt && ['confirmed', 'active'].includes(req.status))
+        .map((req) => {
+          const scope = JSON.stringify([req.title, req.description, req.acceptance, req.moduleId, req.status]);
+          const reference = asArray(pilot?.requirementScopes).find((item) => item.id === req.id && item.scope === scope);
+          return { id: req.id, label: req.title ? req.id + ' · ' + req.title : req.id, scope,
+            description: req.description, acceptance: req.acceptance, token: reference?.token };
+        });
+      const sessions = new Map(asArray(inScope ? data.sessions : null).filter(Boolean).map((session) => [session.id, session]));
+      const reviewers = asArray(pilot?.reviewerIds).map((id) => ({ id,
+        label: sessions.get(id)?.title ? sessions.get(id).title + ' · ' + id : '会话 ' + id }));
+      const loadPolicy = async (notice = '') => {
+        if (!inScope) return;
+        readRef.current?.abort();
+        const controller = new AbortController();
+        readRef.current = controller;
+        setConfirmation(null);
+        setPilot({ status: 'loading', notice });
+        try {
+          const data = await delegatedReviewRequest(workspaceId, 'policy', {}, controller.signal);
+          if (!isDelegatedPolicy(data.policy)) throw new Error('未收到可核对的规则。');
+          if (controller.signal.aborted || !mounted.current) return;
+          const reviewerListKnown = Array.isArray(data.eligibleReviewerIds);
+          setPilot({ status: 'ready', policy: data.policy, draft: data.policy, notice, reviewerListKnown,
+            requirementScopes: asArray(data.requirementScopes).filter((item) => typeof item?.id === 'string'
+              && typeof item.scope === 'string' && typeof item.token === 'string' && /^[0-9a-f]{64}$/.test(item.token)),
+            reviewerIds: [...new Set(asArray(data.eligibleReviewerIds).filter((id) => typeof id === 'string' && id))] });
+        } catch (e) {
+          if (controller.signal.aborted || !mounted.current) return;
+          setPilot({ status: [401, 403].includes(e.status) ? 'denied' : 'readError', notice });
+        }
+      };
+      const backToSettings = () => {
+        if (workingRef.current) return;
+        readRef.current?.abort();
+        setConfirmation(null);
+        setPilot(null);
+      };
+      const close = () => { if (!workingRef.current) onClose(); };
+      const updateDraft = (edit) => setPilot((current) => ({ ...current, draft: edit(current.draft), error: '' }));
+      const checkPolicy = () => {
+        if (workingRef.current || !inScope || pilot?.status !== 'ready' || confirmation) return;
+        const error = delegatedPolicyError(pilot.draft, new Set(requirements.map(({ id }) => id)), new Set(reviewers.map(({ id }) => id)));
+        if (error) { setPilot((current) => ({ ...current, error })); return; }
+        const resolve = (ids, choices) => asArray(ids).map((id) => choices.find((item) => item.id === id));
+        const reviewed = pilot.draft.enabled ? resolve(pilot.draft.requirementIds, requirements) : [];
+        if (reviewed.some((item) => !item?.token)) {
+          setPilot((current) => ({ ...current, error: '无法核对所选需求的范围版本。请刷新任务中心并重读规则。' }));
+          return;
+        }
+        const payload = delegatedPolicyPayload(pilot.draft, reviewed);
+        setPilot((current) => ({ ...current, error: '' }));
+        setConfirmation({ workspaceId, payload, requirements: reviewed, reviewers: resolve(payload.reviewer_session_ids, reviewers) });
+      };
+      const savePolicy = async () => {
+        if (!confirmation || !inScope || confirmation.workspaceId !== workspaceId || workingRef.current) return;
+        const { payload } = confirmation;
+        if (payload.expected_version !== pilot?.policy?.version
+          || confirmation.requirements.some((item) => !requirements.some(({ id, scope, token }) => id === item.id && scope === item.scope && token === item.token))) {
+          setConfirmation(null);
+          setPilot((current) => ({ ...current, error: '所选需求范围已变化。请核对后重新确认。' }));
+          return;
+        }
+        workingRef.current = true;
+        setWorking(true);
+        try {
+          let result;
+          try {
+            result = await delegatedReviewRequest(workspaceId, 'set_policy', payload);
+          } catch (e) {
+            if (!mounted.current) return;
+            setConfirmation(null);
+            if (e.status === 409) await loadPolicy('规则或所选范围已变化，请核对最新规则后再次确认。');
+            else if ([401, 403].includes(e.status)) setPilot({ status: 'denied' });
+            else if (e.status === 400) setPilot((current) => ({ ...current, error: errText(e) }));
+            else setPilot({ status: 'readError', notice: '未能确认保存结果。请先重读规则，不要重复保存。' });
+            return;
+          }
+          if (!mounted.current) return;
+          setConfirmation(null);
+          const valid = isDelegatedPolicy(result.policy);
+          if (valid) setPilot((current) => ({ ...current, policy: result.policy, draft: result.policy, notice: '规则已保存。', error: '' }));
+          else setPilot({ status: 'readError', notice: '规则已保存，但未收到新版本。请重读规则，不要重复保存。' });
+          if (onPolicySaved) {
+            let refreshed;
+            try { refreshed = await onPolicySaved(workspaceId); } catch (e) { /* The write has already committed. */ }
+            if (mounted.current && !refreshed) setPilot((current) => ({ ...current,
+              notice: current.notice + ' 任务状态刷新失败，请稍后刷新，不要重复保存。' }));
+          }
+        } finally {
+          workingRef.current = false;
+          if (mounted.current) setWorking(false);
+        }
+      };
       const submit = async () => {
         if (workingRef.current) return;
         workingRef.current = true;
@@ -5245,11 +5670,45 @@ window.__ModuleLoader__.load({
           setStorageBusy('');
         }
       };
+      if (pilot) {
+        const saved = pilot.policy;
+        const heading = confirmation ? '核对试点规则变更' : '当前规则';
+        return h(Dialog, {
+          title: '委托评审试点', subtitle: '工作区：' + (inScope && data.workspace?.title ? data.workspace.title + ' · ' : '') + workspaceId,
+          width: 600, onClose: close,
+          footer: confirmation ? [
+            h('button', { key: 'cancel-confirm', type: 'button', className: 'wh-btn', disabled: working, onClick: () => setConfirmation(null) }, '取消确认'),
+            h('button', { key: 'save-pilot', type: 'button', className: 'wh-btn primary', disabled: working || !inScope, onClick: savePolicy },
+              working ? '保存中…' : confirmation.payload.enabled ? '确认启用' : '确认停用'),
+          ] : [
+            h('button', { key: 'back', type: 'button', className: 'wh-btn', disabled: working, onClick: backToSettings }, '返回设置'),
+            pilot.status === 'ready' ? h('button', { key: 'preview', type: 'button', className: 'wh-btn primary', disabled: working || !inScope, onClick: checkPolicy }, '检查规则变更')
+              : pilot.status === 'readError' ? h('button', { key: 'retry', type: 'button', className: 'wh-btn primary', disabled: working || !inScope, onClick: () => loadPolicy() }, '重读规则') : null,
+          ],
+        }, h('div', { className: 'wh-delegated-policy' },
+          h('h3', { className: 'wh-sec-title wh-delegated-focus', tabIndex: -1, ref: pilotHeading }, heading),
+          pilot.notice ? h('p', { className: 'wh-form-note', role: 'status' }, pilot.notice) : null,
+          !inScope ? h('p', { className: 'wh-form-err', role: 'alert' }, '工作区已变化，请关闭后重新打开。')
+            : confirmation ? h(DelegatedPolicyConfirmation, { snapshot: confirmation })
+              : pilot.status === 'loading' ? h('p', { className: 'wh-form-note', role: 'status' }, '正在读取规则…')
+                : pilot.status === 'denied' ? h('p', { className: 'wh-form-err', role: 'alert' }, '只有工作区的宿主所有者可以读取或修改此规则。')
+                  : pilot.status === 'readError' ? h('p', { className: 'wh-form-err', role: 'alert' }, '无法读取规则，当前启用状态未知。')
+                    : h(React.Fragment, null,
+                      h('p', { className: 'wh-form-note' }, saved.enabled ? '已启用 · 第 ' + saved.version + ' 版'
+                        : saved.version ? '已停用 · 第 ' + saved.version + ' 版' : '未启用（默认）',
+                        saved.updatedAt ? ' · 更新于 ' + fmtDateTime(saved.updatedAt) : ''),
+                      h('div', {}, h('button', { type: 'button', className: 'wh-btn xs', disabled: working,
+                        onClick: () => loadPolicy() }, pilot.draft === saved ? '重读规则' : '放弃修改并重读规则')),
+                      pilot.error ? h('p', { className: 'wh-form-err', role: 'alert', ref: pilotError, tabIndex: -1 }, pilot.error) : null,
+                      h(DelegatedPolicyFields, { draft: pilot.draft, requirements, reviewers, reviewerListKnown: pilot.reviewerListKnown, update: updateDraft }),
+                    ),
+        ));
+      }
       return h(
         Dialog,
         {
           title: '任务中心设置',
-          onClose,
+          onClose: close,
           width: 500,
           footer: [
             h('button', { key: 'cancel', type: 'button', className: 'wh-btn', onClick: onClose, disabled: working }, '取消'),
@@ -5270,6 +5729,11 @@ window.__ModuleLoader__.load({
           h('span', {}, h('b', { style: { fontWeight: 600 } }, '关闭后自动清理安全项'), h('div', { className: 'wh-field-hint', style: { marginTop: '2px' } }, '任务验收通过或需求关闭时，自动清理安全的 worktree（已合并且工作区干净，保留分支与提交）并归档任务专属会话。不满足条件的项只提示、不删除。关闭后改为保留提示与手动「清理安全项」。')),
         ),
         h('div', { className: 'wh-form-note' }, '任务中心不会删除会话、任务、需求或记忆；归档与清理均可恢复或保留回查。'),
+        h('div', { className: 'wh-field' },
+          h('div', { className: 'wh-field-hint' }, '仅为符合工作区规则的新建低风险任务开放。'),
+          h('div', {}, h('button', { type: 'button', className: 'wh-btn sm', ref: pilotEntry,
+            disabled: working || !inScope, onClick: () => loadPolicy() }, '委托评审试点…')),
+        ),
         h('div', { className: 'wh-form-note', style: { marginTop: '10px' } },
           '持久化：SQLite',
           storage && storage.file ? h('span', { style: { wordBreak: 'break-all' } }, ' · ' + storage.file) : null,
@@ -5411,7 +5875,7 @@ window.__ModuleLoader__.load({
     }
 
     function TaskDetail(props) {
-      const { task, workspaceId, state, modules, sessions, agentStatus, act, busy, narrow, openReq, openMemory, openMemoryTab, openSession, openTask, focusRequest } = props;
+      const { task, workspaceId, state, modules, sessions, agentStatus, act, busy, narrow, openReq, openMemory, openMemoryTab, openSession, openTask, focusRequest, onForceManual } = props;
       const [dlg, setDlg] = React.useState(null);
       const [newItem, setNewItem] = React.useState('');
       const [noteDraft, setNoteDraft] = React.useState('');
@@ -5450,6 +5914,7 @@ window.__ModuleLoader__.load({
             if (target && target.focus) target.focus();
             return;
           }
+          if (request.target === 'delivery') { focusTaskSection('wh-task-delivery'); return; }
           if (request.target === 'collab') {
             const section = document.getElementById('wh-task-notes');
             if (!section) return;
@@ -5481,6 +5946,8 @@ window.__ModuleLoader__.load({
       const acceptanceEditable = !task.archivedAt && !['review', 'done'].includes(task.status);
       const canReview = task.status === 'review' && !task.archivedAt;
       const currentResult = currentSubmissionOf(task);
+      const delegatedStatus = delegatedReviewPresentation(task);
+      const manualSnapshot = onForceManual && delegatedManualSnapshot(task, workspaceId);
       const canSupplementEvidence = !task.archivedAt && !!currentResult;
       const ex = task.executor || null;
       const execSessionId = ex && ex.sessionId ? ex.sessionId : null;
@@ -5548,7 +6015,8 @@ window.__ModuleLoader__.load({
         );
       };
 
-      const sections = [h(TaskDeliverySection, { key: 'delivery', task, workspaceId, busy })];
+      const sections = [h(TaskDeliverySection, { key: 'delivery', task, workspaceId, busy,
+        onForceManual: manualSnapshot ? () => setDlg({ type: 'force-manual', snapshot: manualSnapshot }) : undefined })];
       sections.push(h('section', { key: 'desc', className: 'wh-sec' },
         h('h3', { className: 'wh-sec-title' }, '目标 / 描述'),
         task.description
@@ -6166,7 +6634,7 @@ window.__ModuleLoader__.load({
         addAction('报告回归…', () => setDlg({ type: 'regression' }));
         addAction('归档', () => setDlg({ type: 'archive' }), { primary: true });
         addAction('重新打开…', () => setDlg({ type: 'reopen' }));
-        if (hasResources) addAction('清理安全项', () => setDlg({ type: 'cleanup' }));
+        if (hasResources && !currentDelegatedReviewReceiptOf(task)) addAction('清理安全项', () => setDlg({ type: 'cleanup' }));
       } else if (task.status === 'failed') {
         addAction('重试', () => act('task.retry', { id: task.id }, '已重试任务'), { primary: true });
         addAction('改派…', () => setDlg({ type: 'assign' }));
@@ -6181,7 +6649,9 @@ window.__ModuleLoader__.load({
 
       let dialog = null;
       const boundMutation = dlg && ['late-evidence', 'withdraw', 'return'].includes(dlg.type);
-      if (boundMutation && !observedSubmissionMatches(task, workspaceId, dlg)) {
+      if (dlg?.type === 'force-manual') {
+        dialog = h(DelegatedForceManualDialog, { task, workspaceId, snapshot: dlg.snapshot, busy, onForceManual, onClose: closeDlg });
+      } else if (boundMutation && !observedSubmissionMatches(task, workspaceId, dlg)) {
         dialog = h(StaleSubmissionDialog, { taskId: dlg.taskId, onClose: closeDlg });
       } else if (dlg && (!task.archivedAt || dlg.type === 'accept')) {
         if (dlg.type === 'edit') {
@@ -6366,7 +6836,7 @@ window.__ModuleLoader__.load({
             ),
             h('div', { className: 'wh-d-title-row' },
               h('span', { className: 'wh-d-title' }, task.title),
-              h(StatusText, { map: TASK_STATUS, value: task.status }),
+              h(TaskStatusText, { task }),
               h('span', { className: 'wh-d-chips' },
                 h(TypeTag, { type: task.type }),
                 h(PriorityTag, { value: task.priority }),
@@ -6457,7 +6927,9 @@ window.__ModuleLoader__.load({
             })()
           : null,
         h('div', { className: 'wh-detail-foot' },
-          h('div', { className: 'wh-foot-hint' }, task.archivedAt ? '已归档任务只读；恢复后可继续流转。' : (TASK_HINTS[task.status] || '')),
+          h('div', { className: 'wh-foot-hint' }, task.archivedAt ? '已归档任务只读；恢复后可继续流转。'
+            : DELEGATED_PENDING_STATES.has(delegatedStatus?.state) ? '独立评审与用户验收是不同流程。你也可以亲自验收。'
+              : (TASK_HINTS[task.status] || '')),
           h('div', { className: 'wh-foot-actions' }, actions),
         ),
       );
@@ -6494,7 +6966,7 @@ window.__ModuleLoader__.load({
     }
 
     function TasksView(props) {
-      const { workspaceId, state, modules, sessions, agentStatus, moduleFilter, query, selectedTaskId, onSelectTask, act, busy, openReq, openMemory, openMemoryTab, openSession, clearQuery, focusRequest } = props;
+      const { workspaceId, state, modules, sessions, agentStatus, moduleFilter, query, selectedTaskId, onSelectTask, act, busy, openReq, openMemory, openMemoryTab, openSession, clearQuery, focusRequest, onForceManual } = props;
       const [taskView, setTaskView] = React.useState('tree');
       const [statusFilter, setStatusFilter] = React.useState('all');
       const [typeFilter, setTypeFilter] = React.useState('all');
@@ -6586,7 +7058,6 @@ window.__ModuleLoader__.load({
       const toggleGroup = (key) => setCollapsedGroups((prev) => { const next = Object.assign({}, prev); if (next[key]) delete next[key]; else next[key] = true; return next; });
 
       const renderTaskRow = (t) => {
-        const ts = TASK_STATUS[t.status] || TASK_STATUS.unclaimed;
         const ex = t.executor || null;
         const sessStatus = ex && ex.sessionId ? sessionStatusOf(sessions, agentStatus, ex.sessionId) : null;
         const ss = sessStatus ? SESSION_STATUS[sessStatus] : null;
@@ -6619,7 +7090,7 @@ window.__ModuleLoader__.load({
             t.status === 'unclaimed' && !t.archivedAt ? h('span', { className: 'wh-claim-pill' }, '待认领') : null,
             h('span', { className: 'wh-t-title', title: t.title }, t.title),
             t.archivedAt ? h('span', { className: 'wh-status is-muted' }, '已归档') : null,
-            h('span', { className: 'wh-status ' + (TONE_CLASS[ts.tone] || 'is-muted') }, ts.label),
+            h(TaskStatusText, { task: t }),
           ),
           h('div', { className: 'wh-trow-l2' },
             h(TypeTag, { type: t.type }),
@@ -6630,6 +7101,7 @@ window.__ModuleLoader__.load({
             accSteps.length ? h('span', { className: 'wh-acc-mini' + (accDone === accSteps.length ? ' ok' : ''), title: '验收步骤 ' + accDone + ' / ' + accSteps.length + ' 已确认' }, h('span', {}, '验收 '), h('b', {}, accDone + '/' + accSteps.length)) : null,
             h('span', { className: 'wh-trow-time' }, fmtDateTime(t.updatedAt)),
           ),
+          h(DelegatedReviewDetails, { task: t }),
           showFlow ? h('div', {
             className: 'wh-trow-l3' + (flowInfo.stalled ? ' stalled' : ''),
             title: '下一步：' + taskFlowNextText(flowInfo) + ' · 最近推进：' + taskFlowIdleText(flowInfo),
@@ -6760,7 +7232,7 @@ window.__ModuleLoader__.load({
       const detailProps = {
         task: selectedTask, workspaceId, state, modules, sessions, agentStatus, act, busy,
         openReq, openMemory, openMemoryTab, openSession, openTask: onSelectTask,
-        focusRequest,
+        focusRequest, onForceManual,
       };
 
       let bulkDialogNode = null;
@@ -6808,7 +7280,6 @@ window.__ModuleLoader__.load({
         const renderCard = (t) => {
           const ex = t.executor || null;
           const branch = t.worktree && t.worktree.branch;
-          const stc = TASK_STATUS[t.status] || TASK_STATUS.unclaimed;
           const flowInfo = taskFlowInfo(t);
           const showFlow = !!flowInfo && taskFlowActiveForHint(t);
           const execTone = t.attachedToTaskId ? 'amber' : (ex && ex.kind === 'subagent' ? 'purple' : 'accent');
@@ -6833,9 +7304,10 @@ window.__ModuleLoader__.load({
               h(TypeTag, { type: t.type }),
               h('span', { className: 'wh-t-id' }, t.id),
               t.archivedAt ? h('span', { className: 'wh-status is-muted' }, '已归档') : null,
-              h('span', { className: 'wh-status ' + (TONE_CLASS[stc.tone] || 'is-muted'), style: { marginLeft: 'auto' } }, stc.label),
+              h(TaskStatusText, { task: t }),
             ),
             h('div', { className: 'wh-bcard-title' }, t.title),
+            h(DelegatedReviewDetails, { task: t }),
             h('div', { className: 'wh-bcard-meta' },
               h(PriorityTag, { value: t.priority }),
               t.moduleId ? h(ModuleTag, { id: t.moduleId, modules }) : null,
@@ -9921,6 +10393,7 @@ window.__ModuleLoader__.load({
       const [reloadKey, setReloadKey] = React.useState(0);
       const [busy, setBusy] = React.useState(false);
       const busyRef = React.useRef(false);
+      const delegatedViewEpoch = React.useRef(0);
       const [tab, setTab] = React.useState('tasks');
       const [moduleFilter, setModuleFilter] = React.useState('all');
       const [memView, setMemView] = React.useState('list');
@@ -9983,14 +10456,15 @@ window.__ModuleLoader__.load({
         setLoadError('');
         setLoading(true);
         const tick = async () => {
+          const epoch = delegatedViewEpoch.current;
           try {
             const res = await fetchJson(ROUTE + '/state?workspaceId=' + encodeURIComponent(workspaceId));
-            if (!alive) return;
+            if (!alive || wsIdRef.current !== workspaceId || delegatedViewEpoch.current !== epoch) return;
             setData(res);
             if (Array.isArray(res.allWorkspaces)) setAllWorkspaces(res.allWorkspaces);
             setLoadError('');
           } catch (e) {
-            if (!alive) return;
+            if (!alive || wsIdRef.current !== workspaceId || delegatedViewEpoch.current !== epoch) return;
             setLoadError(errText(e));
           } finally {
             if (alive) setLoading(false);
@@ -10013,7 +10487,8 @@ window.__ModuleLoader__.load({
       const changeWorkspace = (id) => {
         if (!id || id === wsIdRef.current) return;
         try { localStorage.setItem(WS_STORAGE_KEY, id); } catch (e) { /* ignore */ }
-        setWorkspaceId(String(id));
+        wsIdRef.current = String(id);
+        setWorkspaceId(wsIdRef.current);
         setData(null);
         setLoadError('');
         setLoading(true);
@@ -10092,22 +10567,52 @@ window.__ModuleLoader__.load({
         }
       }, [showToast]);
 
-      const refreshWorkspace = React.useCallback(async () => {
+      const refreshWorkspace = React.useCallback(async (expectedWorkspaceId, quiet = false) => {
         const wsId = wsIdRef.current;
-        if (!wsId) return null;
+        if (!wsId || (expectedWorkspaceId && wsId !== expectedWorkspaceId)) return null;
+        const epoch = delegatedViewEpoch.current;
         try {
           const res = await fetchJson(ROUTE + '/state?workspaceId=' + encodeURIComponent(wsId));
-          if (wsIdRef.current !== wsId) return null;
+          if (wsIdRef.current !== wsId || delegatedViewEpoch.current !== epoch || res?.workspaceId !== wsId) return null;
           setData(res);
           if (Array.isArray(res && res.allWorkspaces)) setAllWorkspaces(res.allWorkspaces);
           setLoadError('');
           refreshHubBadge();
           return res;
         } catch (e) {
-          showToast(errText(e), true);
+          if (!quiet && wsIdRef.current === wsId) showToast(errText(e), true);
           return null;
         }
       }, [showToast]);
+      const refreshDelegatedView = (targetWorkspaceId) => {
+        if (wsIdRef.current !== targetWorkspaceId) return null;
+        delegatedViewEpoch.current += 1; // Ignore workspace reads started before the committed change.
+        return refreshWorkspace(targetWorkspaceId, true);
+      };
+      const forceManual = async (targetWorkspaceId, payload) => {
+        if (wsIdRef.current !== targetWorkspaceId || busyRef.current) return false;
+        busyRef.current = true;
+        setBusy(true);
+        try {
+          let result;
+          try {
+            result = await delegatedReviewRequest(targetWorkspaceId, 'force_manual', payload);
+          } catch (e) {
+            if (e.status === 409) await refreshWorkspace(targetWorkspaceId, true);
+            throw e;
+          }
+          if (wsIdRef.current !== targetWorkspaceId) return true;
+          setData((previous) => applyDelegatedManualResponse(previous, result, targetWorkspaceId, payload));
+          refreshHubBadge();
+          const refreshed = await refreshDelegatedView(targetWorkspaceId);
+          if (wsIdRef.current === targetWorkspaceId) showToast(refreshed ? '已转人工验收。'
+            : '已转人工验收，但刷新失败。请稍后刷新，不要重复提交。', !refreshed);
+          return true;
+        } finally {
+          busyRef.current = false;
+          setBusy(false);
+        }
+      };
 
       const openTask = React.useCallback((id) => {
         if (!id) return;
@@ -10302,7 +10807,7 @@ window.__ModuleLoader__.load({
           return h('div', { className: 'wh-inbox-empty' },
             h('b', {}, '没有待处理事项'),
             '待处理已清空。',
-            h('div', { className: 'wh-inbox-empty-sub' }, '待回复的协同邀请、待确认的共享笔记、待验收结果、待确认记忆、阻塞或失败的任务与可收口需求，只会在仍需处理时出现在这里。'),
+            h('div', { className: 'wh-inbox-empty-sub' }, '待回复邀请、待确认笔记和记忆、待验收或独立评审的交付、阻塞或失败任务与可收口需求，只在仍需处理时显示。'),
           );
         }
         const byKind = {};
@@ -10318,13 +10823,14 @@ window.__ModuleLoader__.load({
             const key = inboxPendingKey(it);
             const objId = it.taskId || it.memoryId || it.requirementId || '';
             const active = selectedPendingKey === key;
+            const info = ['review', 'delegated-review'].includes(it.kind) ? inboxPendingPresentation(it, state) : null;
             return h('div', { key, className: 'wh-inbox-report wh-inbox-pending-card' + (active ? ' on' : '') },
               h('button', {
                 id: inboxPendingDomId(key), type: 'button', className: 'wh-inbox-card-main', 'aria-pressed': active,
                 onClick: () => selectPendingItem(it),
               },
                 h('div', { className: 'wh-inbox-report-top' },
-                  h(Chip, { tone: it.kind === 'candidate' || it.kind === 'closeable' || it.kind === 'blocked' ? 'amber' : it.kind === 'failed' ? 'red' : 'accent' }, it.label || INBOX_KIND_LABEL[kind] || '待处理'),
+                  h(Chip, { tone: info?.color || (it.kind === 'candidate' || it.kind === 'closeable' || it.kind === 'blocked' ? 'amber' : it.kind === 'failed' ? 'red' : 'accent') }, info?.label || it.label || INBOX_KIND_LABEL[kind] || '待处理'),
                   objId ? h('span', { className: 'wh-inbox-mono-tag' }, objId) : null,
                 ),
                 h('div', { className: 'wh-inbox-report-title' }, it.title || '未命名'),
@@ -10353,7 +10859,7 @@ window.__ModuleLoader__.load({
           },
             h('div', { className: 'wh-inbox-report-top' },
               !message.readAt ? h('span', { className: 'wh-inbox-unread-dot', title: '未读' }) : null,
-              h(Chip, { tone: message.kind === 'requirement-complete' ? 'good' : message.kind === 'requirement-report' ? 'accent' : 'amber' }, kindLabel),
+              h(Chip, { tone: message.kind === 'requirement-complete' || isDelegatedReviewPassMessage(message) ? 'good' : message.kind === 'requirement-report' ? 'accent' : 'amber' }, kindLabel),
               h('span', { className: 'wh-inbox-readstate ' + (message.readAt ? 'read' : 'unread') }, message.readAt ? '已读' : '未读'),
               h('span', { style: { marginLeft: 'auto' } }, fmtDateTime(message.createdAt)),
             ),
@@ -10430,7 +10936,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wh-inbox-detail-head' },
             h('button', { type: 'button', className: 'wh-btn xs wh-inbox-mobile-back', onClick: backToInboxList }, '← 返回汇报列表'),
             h('div', { className: 'wh-inbox-detail-top' },
-              h(Chip, { tone: message.kind === 'requirement-complete' ? 'good' : message.kind === 'requirement-report' ? 'accent' : 'amber' }, kindLabel),
+              h(Chip, { tone: message.kind === 'requirement-complete' || isDelegatedReviewPassMessage(message) ? 'good' : message.kind === 'requirement-report' ? 'accent' : 'amber' }, kindLabel),
               message.requirementId ? h('span', { className: 'wh-inbox-mono-tag', title: '关联需求' }, message.requirementId) : null,
               message.taskId ? h('span', { className: 'wh-inbox-mono-tag', title: '关联任务' }, message.taskId) : null,
               dismissed ? h(Chip, { tone: 'plain' }, '已移出收件箱') : null,
@@ -10470,14 +10976,15 @@ window.__ModuleLoader__.load({
         }
         const item = selectedPending;
         const objId = item.taskId || item.memoryId || item.requirementId || '';
-        const kindLabel = item.label || INBOX_KIND_LABEL[item.kind] || item.kind || '待处理';
-        const goLabel = item.kind === 'candidate' ? '前往候选记忆详情 →' : item.kind === 'review' ? '前往验收步骤 →' : item.kind === 'note-review' ? '前往待确认笔记 →' : '前往对应处理位置 →';
         const pendingInfo = inboxPendingPresentation(item, state);
+        const kindLabel = pendingInfo.label || item.label || INBOX_KIND_LABEL[item.kind] || item.kind || '待处理';
+        const goLabel = item.kind === 'candidate' ? '前往候选记忆详情 →' : item.kind === 'review' ? '前往验收步骤 →'
+          : item.kind === 'delegated-review' ? '前往本次交付 →' : item.kind === 'note-review' ? '前往待确认笔记 →' : '前往对应处理位置 →';
         return h(React.Fragment, null,
           h('div', { className: 'wh-inbox-detail-head' },
             h('button', { type: 'button', className: 'wh-btn xs wh-inbox-mobile-back', onClick: backToInboxList }, '← 返回待处理列表'),
             h('div', { className: 'wh-inbox-detail-top' },
-              h(Chip, { tone: item.kind === 'failed' ? 'red' : 'amber' }, kindLabel),
+              h(Chip, { tone: pendingInfo.color || (item.kind === 'failed' ? 'red' : 'amber') }, kindLabel),
               objId ? h('span', { className: 'wh-inbox-mono-tag' }, objId) : null,
             ),
             h('h2', { className: 'wh-inbox-detail-title' }, item.title || '未命名'),
@@ -10487,7 +10994,8 @@ window.__ModuleLoader__.load({
             ),
           ),
           h('div', { className: 'wh-inbox-detail-content', ref: inboxContentRef },
-            h('div', { className: 'wh-inbox-snapshot-note' }, pendingInfo.detail),
+            h('div', { className: 'wh-inbox-snapshot-note wh-delegated-copy' }, pendingInfo.detail),
+            pendingInfo.outcomeComment ? h('div', { className: 'wh-delegated-detail wh-delegated-copy' }, '评审说明：', pendingInfo.outcomeComment) : null,
             pendingInfo.total
               ? h('div', { className: 'wh-inbox-pending-progress' }, '人工验收步骤已确认 ' + pendingInfo.done + ' / ' + pendingInfo.total
                   + (pendingInfo.allDone ? '；全部勾选仍只是待用户验收，需实际验收成功后才会移出待办。' : '。'))
@@ -10605,13 +11113,15 @@ window.__ModuleLoader__.load({
           setTaskFocus({ taskId: task.id, target: 'note', noteId: pendingNote.id, nonce: Date.now() });
           return;
         }
-        if (item.kind === 'review') {
-          if (!task || task.status !== 'review') { await staleInboxPending(); return; }
+        if (item.kind === 'review' || item.kind === 'delegated-review') {
+          const target = inboxReviewFocusTarget(item, task);
+          if (!target) { await staleInboxPending(); return; }
           setInboxOpen(false);
           setInboxReturn(null);
           setTab('tasks');
           setSelectedTaskId(task.id);
-          setTaskFocus({ taskId: task.id, target: 'acceptance', nonce: Date.now() });
+          if (target === 'acceptance') setTaskFocus({ taskId: task.id, target: 'acceptance', nonce: Date.now() });
+          else setTaskFocus({ taskId: task.id, target: 'delivery', nonce: Date.now() });
           return;
         }
         if (item.kind === 'invite') {
@@ -10691,7 +11201,7 @@ window.__ModuleLoader__.load({
         body = h(TasksView, {
           workspaceId: data.workspaceId || workspaceId, state, modules, sessions, agentStatus, moduleFilter: effectiveModule, query,
           selectedTaskId, onSelectTask: setSelectedTaskId,
-          act: runAction, busy, openReq, openMemory, openMemoryTab, openSession, clearQuery, focusRequest: taskFocus,
+          act: runAction, busy, openReq, openMemory, openMemoryTab, openSession, clearQuery, focusRequest: taskFocus, onForceManual: forceManual,
         });
       } else if (tab === 'requirements') {
         body = h(RequirementsView, {
@@ -10752,7 +11262,7 @@ window.__ModuleLoader__.load({
             },
           });
         } else if (modal.type === 'settings') {
-          globalModal = h(SettingsModal, { data, act: runAction, onClose: close });
+          globalModal = h(SettingsModal, { key: data?.workspaceId || '', data, act: runAction, onClose: close, onPolicySaved: refreshDelegatedView });
         } else if (modal.type === 'modules') {
           globalModal = h(ModuleManagerModal, { state, act: runAction, onClose: close });
         } else if (modal.type === 'workspaces') {
@@ -11451,13 +11961,15 @@ window.__ModuleLoader__.load({
 
       const renderClaimRow = (t) => h('div', { key: t.id, className: 'wh-claim-row' },
         h('div', {
-          className: 'wh-claim-main', role: 'button', tabIndex: 0, title: '在任务中心查看 ' + t.id,
+          className: 'wh-claim-main' + (delegatedReviewPresentation(t) ? ' wh-claim-with-review' : ''), role: 'button', tabIndex: 0, title: '在任务中心查看 ' + t.id,
           onClick: () => jumpTask(t.id), onKeyDown: onEnterKey(() => jumpTask(t.id)),
         },
           h(Dot, { tone: 'hollow' }),
           h('span', { className: 'wh-t-id' }, t.id),
           h(TypeTag, { type: t.type }),
           h('span', { className: 'wh-claim-title' }, t.title),
+          h(TaskStatusText, { task: t, showBase: false }),
+          h(DelegatedReviewDetails, { task: t }),
         ),
         h('button', {
           type: 'button', className: 'wh-btn sm primary',
@@ -11487,8 +11999,9 @@ window.__ModuleLoader__.load({
             h('span', { className: 'wh-t-id' }, t.id),
             h('span', { className: 'wh-tcard-title', title: '在任务中心查看 ' + t.id, role: 'button', tabIndex: 0, onClick: () => jumpTask(t.id), onKeyDown: onEnterKey(() => jumpTask(t.id)) }, t.title),
             h(TypeTag, { type: t.type }),
-            h(StatusText, { map: TASK_STATUS, value: t.status }),
+            h(TaskStatusText, { task: t }),
           ),
+          h(DelegatedReviewDetails, { task: t }),
           h('div', { className: 'wh-tcard-meta' },
             isAttached
               ? h('span', { className: 'wh-chip amber' }, '并入 ' + t.attachedToTaskId + ' 的会话')
@@ -11527,6 +12040,7 @@ window.__ModuleLoader__.load({
         const latestTask = idx.taskMap.get(mt.id);
         if (modal.type === 'result') {
           const r = currentSubmissionOf(latestTask);
+          const receipt = currentDelegatedReviewReceiptOf(latestTask);
           modalNode = h(Dialog, {
             title: '执行结果 · ' + mt.id, subtitle: mt.title, onClose: closeModal, width: 600,
             footer: [
@@ -11536,10 +12050,11 @@ window.__ModuleLoader__.load({
           },
             r ? h(React.Fragment, null,
               h('div', { className: 'wh-inline-note', style: { margin: '0 0 4px' } },
-                h(StatusText, { map: TASK_STATUS, value: latestTask.status }),
+                h(TaskStatusText, { task: latestTask }),
                 h('span', {}, '提交于 ' + fmtDateTime(r.submittedAt || latestTask.submittedAt) + (r.submittedByLabel ? ' · ' + r.submittedByLabel : '')),
               ),
-              h(AcceptanceReceipt, { task: latestTask }),
+              h(DelegatedReviewDetails, { task: latestTask }),
+              receipt ? h(DelegatedReviewReceipt, { receipt, submission: r }) : h(AcceptanceReceipt, { task: latestTask }),
               h(ResultFields, { result: r, task: latestTask, includeTests: true }),
             ) : h('div', { className: 'wh-form-note' }, '没有当前提交，可在任务中心回查历史交付。'),
           );
@@ -11741,7 +12256,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'wh-invite-card-top' },
                 h(Chip, { tone: 'amber' }, '待回复协同邀请'),
                 h('span', { style: { fontFamily: 'var(--wh-mono)' } }, itTask.id),
-                h(StatusText, { map: TASK_STATUS, value: itTask.status }),
+                h(TaskStatusText, { task: itTask }),
                 h('span', { style: { marginLeft: 'auto' } }, fmtDateTime(invite.invitedAt)),
               ),
               h('div', {
@@ -11750,6 +12265,7 @@ window.__ModuleLoader__.load({
               }, itTask.title),
               h('div', { className: 'wh-invite-card-reason' }, '邀请方：' + (invite.invitedByLabel || '用户') + ' · 原因：' + (invite.reason || '未填写')),
               h('div', { className: 'wh-invite-card-summary' }, '目标摘要：' + (itTask.description ? clipDisplayTitle(itTask.description, 220) : '（未填写描述）')),
+              h(DelegatedReviewDetails, { task: itTask }),
               h('div', { className: 'wh-invite-card-actions' },
                 h('button', { type: 'button', className: 'wh-btn xs primary', disabled: busy, onClick: () => act('task.accept_invite', { task_id: itTask.id, invite_id: invite.id, session_id: sessionId }, '已接受协同邀请，可查看共享笔记与任务记忆') }, '接受协同'),
                 h('button', { type: 'button', className: 'wh-btn xs', disabled: busy, onClick: () => setV4Modal({ type: 'decline-invite', taskId: itTask.id, inviteId: invite.id, taskTitle: itTask.title }) }, '拒绝…'),
@@ -11760,9 +12276,10 @@ window.__ModuleLoader__.load({
               h('div', { className: 'wh-invite-card-top' },
                 h(Chip, { tone: 'amber' }, '待协同'),
                 h('span', { style: { fontFamily: 'var(--wh-mono)' } }, itTask.id),
-                h(StatusText, { map: TASK_STATUS, value: itTask.status }),
+                h(TaskStatusText, { task: itTask }),
               ),
               h('div', { className: 'wh-invite-card-title' }, itTask.title),
+              h(DelegatedReviewDetails, { task: itTask }),
               h('div', { className: 'wh-invite-card-reason' }, '登记原因：' + (watch.reason || '未填写') + '。任务有执行者后会自动发来邀请；现在还不能查看共享笔记或任务记忆。'),
             )),
             waitsForMe.map(({ task: itTask, wait }) => {
@@ -11778,13 +12295,14 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'wh-invite-card-top' },
                   h(Chip, { tone: info.tone }, info.label),
                   h('span', { style: { fontFamily: 'var(--wh-mono)' } }, itTask.id),
-                  h(StatusText, { map: TASK_STATUS, value: itTask.status }),
+                  h(TaskStatusText, { task: itTask }),
                   h('span', { style: { marginLeft: 'auto' } }, wait.id),
                 ),
                 h('div', {
                   className: 'wh-invite-card-title', role: 'button', tabIndex: 0, title: '在任务中心查看 ' + itTask.id,
                   onClick: () => jumpTask(itTask.id), onKeyDown: onEnterKey(() => jumpTask(itTask.id)),
                 }, itTask.title),
+                h(DelegatedReviewDetails, { task: itTask }),
                 h('div', { className: 'wh-invite-card-reason' }, '本会话正在等待（' + (wait.mode === 'any' ? '任一到达' : wait.mode === 'all' ? '全部到达' : '模式未记录') + '）：' + (conditions || '（无）')),
                 wait.resumeHint ? h('div', { className: 'wh-invite-card-summary' }, '唤醒后继续：' + wait.resumeHint) : null,
                 wait.status === 'satisfied'
@@ -11884,7 +12402,7 @@ window.__ModuleLoader__.load({
                   h('span', { className: 'wh-t-id' }, t.id),
                   h('span', { className: 'wh-attached-title' }, t.title),
                   h('span', { style: { color: 'var(--wh-muted)', whiteSpace: 'nowrap' } }, '并入 ' + t.attachedToTaskId + ' 会话'),
-                  h(StatusText, { map: TASK_STATUS, value: t.status }),
+                  h(TaskStatusText, { task: t }),
                 )),
               )
             : null,
@@ -12014,6 +12532,7 @@ window.__ModuleLoader__.load({
         inboxPendingKey,
         inboxPendingDetail,
         inboxPendingPresentation,
+        inboxReviewFocusTarget,
         inboxReportTarget,
         inboxReportTargetExists,
         inboxReportSnapshotLabel,
@@ -12055,6 +12574,16 @@ window.__ModuleLoader__.load({
         currentSubmissionOf,
         historicalSubmissionsOf,
         currentAcceptanceReceiptOf,
+        userReceiptOfSubmission,
+        delegatedReviewPresentation,
+        currentDelegatedReviewReceiptOf,
+        delegatedReceiptOfSubmission,
+        delegatedPolicyPayload,
+        delegatedPolicyError,
+        delegatedReviewRequest,
+        delegatedTaskDeclarationAvailable,
+        delegatedManualSnapshot,
+        applyDelegatedManualResponse,
         taskActionSuccessMessage,
         applyWorkspaceActionResponse,
         taskFlowInfo,
@@ -12079,6 +12608,15 @@ window.__ModuleLoader__.load({
         TaskDetail,
         TaskDeliverySection,
         SubmissionHistorySection,
+        DelegatedForceManualDialog,
+        DelegatedReviewReceipt,
+        DelegatedReviewDetails,
+        TaskStatusText,
+        DelegatedPolicyFields,
+        DelegatedPolicyConfirmation,
+        SettingsModal,
+        TaskFormModal,
+        SessionTasksTab,
         ArtifactInventoryPanel,
         ArtifactRow,
         artifactAddress,

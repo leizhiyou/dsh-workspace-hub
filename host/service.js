@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import * as store from './store.js';
 import { handleArtifactRequest } from './artifact-actions.js';
 import { consensusSubmissionInfo, isPositiveVersion } from './consensus-submission.js';
-import { delegatedAdmissionView, forceDelegatedManual, publicDelegatedPolicy, reconcileDelegatedAdmissions, requireDelegatedOwner, setDelegatedPolicy, trustedOrdinarySession } from './delegated-policy.js';
+import { delegatedAdmissionView, delegatedRequirementScopes, delegatedReviewerOptions, forceDelegatedManual, publicDelegatedPolicy, reconcileDelegatedAdmissions, requireDelegatedOwner, setDelegatedPolicy, trustedOrdinarySession } from './delegated-policy.js';
 import { delegatedReviewView, runDelegatedReview } from './delegated-review.js';
 import { normalizeSharedNoteFormat } from './note-format.js';
 import {
@@ -419,7 +419,9 @@ export class HubService {
     this.requireManagedWorkspace(ws.id);
     return this.withLock(ws.id, async () => {
       this.requireManagedWorkspace(ws.id);
-      return { policy: publicDelegatedPolicy(await store.loadState(ws.id)) };
+      const state = await store.loadState(ws.id);
+      return { policy: publicDelegatedPolicy(state), eligibleReviewerIds: delegatedReviewerOptions(this, ws),
+        requirementScopes: delegatedRequirementScopes(state) };
     });
   }
 
@@ -432,7 +434,8 @@ export class HubService {
     }
     // Do not use resolveWorkspaceForAgent: review authority cannot use its
     // directory and parent-session fallbacks, even for an initial queue read.
-    const ws = agent?.id && this.ctx.workspaceRegistry?.resolveBySession(agent.id);
+    let ws;
+    try { ws = agent?.id && this.ctx.workspaceRegistry?.resolveBySession?.(agent.id); } catch { /* unknown workspace */ }
     if (!ws || !trustedOrdinarySession(this, ws, agent.id)) {
       throw new HubError('需要本工作区来源可核验的普通顶层会话。', 'delegated-review/session-required', 403);
     }
