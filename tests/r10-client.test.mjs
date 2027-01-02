@@ -288,7 +288,7 @@ function settings(reply) {
   act: async (...args) => { genericCalls.push(args); return { ok: true }; }, onClose() {},
   onPolicySaved: async (id) => { refreshes.push(id); return true; } };
   const view = () => harness.render(harness.api.SettingsModal, props);
-  const open = () => click(view(), /^委托评审试点…$/);
+  const open = () => click(view(), /^委托评审…$/);
   return { ...harness, props, view, open, genericCalls, refreshes };
 }
 

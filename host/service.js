@@ -4,7 +4,8 @@ import { promisify } from 'node:util';
 import * as store from './store.js';
 import { handleArtifactRequest } from './artifact-actions.js';
 import { consensusSubmissionInfo, isPositiveVersion } from './consensus-submission.js';
-import { delegatedAdmissionView, delegatedRequirementScopes, delegatedReviewerOptions, forceDelegatedManual, publicDelegatedPolicy, reconcileDelegatedAdmissions, requireDelegatedOwner, setDelegatedPolicy, trustedOrdinarySession } from './delegated-policy.js';
+import { delegatedAdmissionView, delegatedRequirementScopes, delegatedReviewerOptions, developmentPolicyOf, forceDelegatedManual, publicDelegatedPolicy, publicDelegatedResult, publicDevelopmentPolicy, reconcileDelegatedAdmissions, requireDelegatedOwner, setDelegatedPolicy, setDevelopmentPolicy, trustedOrdinarySession } from './delegated-policy.js';
+import { decideDevelopmentUnit, developmentUnitView } from './delegated-development.js';
 import { delegatedReviewView, runDelegatedReview } from './delegated-review.js';
 import { normalizeSharedNoteFormat } from './note-format.js';
 import {
@@ -35,7 +36,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 const DELEGATED_READS = new Set(['list', 'read']);
-const DELEGATED_WRITES = new Set(['propose_criteria', 'confirm_criteria', 'claim', 'release', 'decide']);
+const DELEGATED_WRITES = new Set(['propose_development_unit', 'propose_criteria', 'confirm_criteria', 'claim', 'release', 'decide']);
 const DELEGATED_QUEUE = new Set(['queued', 'claimed', 'changes_requested', 'insufficient_evidence']);
 
 function shortId(id) {
@@ -413,15 +414,57 @@ export class HubService {
     return handleArtifactRequest(this, workspaceId, action, payload, context);
   }
 
-  async readDelegatedPolicy(workspaceId, delegatedOwner) {
+  async readDelegatedPolicy(workspaceId, delegatedOwner, development = false) {
     requireDelegatedOwner(delegatedOwner);
     const ws = this.findWorkspace(workspaceId);
     this.requireManagedWorkspace(ws.id);
     return this.withLock(ws.id, async () => {
       this.requireManagedWorkspace(ws.id);
       const state = await store.loadState(ws.id);
-      return { policy: publicDelegatedPolicy(state), eligibleReviewerIds: delegatedReviewerOptions(this, ws),
-        requirementScopes: delegatedRequirementScopes(state) };
+      const config = { policy: development ? publicDevelopmentPolicy(state) : publicDelegatedPolicy(state),
+        eligibleReviewerIds: delegatedReviewerOptions(this, ws), requirementScopes: delegatedRequirementScopes(state) };
+      if (development) {
+        const current = developmentPolicyOf(state);
+        const tasks = new Map(state.tasks.map((task) => [task.id, task]));
+        config.units = current?.enabled ? state.delegatedReviewPolicies.filter((row) => row.kind === 'development-unit'
+          && row.generation === current.generation && row.policyVersion === current.version
+          && tasks.has(row.primaryTaskId) && !tasks.get(row.primaryTaskId).archivedAt
+          && !isClosedStatus(tasks.get(row.primaryTaskId).status)).map((row) => ({
+          ...developmentUnitView(row), title: tasks.get(row.primaryTaskId).title,
+        })) : [];
+      }
+      return config;
+    });
+  }
+
+  setDevelopmentDecision(c) {
+    requireDelegatedOwner(c.delegatedOwner, c.agent);
+    c.manageDelegated = true;
+    const { record, changed } = decideDevelopmentUnit(c.state, developmentPolicyOf(c.state), c.payload, 'owner', nowIso());
+    if (!changed) {
+      c.skipStateSave = true;
+      return { unit: developmentUnitView(record), unchanged: true };
+    }
+    c.state.delegatedReviewPolicies = c.state.delegatedReviewPolicies.map((row) => row.id === record.id ? record : row);
+    const task = c.state.tasks.find(({ id }) => id === record.primaryTaskId);
+    this.log(c.state, c, { type: 'task', action: 'delegated-development-decision', level: 'key', label: '委托评审 · 功能选择',
+      title: `${task.id} ${record.decision.choice === 'manual' ? '保留整功能人工验收' : '确认本功能可委托'}`,
+      taskId: task.id, requirementId: task.requirementId || undefined, description: `影响范围第 ${record.revision} 版` });
+    return { unit: developmentUnitView(record) };
+  }
+
+  async readDevelopmentReceipt(workspaceId, delegatedOwner, payload) {
+    requireDelegatedOwner(delegatedOwner);
+    const ws = this.findWorkspace(workspaceId);
+    return this.withLock(ws.id, async () => {
+      this.requireManagedWorkspace(ws.id);
+      const state = await store.loadState(ws.id);
+      const task = this.requireTask(state, payload?.id);
+      const record = isPositiveVersion(payload?.submission_version)
+        ? task.delegatedReview?.developmentReceiptHistory?.find(({ submissionVersion }) => submissionVersion === payload.submission_version)
+        : null;
+      if (!record) throw new HubError('没有对应稿次的功能开发评审记录。', 'delegated-review/receipt-not-found', 404);
+      return { taskId: task.id, receipt: structuredClone(record) };
     });
   }
 
@@ -519,7 +562,10 @@ export class HubService {
   async dispatch(action, c) {
     switch (action) {
       case 'delegatedReview.setPolicy': return setDelegatedPolicy(this, c);
+      case 'delegatedReview.setDevelopmentPolicy': return setDevelopmentPolicy(this, c);
+      case 'delegatedReview.setDevelopmentDecision': return this.setDevelopmentDecision(c);
       case 'delegatedReview.forceManual': return forceDelegatedManual(this, c);
+      case 'delegatedReview.agent.propose_development_unit':
       case 'delegatedReview.agent.propose_criteria':
       case 'delegatedReview.agent.confirm_criteria':
       case 'delegatedReview.agent.claim':
@@ -877,11 +923,13 @@ export class HubService {
     }
     const nowMs = Date.now();
     const { delegatedReviewPolicies: _policy, ...publicState } = state;
-  const tasksWithProgress = state.tasks.map((task) => {
+    const tasksWithProgress = state.tasks.map((task) => {
       const { delegatedReview: _admission, ...publicTask } = task;
       const delegatedReview = this.delegatedInfo(state, task);
       return {
         ...publicTask,
+        ...(task.result ? { result: publicDelegatedResult(task.result) } : {}),
+        ...(Array.isArray(task.submissions) ? { submissions: task.submissions.map(publicDelegatedResult) } : {}),
         ...(delegatedReview ? { delegatedReview } : {}),
         progress: this.taskProgressInfo(state, task, nowMs),
         nextStep: task.nextStep ? { ...task.nextStep } : null,
@@ -1336,7 +1384,7 @@ export class HubService {
       consensus: this.taskConsensusInfo(task),
       failure: task.failure ? { ...task.failure } : null,
       worktree: task.worktree ? { ...task.worktree } : null,
-      result: task.result ? { ...task.result } : null,
+      result: task.result ? { ...publicDelegatedResult(task.result) } : null,
       ...(task.acceptanceReceipt ? { acceptanceReceipt: { ...task.acceptanceReceipt } } : {}),
       ...(delegatedReview ? { delegatedReview } : {}),
       evidenceHistory: (Array.isArray(task.submissions) ? task.submissions : [])
@@ -1347,7 +1395,7 @@ export class HubService {
           tests: (sub && sub.tests) || '',
           keyPoints: (sub && sub.keyPoints) || '',
           consensusBinding: sub?.consensusBinding?.required === true ? { ...sub.consensusBinding } : null,
-          ...(sub?.delegatedReviewReceipt ? { delegatedReviewReceipt: clone(sub.delegatedReviewReceipt) } : {}),
+          ...(sub?.delegatedReviewReceipt ? { delegatedReviewReceipt: clone(publicDelegatedResult(sub).delegatedReviewReceipt) } : {}),
           lateEvidence: Array.isArray(sub && sub.lateEvidence) ? sub.lateEvidence.map((x) => ({ ...x })) : [],
         }))
         .slice(-20),
@@ -1674,7 +1722,7 @@ export class HubService {
       const req = task.requirementId ? state.requirements.find((r) => r.id === task.requirementId) : null;
       return {
         workspace: this.workspaceInfo(ws),
-        task: { ...this.compactTask(state, task), nodes: clone(task.nodes), result: task.result ? clone(task.result) : null },
+        task: { ...this.compactTask(state, task), nodes: clone(task.nodes), result: task.result ? clone(publicDelegatedResult(task.result)) : null },
         requirement: req ? this.compactRequirement(state, req) : null,
         citedMemories: (task.memoryRefs?.cited || []).map((mid) => {
           const m = state.memories.find((x) => x.id === mid);
@@ -1717,10 +1765,11 @@ export class HubService {
       }
       const tasks = state.tasks.filter((t) => (t.memoryRefs?.cited || []).includes(mem.id) || (t.memoryRefs?.produced || []).includes(mem.id) || t.id === mem.sourceTaskId);
       const reqIds = [...new Set(tasks.map((t) => t.requirementId).filter(Boolean))];
+      const sourceTask = tasks.find((task) => task.id === mem.sourceTaskId);
       return {
         workspace: this.workspaceInfo(ws),
         memory: this.compactProjectMemory(mem),
-        sourceTask: mem.sourceTaskId ? state.tasks.find((t) => t.id === mem.sourceTaskId) || null : null,
+        sourceTask: sourceTask ? taskForViewer(sourceTask) : null,
         citedByTasks: tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, requirementId: t.requirementId || null })),
         relatedRequirements: state.requirements.filter((r) => reqIds.includes(r.id)).map((r) => ({ id: r.id, title: r.title, status: r.status })),
         supersedes: mem.supersedes ? this.compactProjectMemory(this.findProjectMemory(state, mem.supersedes)) : null,

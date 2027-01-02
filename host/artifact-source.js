@@ -11,6 +11,13 @@ export const MAX_ARTIFACT_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_METADATA_BYTES = 64 * 1024;
 const MAX_TREE_BYTES = 2 * 1024 * 1024;
 const MAX_OBJECT_ENTRIES = 100_000;
+// Independently bound the proof, raw object work and returned text. Large or
+// incomplete ranges must use a different review flow, not a partial diff.
+const CODE_REVIEW_LIMITS = Object.freeze({
+  commits: 128, objects: 1024, treeEntries: 20_000, depth: 64, files: 128,
+  blobBytes: 256 * 1024, textBytes: 1024 * 1024, metadataBytes: 8 * 1024 * 1024,
+});
+const CODE_REVIEW_REGULAR_MODES = new Set(['100644', '100755']);
 const REALPATH = promisify(fsRealpath.native);
 const EXEC_FILE = promisify(execFile);
 const IS_WIN = process.platform === 'win32';
@@ -27,6 +34,7 @@ const missing = () => new HubError('交付物的原始文件或 Git 对象已不
 const changed = () => new HubError('交付物来源在读取期间发生变化，请重试。', 'artifact/source-changed', 409);
 const tooLarge = () => new HubError('交付物超过 8 MiB 上限。', 'artifact/source-too-large', 413);
 const unavailable = () => new HubError('无法读取交付物的原始来源。', 'artifact/source-unavailable', 409);
+const codeReviewTooLarge = () => new HubError('代码评审证据超出读取上限。', 'artifact/source-too-large', 413);
 
 function absent(error) {
   return error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
@@ -360,7 +368,7 @@ function asMetadata(bytes) {
   }
 }
 
-async function repositoryAt(authority, location) {
+async function repositoryAt(authority, location, { fixedOnly = false } = {}) {
   const { root, protectedRoots } = authority;
   const repo = await inspectMember(root, location, protectedRoots, { directory: true });
   const gitDir = await inspectMember(repo, path.join(repo.path, '.git'), protectedRoots, { metadata: true, directory: true });
@@ -369,9 +377,16 @@ async function repositoryAt(authority, location) {
   if (await fs.lstat(path.join(gitDir.path, 'commondir')).then(() => true, (error) => absent(error) ? false : Promise.reject(error))) {
     throw denied();
   }
-  const head = asMetadata((await readMember(gitDir, path.join(gitDir.path, 'HEAD'), protectedRoots,
-    { metadata: true, cap: MAX_METADATA_BYTES })).bytes).trim();
-  if (!/^ref: refs\/[^\x00-\x20]+$/u.test(head) && !FULL_OID.test(head)) throw denied();
+  const headPath = path.join(gitDir.path, 'HEAD');
+  if (fixedOnly) {
+    if (gitDir.path !== path.join(repo.path, '.git')) throw denied();
+    // Check for a normal checkout marker without reading its current ref.
+    await inspectMember(gitDir, headPath, protectedRoots, { metadata: true });
+  } else {
+    const head = asMetadata((await readMember(gitDir, headPath, protectedRoots,
+      { metadata: true, cap: MAX_METADATA_BYTES })).bytes).trim();
+    if (!/^ref: refs\/[^\x00-\x20]+$/u.test(head) && !FULL_OID.test(head)) throw denied();
+  }
   return { root: repo, gitDir };
 }
 
@@ -608,14 +623,14 @@ function lookupInTree(tree, name, hashBytes) {
   return found;
 }
 
-async function readGitBlob(authority, repo, checkout, commit, logicalPath) {
+async function withGitObjects(authority, repo, checkout, oidLength, read, { mainCheckout = false } = {}) {
   const signal = AbortSignal.timeout(20_000);
   const objects = await inspectObjectStore(repo, authority, signal);
   const repoConfig = (await readMember(repo.gitDir, path.join(repo.gitDir.path, 'config'), authority.protectedRoots,
     { metadata: true, cap: MAX_METADATA_BYTES })).bytes;
   const executable = await gitExecutable(authority, checkout);
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/iu.test(name)));
-  const algorithm = commit.length === 40 ? 'sha1' : 'sha256';
+  const algorithm = oidLength === 40 ? 'sha1' : 'sha256';
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-hub-artifact-git-'));
   try {
     // A minimal, private Git directory has no original repo config, refs,
@@ -631,7 +646,8 @@ async function readGitBlob(authority, repo, checkout, commit, logicalPath) {
       GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0',
       GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '', GIT_OBJECT_DIRECTORY: objects.path,
     });
-    const command = async (args, maxBuffer = MAX_METADATA_BYTES, stdin) => {
+    const command = async (args, maxBuffer = MAX_METADATA_BYTES, stdin,
+      overflow = maxBuffer === MAX_ARTIFACT_FILE_BYTES ? tooLarge : unavailable) => {
       try {
         const childResult = EXEC_FILE(executable,
           ['--git-dir', scratch, '-c', 'core.multiPackIndex=false', '-c', 'core.commitGraph=false', ...args],
@@ -644,16 +660,34 @@ async function readGitBlob(authority, repo, checkout, commit, logicalPath) {
         const { stdout } = await childResult;
         return stdout;
       } catch (error) {
-        if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' && maxBuffer === MAX_ARTIFACT_FILE_BYTES) throw tooLarge();
+        if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw overflow();
         if (typeof error?.code === 'number' && !error.killed) throw missing();
         throw unavailable();
       }
     };
-    // Read the format declaration only; repo config is never loaded as Git
-    // config, and the bounded copy passed to config does not follow includes.
-    const config = (await command(['config', '--no-includes', '--null', '--file', '-', '--list'], MAX_METADATA_BYTES, repoConfig)).toString('utf8');
-    const objectFormats = config.split('\0').filter((item) => item.startsWith('extensions.objectformat\n'));
-    if (objectFormats.length > 1 || (objectFormats[0]?.split('\n')[1] ?? 'sha1') !== algorithm) throw invalid();
+    // Inspect bounded declarations as input, not as runtime Git configuration.
+    // The private reader never uses repository config or its includes.
+    const config = (await command(['config', '--no-includes', '--null', '--file', '-', '--list'], MAX_METADATA_BYTES, repoConfig))
+      .toString('utf8').split('\0');
+    const objectFormats = config.filter((item) => item.startsWith('extensions.objectformat\n'));
+    if (objectFormats.length > 1 || (objectFormats[0]?.slice('extensions.objectformat\n'.length) ?? 'sha1') !== algorithm) throw invalid();
+    if (mainCheckout) {
+      const entries = (key) => config.filter((item) => item === key || item.startsWith(`${key}\n`));
+      const bare = entries('core.bare');
+      if (bare.length > 1 || (bare.length && !/^core\.bare\n(?:false|no|off|0)$/iu.test(bare[0]))
+        || entries('core.worktree').length || entries('extensions.objectformat').length !== objectFormats.length) throw denied();
+    }
+    const value = await read({ command, algorithm, signal });
+    await objects.assertUnchanged();
+    return value;
+  } finally {
+    // scratch is this call's verified mkdtemp result, never a caller path.
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+}
+
+async function readGitBlob(authority, repo, checkout, commit, logicalPath) {
+  return withGitObjects(authority, repo, checkout, commit.length, async ({ command, algorithm }) => {
     if ((await command(['cat-file', '-t', commit])).toString('ascii').trim() !== 'commit') throw invalid();
     const commitBytes = await command(['cat-file', 'commit', commit]);
     const firstLine = commitBytes.subarray(0, commitBytes.indexOf(10)).toString('latin1');
@@ -676,12 +710,255 @@ async function readGitBlob(authority, repo, checkout, commit, logicalPath) {
     if (bytes.length !== Number(rawSize) || objectHash(algorithm, 'blob', bytes) !== objectId) {
       throw changed();
     }
-    await objects.assertUnchanged();
     return { bytes, blob: objectId };
-  } finally {
-    // scratch is this call's verified mkdtemp result, never a caller path.
-    await fs.rm(scratch, { recursive: true, force: true });
+  });
+}
+
+function codeReviewObjectReader({ command, algorithm, signal }, oidLength) {
+  const cache = new Map();
+  let metadataBytes = 0;
+  let blobBytes = 0;
+  return async (kind, ids) => {
+    signal.throwIfAborted();
+    const unique = [...new Set(ids)];
+    for (const oid of unique) {
+      if (oid.length !== oidLength || !FULL_OID.test(oid)) throw invalid();
+      if (cache.has(oid) && cache.get(oid).kind !== kind) throw invalid();
+    }
+    const unread = unique.filter((id) => !cache.has(id));
+    if (cache.size + unread.length > CODE_REVIEW_LIMITS.objects) throw codeReviewTooLarge();
+    const blob = kind === 'blob';
+    const individualLimit = blob ? CODE_REVIEW_LIMITS.blobBytes : kind === 'tree' ? MAX_TREE_BYTES : MAX_METADATA_BYTES;
+    const headerLimit = oidLength + 40;
+    // Read only batches of validated IDs. No revisions, path expressions or
+    // filters are accepted. Bound framed stdout even before parsing each size.
+    for (let index = 0; index < unread.length; index += 64) {
+      const batch = unread.slice(index, index + 64);
+      const remaining = blob ? CODE_REVIEW_LIMITS.textBytes - blobBytes : CODE_REVIEW_LIMITS.metadataBytes - metadataBytes;
+      const raw = await command(['cat-file', '--batch'],
+        Math.min(remaining, individualLimit * batch.length) + headerLimit * batch.length,
+        `${batch.join('\n')}\n`, codeReviewTooLarge);
+      let offset = 0;
+      for (const oid of batch) {
+        const end = raw.indexOf(10, offset);
+        if (end < 0 || end - offset >= headerLimit) throw unavailable();
+        const line = raw.subarray(offset, end).toString('latin1');
+        if (line === `${oid} missing`) throw missing();
+        const [actualOid, type, length, extra] = line.split(' ');
+        if (actualOid !== oid || extra !== undefined || !/^(?:0|[1-9][0-9]{0,19})$/u.test(length ?? '')) throw unavailable();
+        if (type !== kind) throw invalid();
+        const size = Number(length);
+        if (size > individualLimit || (blob ? blobBytes + size > CODE_REVIEW_LIMITS.textBytes
+          : metadataBytes + size > CODE_REVIEW_LIMITS.metadataBytes)) throw codeReviewTooLarge();
+        const last = end + 1 + size;
+        if (raw[last] !== 10) throw changed();
+        const bytes = raw.subarray(end + 1, last);
+        if (objectHash(algorithm, kind, bytes) !== oid) throw changed();
+        if (blob) blobBytes += size;
+        else metadataBytes += size;
+        cache.set(oid, { kind, bytes });
+        offset = last + 1;
+      }
+      if (offset !== raw.length) throw unavailable();
+    }
+    return new Map(unique.map((oid) => [oid, cache.get(oid).bytes]));
+  };
+}
+
+function codeReviewCommit(bytes, oidLength) {
+  const headerEnd = bytes.indexOf('\n\n');
+  if (headerEnd < 0) throw invalid();
+  const [treeLine, ...headers] = bytes.subarray(0, headerEnd).toString('latin1').split('\n');
+  const tree = treeLine.startsWith('tree ') ? treeLine.slice(5) : '';
+  if (tree.length !== oidLength || !FULL_OID.test(tree)) throw invalid();
+  const parents = [];
+  for (const line of headers) {
+    if (!line.startsWith('parent ')) break;
+    const oid = line.slice(7);
+    if (oid.length !== oidLength || !FULL_OID.test(oid)) throw invalid();
+    if (parents.length >= CODE_REVIEW_LIMITS.commits) throw codeReviewTooLarge();
+    parents.push(oid);
   }
+  if (!headers[parents.length]?.startsWith('author ') || !headers[parents.length + 1]?.startsWith('committer ')
+    || headers.some((line, index) => line.includes('\0') || (index >= parents.length && /^(?:tree|parent)(?:\s|$)/u.test(line)))
+    || new Set(parents).size !== parents.length) throw invalid();
+  return { tree, parents };
+}
+
+async function codeReviewTrees(load, base, head) {
+  const endpoints = await load('commit', [base, head]);
+  const initial = codeReviewCommit(endpoints.get(base), base.length);
+  const final = codeReviewCommit(endpoints.get(head), head.length);
+  const trees = [initial.tree, final.tree];
+  if (base === head) return trees;
+  const seen = new Set([base, head]);
+  let frontier = [final];
+  while (frontier.length) {
+    if (frontier.some(({ parents }) => parents.includes(base))) return trees;
+    const next = [];
+    for (const { parents } of frontier) {
+      for (const oid of parents) {
+        if (seen.has(oid)) continue;
+        if (seen.size >= CODE_REVIEW_LIMITS.commits) throw codeReviewTooLarge();
+        seen.add(oid);
+        next.push(oid);
+      }
+    }
+    frontier = [...(await load('commit', next)).values()].map((bytes) => codeReviewCommit(bytes, head.length));
+  }
+  throw invalid();
+}
+
+function codeReviewTree(bytes, hashBytes, entryLimit) {
+  const entries = new Map();
+  let previous;
+  for (let offset = 0; offset < bytes.length;) {
+    if (entries.size >= entryLimit) throw codeReviewTooLarge();
+    const space = bytes.indexOf(32, offset);
+    if (space <= offset || space - offset > 6) throw denied();
+    const end = bytes.indexOf(0, space + 1);
+    if (end <= space + 1 || end + 1 + hashBytes > bytes.length) throw denied();
+    const mode = bytes.subarray(offset, space).toString('latin1');
+    if (!CODE_REVIEW_REGULAR_MODES.has(mode) && !['40000', '120000', '160000'].includes(mode)) throw denied();
+    const rawName = bytes.subarray(space + 1, end);
+    const name = gitPath(asMetadata(rawName));
+    const order = Buffer.concat([rawName, Buffer.from([mode === '40000' ? 47 : 0])]);
+    if (name.includes('/') || entries.has(name) || (previous && previous.compare(order) >= 0)) throw denied();
+    previous = order;
+    const oid = bytes.subarray(end + 1, end + 1 + hashBytes).toString('hex');
+    entries.set(name, { mode, oid });
+    offset = end + 1 + hashBytes;
+  }
+  return entries;
+}
+
+async function codeReviewChanges(load, authority, repo, base, head) {
+  const [beforeRoot, afterRoot] = await codeReviewTrees(load, base, head);
+  const trees = new Map();
+  const empty = new Map();
+  const changes = [];
+  let parsed = 0;
+  let walked = 0;
+  let directories = 1;
+  let frontier = [{ prefix: '', beforeTree: beforeRoot, afterTree: afterRoot }];
+  for (let depth = 0; frontier.length; depth++) {
+    if (depth >= CODE_REVIEW_LIMITS.depth) throw codeReviewTooLarge();
+    const next = [];
+    const ids = frontier.flatMap(({ beforeTree, afterTree }) => [beforeTree, afterTree]).filter(Boolean);
+    for (const [oid, bytes] of await load('tree', ids)) {
+      if (trees.has(oid)) continue;
+      const tree = codeReviewTree(bytes, head.length / 2, CODE_REVIEW_LIMITS.treeEntries - parsed);
+      parsed += tree.size;
+      trees.set(oid, tree);
+    }
+    for (const { prefix, beforeTree, afterTree } of frontier) {
+      if (beforeTree === afterTree) continue;
+      const beforeEntries = trees.get(beforeTree) ?? empty;
+      const afterEntries = trees.get(afterTree) ?? empty;
+      // A changed empty nested tree is not a materializable file or deletion.
+      if (prefix && ((beforeTree && !beforeEntries.size) || (afterTree && !afterEntries.size))) throw denied();
+      walked += beforeEntries.size + afterEntries.size;
+      if (walked > CODE_REVIEW_LIMITS.treeEntries) throw codeReviewTooLarge();
+      for (const name of new Set([...beforeEntries.keys(), ...afterEntries.keys()])) {
+        const left = beforeEntries.get(name);
+        const right = afterEntries.get(name);
+        if (left?.oid === right?.oid && left?.mode === right?.mode) continue;
+        const logicalPath = gitPath(`${prefix}${name}`);
+        notProtected(authority.protectedRoots, nativePath(path.join(repo.root.path, ...logicalPath.split('/'))));
+        const leftDirectory = left?.mode === '40000';
+        const rightDirectory = right?.mode === '40000';
+        if (leftDirectory || rightDirectory) {
+          if (++directories > CODE_REVIEW_LIMITS.objects) throw codeReviewTooLarge();
+          next.push({ prefix: `${logicalPath}/`, beforeTree: leftDirectory ? left.oid : null,
+            afterTree: rightDirectory ? right.oid : null });
+        }
+        const before = leftDirectory ? null : left ?? null;
+        const after = rightDirectory ? null : right ?? null;
+        if (!before && !after) continue;
+        if ([before, after].some((entry) => entry && !CODE_REVIEW_REGULAR_MODES.has(entry.mode))) throw denied();
+        if (changes.length >= CODE_REVIEW_LIMITS.files) throw codeReviewTooLarge();
+        changes.push({ path: logicalPath, before, after });
+      }
+    }
+    frontier = next;
+  }
+  changes.sort((a, b) => a.path < b.path ? -1 : a.path === b.path ? 0 : 1);
+  const blobs = await load('blob', changes.flatMap(({ before, after }) => [before?.oid, after?.oid]).filter(Boolean));
+  let textBytes = 0;
+  const text = (entry) => {
+    if (!entry) return null;
+    const bytes = blobs.get(entry.oid);
+    textBytes += bytes.length; // Charge each use, including repeated blobs and mode-only changes.
+    if (textBytes > CODE_REVIEW_LIMITS.textBytes) throw codeReviewTooLarge();
+    const value = asMetadata(bytes);
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u.test(value)) throw denied();
+    return value;
+  };
+  return changes.map(({ path: logicalPath, before, after }) => ({
+    path: logicalPath, change: !before ? 'added' : !after ? 'deleted' : 'modified',
+    before: text(before), after: text(after), beforeMode: before?.mode ?? null, afterMode: after?.mode ?? null,
+  }));
+}
+
+async function codeReviewAccess(service, c, repository) {
+  if (!c?.agent) throw unverified();
+  const authority = await workspaceAuthority(service, c);
+  if (authority.scopePath === null) throw unverified();
+  // No alternate checkout record or owner path is available to this reader.
+  const scope = await verifyScope(authority, null, { forBytes: true });
+  const requested = repository === undefined ? authority.root.path : targetInAuthority(authority, scope, repository, authority.root.path);
+  const selected = await inspectMember(scope.root, requested, authority.protectedRoots, { directory: true });
+  await verifyDirectorySpelling(requested, selected.path);
+  const repo = await repositoryAt(authority, selected.path, { fixedOnly: true });
+  if (repo.root.identity !== selected.identity || repo.root.path !== selected.path) throw changed();
+  const anchor = {
+    version: 1, workspaceId: authority.workspaceId, environmentId: authority.environmentId,
+    workspaceRoot: authority.root.path, workspaceIdentity: authority.root.identity,
+    repositoryRoot: repo.root.path, repositoryIdentity: repo.root.identity, gitIdentity: repo.gitDir.identity,
+  };
+  return { authority, scope, repo, anchor };
+}
+
+function assertCodeReviewAnchor(anchor, expected) {
+  if (Object.entries(anchor).some(([key, value]) => expected[key] !== value)) throw denied();
+}
+
+async function codeReviewSource(service, c, input, saved = null) {
+  if (!input) throw invalid();
+  const base = verifiedCommit(input.base);
+  const head = verifiedCommit(input.head);
+  if (base.length !== head.length) throw invalid();
+  const agent = c?.agent;
+  const sessionId = agent?.id;
+  const { authority, scope, repo, anchor } = await codeReviewAccess(service, c, input.repository);
+  if (c.agent !== agent || c.agent.id !== sessionId) throw changed();
+  if (saved) assertCodeReviewAnchor(anchor, saved);
+  const files = await withGitObjects(authority, repo, null, head.length, (reader) =>
+    codeReviewChanges(codeReviewObjectReader(reader, head.length), authority, repo, base, head), { mainCheckout: true });
+  const stamp = { ...anchor, base, head };
+  const digest = createHash('sha256').update('dsh-code-review-source-v1\0').update(JSON.stringify(stamp));
+  for (const file of files) digest.update('\0').update(JSON.stringify(file));
+  stamp.fingerprint = digest.digest('hex');
+  if (saved && saved.fingerprint !== stamp.fingerprint) throw changed();
+  const latest = await codeReviewAccess(service, c, anchor.repositoryRoot);
+  assertCodeReviewAnchor(latest.anchor, anchor);
+  if (latest.authority.scopePath !== authority.scopePath || latest.scope.root.identity !== scope.root.identity
+    || latest.scope.root.path !== scope.root.path || c.agent !== agent || c.agent.id !== sessionId) throw changed();
+  return { stamp, files };
+}
+
+/** Capture only fixed text changes in the current session's authorized main repository. */
+export async function captureCodeReviewSource(service, c, input) {
+  return sanitizeErrors(() => codeReviewSource(service, c, input));
+}
+
+/** Recompute a stored internal stamp; never expose stamp anchors as review evidence. */
+export async function readCodeReviewSource(service, c, stamp) {
+  return sanitizeErrors(() => {
+    if (stamp?.version !== 1 || typeof stamp.repositoryRoot !== 'string' || typeof stamp.fingerprint !== 'string'
+      || !/^[a-f0-9]{64}$/u.test(stamp.fingerprint)) throw invalid();
+    return codeReviewSource(service, c, { repository: stamp.repositoryRoot, base: stamp.base, head: stamp.head }, stamp);
+  });
 }
 
 function gitWorkingPath(logicalPath, checkout, repo) {

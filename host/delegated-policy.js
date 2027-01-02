@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { HubError, nowIso } from './constants.js';
+import { developmentAcceptanceView, developmentCoverageOf, developmentReadiness, hasDevelopmentScope, isDevelopmentReviewType, normalizeDevelopmentScopes } from './delegated-development.js';
 
 const ownerContexts = new WeakSet();
 const POLICY_ID = 'delegated-review';
+export const DEVELOPMENT_POLICY_ID = 'delegated-review-development';
 const TYPES = new Set(['docs', 'research']);
 const EVIDENCE = new Set(['summary', 'tests']);
 const ACTIVE_SCOPE = new Set(['confirmed', 'active']);
@@ -84,8 +86,8 @@ export function delegatedRequirementScopes(state) {
   });
 }
 
-export function delegatedPolicyOf(state) {
-  const row = state.delegatedReviewPolicies?.find((entry) => entry?.id === POLICY_ID);
+function ruleOf(state, id) {
+  const row = state.delegatedReviewPolicies?.find((entry) => entry?.id === id);
   if (!row || !positiveInteger(row.version) || typeof row.generation !== 'string' || !row.generation) return null;
   if (typeof row.enabled !== 'boolean' || !Array.isArray(row.scopes) || !Array.isArray(row.types)
     || !Array.isArray(row.hardRules) || !Array.isArray(row.reviewerSessionIds)) return null;
@@ -93,12 +95,34 @@ export function delegatedPolicyOf(state) {
   return row;
 }
 
-export function publicDelegatedPolicy(state) {
-  const row = delegatedPolicyOf(state);
+export function delegatedPolicyOf(state) {
+  return ruleOf(state, POLICY_ID);
+}
+
+export function developmentPolicyOf(state) {
+  const row = ruleOf(state, DEVELOPMENT_POLICY_ID);
+  if (!row || !Array.isArray(row.developmentScopes) || !row.types.every(isDevelopmentReviewType)) return null;
+  try {
+    const scopes = normalizeDevelopmentScopes(row.developmentScopes, row.scopes.map(({ id }) => id));
+    if (row.enabled && (!scopes.length || scopes.length !== row.scopes.length)) return null;
+  } catch { return null; }
+  return row;
+}
+
+function publicRule(row) {
   return row ? structuredClone({ version: row.version, enabled: row.enabled === true,
     requirementIds: (row.scopes || []).map((scope) => scope.id), types: row.types || [],
     reviewerSessionIds: row.reviewerSessionIds || [], hardRules: row.hardRules || [], updatedAt: row.updatedAt || null,
   }) : { version: 0, enabled: false, requirementIds: [], types: [], reviewerSessionIds: [], hardRules: [], updatedAt: null };
+}
+
+export function publicDelegatedPolicy(state) {
+  return publicRule(delegatedPolicyOf(state));
+}
+
+export function publicDevelopmentPolicy(state) {
+  const row = developmentPolicyOf(state);
+  return { ...publicRule(row), developmentScopes: structuredClone(row?.developmentScopes || []) };
 }
 
 function requireList(value, maxLength, allowEmpty = false) {
@@ -123,10 +147,20 @@ function hardRulesOf(items) {
 }
 
 export function setDelegatedPolicy(service, c) {
+  return setReviewPolicy(service, c, false);
+}
+
+export function setDevelopmentPolicy(service, c) {
+  return setReviewPolicy(service, c, true);
+}
+
+function setReviewPolicy(service, c, development) {
   requireDelegatedOwner(c.delegatedOwner, c.agent);
   c.manageDelegated = true;
   const p = c.payload;
-  const previous = delegatedPolicyOf(c.state);
+  const id = development ? DEVELOPMENT_POLICY_ID : POLICY_ID;
+  const previous = development ? developmentPolicyOf(c.state) : delegatedPolicyOf(c.state);
+  const project = development ? publicDevelopmentPolicy : publicDelegatedPolicy;
   const version = previous?.version || 0;
   if (p.confirm !== true || typeof p.enabled !== 'boolean') {
     throw new HubError('请明确确认委托规则及其启用状态。', 'delegated-review/confirm-required', 400);
@@ -134,8 +168,9 @@ export function setDelegatedPolicy(service, c) {
   if (p.expected_version !== version || !positiveInteger(version + 1)) {
     throw new HubError('委托规则版本已变化，请重新查看后再确认。', 'delegated-review/stale-policy', 409);
   }
-  const rule = { id: POLICY_ID, generation: randomUUID(), version: version + 1, enabled: p.enabled,
+  const rule = { id, generation: randomUUID(), version: version + 1, enabled: p.enabled,
     scopes: [], types: [], reviewerSessionIds: [], hardRules: [], updatedAt: nowIso() };
+  if (development) rule.developmentScopes = [];
   if (p.enabled) {
     const ids = requireList(p.requirement_ids, 16);
     const staleScope = () => new HubError('需求范围已变化或尚未核对。请重新读取并确认试点范围。', 'delegated-review/stale-scope', 409);
@@ -150,9 +185,16 @@ export function setDelegatedPolicy(service, c) {
       if (reviewed.get(id) !== scopeToken(c.ws.id, id, requirementView(req))) throw staleScope();
       return { id, fingerprint: requirementScope(req) };
     });
-    rule.types = requireList(p.types, TYPES.size);
-    if (rule.types.some((type) => !TYPES.has(type))) {
-      throw new HubError('首版只支持低风险的内联文档和调研交付。', 'delegated-review/invalid-types', 400);
+    rule.types = requireList(p.types, development ? 2 : TYPES.size);
+    if (rule.types.some((type) => development ? !isDevelopmentReviewType(type) : !TYPES.has(type))) {
+      throw new HubError(development ? '开发委托仅适用于范围明确的功能和缺陷修复。'
+        : '此规则只支持低风险的内联文档和调研交付。', 'delegated-review/invalid-types', 400);
+    }
+    if (development) {
+      rule.developmentScopes = normalizeDevelopmentScopes(p.development_scopes, ids);
+      if (rule.developmentScopes.length !== ids.length) {
+        throw new HubError('每个选定需求都需明确仓库和可核对的业务链路范围。', 'delegated-review/development-scope-required', 400);
+      }
     }
     rule.reviewerSessionIds = requireList(p.reviewer_session_ids, 24, true);
     if (rule.reviewerSessionIds.some((id) => !trustedOrdinarySession(service, c.ws, id))) {
@@ -164,27 +206,31 @@ export function setDelegatedPolicy(service, c) {
     row.scopes.map(({ id, fingerprint }) => [id, fingerprint]).sort(),
     [...row.types].sort(), [...row.reviewerSessionIds].sort(),
     row.hardRules.map(({ expect, evidence }) => [expect, evidence]),
+    ...(development ? [row.developmentScopes] : []),
   ]) : null;
   if (signature(previous) === signature(rule)) {
     // A no-op confirmation must not retire the current generation or emit a
     // new audit record. An updated scope snapshot is not a no-op.
     c.skipStateSave = true;
-    return { policy: publicDelegatedPolicy(c.state), unchanged: true };
+    return { policy: project(c.state), unchanged: true };
   }
-  c.state.delegatedReviewPolicies = [rule];
+  c.state.delegatedReviewPolicies = [...(c.state.delegatedReviewPolicies || []).filter((row) => row.id !== id), rule];
   service.log(c.state, c, {
     type: 'task', action: 'delegated-policy-changed', level: 'key', label: '委托评审 · 规则',
-    title: rule.enabled ? `确认委托规则第 ${rule.version} 版` : `撤销委托规则（第 ${rule.version} 版）`,
+    title: rule.enabled ? `确认${development ? '功能开发' : ''}委托规则第 ${rule.version} 版`
+      : `撤销${development ? '功能开发' : ''}委托规则（第 ${rule.version} 版）`,
     description: rule.enabled ? `仅适用于随后创建的合规任务 · ${rule.scopes.map((scope) => scope.id).join('、')}` : '只影响尚未归集的委托流程。',
   });
-  return { policy: publicDelegatedPolicy(c.state) };
+  return { policy: project(c.state) };
 }
 
 function riskReason(state, task, policy) {
   const scope = policy?.scopes?.find((entry) => entry.id === task.requirementId);
   const req = scope && state.requirements.find((row) => row.id === scope.id);
+  const development = policy?.id === DEVELOPMENT_POLICY_ID;
   if (!req || req.archivedAt || !ACTIVE_SCOPE.has(req.status) || scope.fingerprint !== requirementScope(req)
-    || !TYPES.has(task.type) || !policy.types?.includes(task.type) || task.relatedTo) return 'not-in-scope';
+    || !(development ? isDevelopmentReviewType(task.type) && hasDevelopmentScope(policy, req.id) : TYPES.has(task.type))
+    || !policy.types?.includes(task.type) || task.relatedTo) return 'not-in-scope';
   if (Array.isArray(task.acceptanceSteps) && task.acceptanceSteps.length) return 'manual-steps';
   if (task.acceptanceNote) return 'manual-required';
   if (!text(task.description) || !text(task.acceptance)) return 'unknown-risk';
@@ -200,7 +246,10 @@ export function admitDelegatedTask(c, task) {
   // executor-supplied grant. Explicit manual choice narrows, never expands it.
   // Never call from edit, move, reopen, resubmit, or automatic session tracking.
   const { state } = c;
-  const policy = delegatedPolicyOf(state);
+  const development = isDevelopmentReviewType(task.type) ? developmentPolicyOf(state) : null;
+  const developmentAdmission = development?.enabled === true && development.types.includes(task.type)
+    && hasDevelopmentScope(development, task.requirementId);
+  const policy = developmentAdmission ? development : delegatedPolicyOf(state);
   if (policy?.enabled !== true || !policy.scopes.some(({ id }) => id === task.requirementId)) return;
   let reason = riskReason(state, task, policy);
   const declaration = c.payload.delegated_review;
@@ -212,7 +261,9 @@ export function admitDelegatedTask(c, task) {
     reason = 'owner-manual';
   }
   c.manageDelegated = true;
-  task.delegatedReview = reason ? { manualReason: reason } : {
+  const lane = developmentAdmission ? { lane: 'development' } : {};
+  task.delegatedReview = reason ? { ...lane, manualReason: reason } : {
+    ...lane,
     admissionVersion: policy.version, generation: policy.generation, scope: taskScope(task),
     admittedAt: nowIso(), executorSessionIds: [],
   };
@@ -222,11 +273,15 @@ export function admitDelegatedTask(c, task) {
   }
 }
 
+export function delegatedPolicyForTask(state, task) {
+  return task?.delegatedReview?.lane === 'development' ? developmentPolicyOf(state) : delegatedPolicyOf(state);
+}
+
 export function delegatedAdmissionReason(state, task) {
   const record = task.delegatedReview;
   if (!record) return 'manual-required';
   if (record.manualReason) return record.manualReason;
-  const current = delegatedPolicyOf(state);
+  const current = delegatedPolicyForTask(state, task);
   if (!positiveInteger(record.admissionVersion) || current?.enabled !== true
     || current.version !== record.admissionVersion || current.generation !== record.generation) return 'policy-inactive';
   if (task.archivedAt || TERMINAL.has(task.status)) return 'closed';
@@ -239,14 +294,35 @@ export function collectedDelegatedReceipt(task) {
     && receipt.submissionVersion === task.result.submissionVersion ? receipt : null;
 }
 
+/** Public projections never show the private notes or locators behind a code review. */
+export function publicDelegatedResult(result) {
+  const receipt = result?.delegatedReviewReceipt;
+  if (!receipt?.observedRefs?.code) return result;
+  const { source, submissionVersion, policyVersion, criteriaVersion, reviewerSessionId, reviewerLabel, at } = receipt;
+  const { fingerprint: codeFingerprint, scopeVersion, members, groupFingerprint } = receipt.observedRefs.code;
+  return { ...result, delegatedReviewReceipt: { source, submissionVersion, policyVersion, criteriaVersion, reviewerSessionId,
+    reviewerLabel, at, checks: (Array.isArray(receipt.checks) ? receipt.checks : []).map(({ id, evidence }) => ({ id, evidence })),
+    observedRefs: { code: { fingerprint: codeFingerprint, scopeVersion, members, groupFingerprint } } } };
+}
+
 export function delegatedAdmissionView(state, task) {
+  const coverage = developmentCoverageOf(task);
+  if (coverage) {
+    return { state: 'covered', lane: 'development', reason: null,
+      reasonLabel: coverage.source === 'user' ? '已随整功能人工验收归集，不是成员单独签收。' : '已随整功能独立评审归集，不是成员单独签收。',
+      submissionVersion: task.result.submissionVersion };
+  }
   const receipt = collectedDelegatedReceipt(task);
   if (receipt) return { state: 'passed', reason: null, reasonLabel: null,
     admissionVersion: task.delegatedReview?.admissionVersion || receipt.policyVersion,
     policyVersion: receipt.policyVersion, criteriaVersion: receipt.criteriaVersion, submissionVersion: receipt.submissionVersion };
   if (!task.delegatedReview) return null;
-  const reason = delegatedAdmissionReason(state, task);
+  const lane = task.delegatedReview.lane;
+  const reason = delegatedAdmissionReason(state, task)
+    || (lane === 'development' ? developmentReadiness(state, developmentPolicyOf(state), task).reason : null);
+  const featureAcceptance = lane === 'development' ? developmentAcceptanceView(state, task) : null;
   return { state: reason ? 'manual' : 'eligible', admissionVersion: task.delegatedReview.admissionVersion || null,
+    ...(lane === 'development' ? { lane, ...(featureAcceptance ? { featureAcceptance } : {}) } : {}),
     reason, reasonLabel: reason ? (REASONS.get(reason) || REASONS.get('manual-required')) : null };
 }
 

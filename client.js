@@ -490,6 +490,9 @@ window.__ModuleLoader__.load({
       .wh-delegated-options { display: grid; gap: 4px; max-height: 140px; overflow-y: auto; }
       .wh-delegated-policy .wh-checkline span { min-width: 0; }
       .wh-delegated-focus { margin: 0; }
+      .wh-delegated-unit { display: grid; gap: 6px; padding: 8px 10px; }
+      .wh-delegated-unit summary { cursor: pointer; color: var(--wh-accent-text); }
+      .wh-delegated-unit details > :not(summary) { margin-top: 6px; }
 
       /* ===== modal ===== */
       .wh-modal-mask { position: absolute; inset: 0; z-index: 100; background: rgba(0,0,0,.46); display: flex; align-items: center; justify-content: center; padding: 22px; }
@@ -2826,6 +2829,7 @@ window.__ModuleLoader__.load({
     });
     const DELEGATED_PENDING_STATES = new Set(['queued', 'claimed', 'changes_requested', 'insufficient_evidence']);
     const DELEGATED_TASK_TYPES = ['docs', 'research'];
+    const DEVELOPMENT_TASK_TYPES = ['feature', 'bug'];
     const DELEGATED_EVIDENCE_LABEL = Object.freeze({ summary: '提交摘要', tests: '验证证据' });
     const DELEGATED_SUBMIT_NOTE = '在这里提交会进入人工验收，不会进入独立评审队列。要走委托，请让当前执行会话本人提交，并明确声明不涉及发布。';
 
@@ -2961,14 +2965,17 @@ window.__ModuleLoader__.load({
       const steps = acceptanceStepsOf(task);
       const remaining = steps.filter((step) => !step.done)
         .map(({ id, action, expect, note }) => ({ id, action, expect, note }));
+      const feature = task.delegatedReview?.featureAcceptance;
       return {
         workspaceId, taskId: task.id, submissionVersion: displayedSubmissionVersion(task),
         remaining, remainingStepIds: remaining.map((step) => step.id), total: steps.length,
+        ...(feature ? { feature: { ...feature } } : {}),
       };
     }
 
     function acceptanceSnapshotMatches(task, workspaceId, snapshot) {
       if (workspaceId !== snapshot.workspaceId || !isAcceptanceSnapshotCurrent(task, snapshot.taskId, snapshot.submissionVersion)) return false;
+      if ((task.delegatedReview?.featureAcceptance?.key ?? null) !== (snapshot.feature?.key ?? null)) return false;
       const ids = acceptanceStepsOf(task).filter((step) => !step.done).map((step) => step.id);
       const original = new Set(snapshot.remainingStepIds);
       const current = new Set(ids);
@@ -2978,6 +2985,10 @@ window.__ModuleLoader__.load({
 
     function acceptanceRequestOf(snapshot) {
       const payload = { id: snapshot.taskId, expected_submission_version: snapshot.submissionVersion };
+      if (snapshot.feature) {
+        if (snapshot.feature.pending || !snapshot.feature.key || snapshot.submissionVersion === null) return null;
+        payload.expected_development_group_key = snapshot.feature.key;
+      }
       const ids = snapshot.remainingStepIds;
       if (snapshot.submissionVersion === null) return payload;
       if (!ids.length) return { ...payload, expected_remaining_step_ids: [] };
@@ -3169,19 +3180,77 @@ window.__ModuleLoader__.load({
       });
     }
     async function delegatedReviewRequest(workspaceId, action, payload = {}, signal) {
-      if (!workspaceId || !['policy', 'set_policy', 'force_manual'].includes(action)) throw new Error('缺少委托评审操作范围。');
+      if (!workspaceId || !['policy', 'set_policy', 'force_manual', 'development_policy', 'set_development_policy', 'decide_development_unit'].includes(action)) {
+        throw new Error('缺少委托评审操作范围。');
+      }
       const response = await postJson('/delegated-review', { workspaceId, action, payload }, signal);
       if (response?.ok !== true) throw new Error('服务未确认委托评审操作。');
       return response;
     }
 
-    function delegatedPolicyPayload(policy, reviewedScopes = []) {
+    const emptyDevelopmentChain = (id = 'chain-1') => ({ id, title: '', paths: [] });
+    const emptyDevelopmentScope = (requirementId) => ({ requirementId, repository: '', chains: [emptyDevelopmentChain()], manualPaths: [] });
+    const developmentChainId = /^[a-z0-9][a-z0-9_-]{0,47}$/u;
+    const delegatedScopeToken = /^[0-9a-f]{64}$/u;
+
+    function selectedDevelopmentScopes(draft) {
+      return draft.requirementIds.map((id) => draft.developmentScopes.find((scope) => scope.requirementId === id) || emptyDevelopmentScope(id));
+    }
+
+    function developmentPath(value, repository = false) {
+      return (repository && value === '.') || (typeof value === 'string' && value.length > 0 && value.length <= 400
+        && value === value.trim() && value === value.normalize('NFC') && !/[\\:\x00-\x1f\x7f<>"|?*]/u.test(value)
+        && value.split('/').every((part) => part && part !== '.' && part !== '..' && !/[ .]$/u.test(part)
+          && !/^(?:\.git|con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(part)));
+    }
+
+    function developmentPaths(lines) {
+      return lines.filter((line) => line.trim());
+    }
+
+    function developmentScopeError(draft) {
+      for (const { requirementId, repository, chains, manualPaths } of selectedDevelopmentScopes(draft)) {
+        const message = (detail) => requirementId + '：' + detail;
+        if (!developmentPath(repository, true)) return message('请用工作区相对路径填写仓库；工作区自身是仓库时请填写「.」。');
+        if (!chains.length || chains.length > 12) return message('请填写 1 到 12 条业务链路。');
+        const usedIds = new Set();
+        const approved = [];
+        for (const { id, title, paths } of chains) {
+          if (!developmentChainId.test(id) || usedIds.has(id) || !title.trim() || title.trim().length > 100) {
+            return message('各链路需有不同的标识及名称。标识用小写字母、数字、连字符或下划线。');
+          }
+          usedIds.add(id);
+          const entries = developmentPaths(paths);
+          if (!entries.length || entries.length > 40 || entries.some((entry) => !developmentPath(entry))) {
+            return message('请为每条链路填写 1 到 40 个仓库相对目录；每行一个，使用 /，不含上级路径或首尾空格。');
+          }
+          for (const entry of entries) {
+            const path = entry.toLowerCase().normalize('NFC');
+            if (approved.some((earlier) => earlier === path || earlier.startsWith(path + '/') || path.startsWith(earlier + '/'))) {
+              return message('链路目录不能重复或互相包含（不区分大小写）。');
+            }
+            approved.push(path);
+          }
+        }
+        const manual = developmentPaths(manualPaths);
+        if (manual.length > 40 || new Set(manual).size !== manual.length || manual.some((entry) => !developmentPath(entry))) {
+          return message('人工例外最多 40 个不重复的仓库相对目录；每行一个。');
+        }
+      }
+      return '';
+    }
+
+    function delegatedPolicyPayload(policy, reviewedScopes = [], development = false) {
       const base = { expected_version: policy.version, confirm: true, enabled: policy.enabled };
       if (!policy.enabled) return base;
       return { ...base, requirement_ids: policy.requirementIds.slice(), types: policy.types.slice(),
         expected_scopes: reviewedScopes.map(({ id, token }) => ({ id, token })),
         reviewer_session_ids: policy.reviewerSessionIds.slice(),
-        hard_rules: policy.hardRules.map(({ expect, evidence }) => ({ expect: expect.trim(), evidence })) };
+        hard_rules: policy.hardRules.map(({ expect, evidence }) => ({ expect: expect.trim(), evidence })),
+        ...(development ? { development_scopes: selectedDevelopmentScopes(policy).map(({ requirementId, repository, chains, manualPaths }) => ({
+          requirementId, repository, chains: chains.map(({ id, title, paths }) => ({ id, title: title.trim(), paths: developmentPaths(paths) })),
+          manualPaths: developmentPaths(manualPaths),
+        })) } : {}) };
     }
 
     function isDelegatedPolicy(policy) {
@@ -3194,12 +3263,38 @@ window.__ModuleLoader__.load({
         && (!policy.enabled || !!(policy.requirementIds.length && policy.types.length && policy.hardRules.length));
     }
 
-    function delegatedPolicyError(draft, requirementIds, reviewerIds) {
+    function isDevelopmentPolicy(policy) {
+      return isDelegatedPolicy(policy) && policy.types.every((type) => DEVELOPMENT_TASK_TYPES.includes(type))
+        && Array.isArray(policy.developmentScopes) && policy.developmentScopes.length === policy.requirementIds.length
+        && new Set(policy.developmentScopes.map((scope) => scope?.requirementId)).size === policy.requirementIds.length
+        && policy.developmentScopes.every((scope) => policy.requirementIds.includes(scope?.requirementId)
+          && typeof scope.repository === 'string' && Array.isArray(scope.manualPaths) && scope.manualPaths.every((path) => typeof path === 'string')
+          && Array.isArray(scope.chains) && scope.chains.every((chain) => typeof chain?.id === 'string' && typeof chain.title === 'string'
+            && Array.isArray(chain.paths) && chain.paths.every((path) => typeof path === 'string')))
+        && (!policy.enabled || !developmentScopeError(policy));
+    }
+
+    function isDevelopmentUnit(unit) {
+      const validTask = (id) => typeof id === 'string' && /^T-\d{1,14}$/u.test(id);
+      return validTask(unit?.primaryTaskId) && Number.isSafeInteger(unit.version) && unit.version > 0
+        && typeof unit.expectedToken === 'string' && delegatedScopeToken.test(unit.expectedToken)
+        && Array.isArray(unit.memberIds) && unit.memberIds.includes(unit.primaryTaskId) && unit.memberIds.every(validTask)
+        && Array.isArray(unit.chainIds) && unit.chainIds.length > 0
+        && unit.chainIds.every((id) => typeof id === 'string' && developmentChainId.test(id))
+        && new Set(unit.chainIds).size === unit.chainIds.length && typeof unit.impact === 'string' && !!unit.impact.trim()
+        && typeof unit.baseline === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(unit.baseline)
+        && ['bounded', 'unknown', 'manual'].includes(unit.risk) && [null, 'manual', 'delegate'].includes(unit.choice);
+    }
+
+    function delegatedPolicyError(draft, requirementIds, reviewerIds, development = false) {
       if (!draft.enabled) return '';
       if (!draft.requirementIds.length || draft.requirementIds.length > 16 || draft.requirementIds.some((id) => !requirementIds.has(id))) {
         return '请选择 1 到 16 个仍有效的本工作区需求。';
       }
-      if (!draft.types.length || draft.types.some((type) => !DELEGATED_TASK_TYPES.includes(type))) return '请选择文档或调研，至少一类。';
+      const allowedTypes = development ? DEVELOPMENT_TASK_TYPES : DELEGATED_TASK_TYPES;
+      if (!draft.types.length || draft.types.some((type) => !allowedTypes.includes(type))) {
+        return development ? '请选择功能或缺陷，至少一类。' : '请选择文档或调研，至少一类。';
+      }
       if (draft.reviewerSessionIds.length > 24 || draft.reviewerSessionIds.some((id) => !reviewerIds.has(id))) {
         return '请移除已不可选的评审会话；最多选 24 个，也可留空。';
       }
@@ -3207,7 +3302,7 @@ window.__ModuleLoader__.load({
         || rule.expect.trim().length > 500 || !Object.hasOwn(DELEGATED_EVIDENCE_LABEL, rule.evidence))) {
         return '请填写 1 到 12 条必过项（每条 500 字以内），并选择证据来源。';
       }
-      return '';
+      return development ? developmentScopeError(draft) : '';
     }
     const ARTIFACT_TEXT_TYPES = new Set(['text/plain', 'text/markdown', 'text/csv', 'text/tab-separated-values', 'application/json']);
     const ARTIFACT_RASTER_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -4109,11 +4204,14 @@ window.__ModuleLoader__.load({
           if (error.status === 409) setInvalidated(true);
         })),
       },
-        stale ? h('div', { className: 'wh-form-err', role: 'status' }, '提交版本、剩余步骤或任务状态已变化。请返回核对，再打开验收确认。')
+        stale ? h('div', { className: 'wh-form-err', role: 'status' }, '提交版本、功能成员、剩余步骤或任务状态已变化。请返回核对，再打开验收确认。')
           : h('div', { className: 'wh-dialog-text' }, '确认验收任务「' + task.title + '」？（' + submissionVersionLabel(snapshot.submissionVersion) + '）'),
         !stale && task.result.summary ? h('div', { className: 'wh-quote' }, task.result.summary) : null,
         !stale ? h(AcceptanceConsensusNote, { task }) : null,
-        !stale && !payload ? h('div', { className: 'wh-form-err' }, '无法核对剩余步骤标识。请返回核对，必要时退回修改。') : null,
+        !stale && snapshot.feature ? h('div', { className: snapshot.feature.pending ? 'wh-form-err' : 'wh-form-note' },
+          snapshot.feature.pending ? '还有 ' + snapshot.feature.pending + ' 个功能成员未就绪或包含待处理的人工检查。请先核对成员。'
+            : '这次是整功能验收，同时覆盖 ' + snapshot.feature.memberCount + ' 个已就绪的成员任务，不生成成员独立签收或触发成员清理。') : null,
+        !stale && !payload && !snapshot.feature?.pending ? h('div', { className: 'wh-form-err' }, '无法核对剩余步骤或整功能成员。请返回核对，必要时退回修改。') : null,
         !stale ? h(AcceptanceStepsNote, { task, snapshot, bulk }) : null,
         !stale ? h(IncompleteChecklistNote, { task }) : null,
         !stale ? h('ul', { className: 'wh-bullets' },
@@ -5478,8 +5576,54 @@ window.__ModuleLoader__.load({
     }
 
     const DELEGATED_MANUAL_EXCEPTIONS = '有人工步骤、外部产物、双方确认、发布、权限、安全或隐私、真实数据操作、未定体验或风险，以及并入或共享资源的任务仍走人工。';
+    const DEVELOPMENT_MANUAL_EXCEPTIONS = '触及人工例外路径、权限、安全、隐私、真实数据、发布或未核清风险时，仍走人工。用户允许跨链路委托也不能免除这些限制。';
 
-    function DelegatedPolicyFields({ draft, requirements, reviewers, reviewerListKnown, update }) {
+    function DevelopmentScopeFields({ draft, requirements, update }) {
+      const editScope = (id, edit) => update((current) => {
+        const scope = current.developmentScopes.find((item) => item.requirementId === id);
+        const edited = edit(scope || emptyDevelopmentScope(id));
+        return { ...current, developmentScopes: scope ? current.developmentScopes.map((item) => item === scope ? edited : item)
+          : [...current.developmentScopes, edited] };
+      });
+      const editChain = (id, index, edit) => editScope(id, (scope) => ({ ...scope,
+        chains: scope.chains.map((chain, i) => i === index ? { ...chain, ...edit } : chain) }));
+      const pathsInput = (label, paths, onChange, hint) => h('label', { className: 'wh-field' },
+        h('span', { className: 'wh-field-label' }, label),
+        h('textarea', { className: 'wh-input wh-textarea', rows: 2, value: paths.join('\n'),
+          onChange: (e) => onChange(e.target.value.split(/\r?\n/)) }),
+        hint ? h('span', { className: 'wh-field-hint' }, hint) : null);
+      const scopes = selectedDevelopmentScopes(draft);
+      return scopes.length ? h('fieldset', { className: 'wh-delegated-group wh-delegated-policy' },
+        h('legend', { className: 'wh-field-label' }, '仓库与业务链路范围'),
+        ...scopes.map(({ requirementId, repository, chains, manualPaths }) => h('fieldset', { key: requirementId, className: 'wh-delegated-group wh-delegated-policy' },
+          h('legend', { className: 'wh-field-label' }, requirements.find(({ id }) => id === requirementId)?.label || requirementId),
+          h('label', { className: 'wh-field' }, h('span', { className: 'wh-field-label' }, '仓库相对路径'),
+            h('input', { type: 'text', className: 'wh-input', maxLength: 400, value: repository,
+              onChange: (e) => { const value = e.target.value; editScope(requirementId, (scope) => ({ ...scope, repository: value })); } }),
+            h('span', { className: 'wh-field-hint' }, '相对于工作区；工作区自身是仓库时填写「.」。')),
+          ...chains.map((chain, index) => h('fieldset', { key: index, className: 'wh-delegated-group wh-delegated-policy' },
+            h('legend', { className: 'wh-field-label' }, '链路 ' + (index + 1)),
+            h('div', { className: 'wh-form-grid' },
+              h('label', { className: 'wh-field' }, h('span', { className: 'wh-field-label' }, '链路名称'),
+                h('input', { type: 'text', className: 'wh-input', maxLength: 100, value: chain.title,
+                  onChange: (e) => editChain(requirementId, index, { title: e.target.value }) })),
+              h('label', { className: 'wh-field' }, h('span', { className: 'wh-field-label' }, '链路标识'),
+                h('input', { type: 'text', className: 'wh-input', maxLength: 48, value: chain.id,
+                  onChange: (e) => editChain(requirementId, index, { id: e.target.value }) }))),
+            pathsInput('允许目录（每行一个）', chain.paths, (paths) => editChain(requirementId, index, { paths }),
+              '相对于仓库，使用 /。各允许目录不可重复或包含彼此。'),
+            chains.length > 1 ? h('div', {}, h('button', { type: 'button', className: 'wh-btn xs', 'aria-label': '移除链路 ' + (index + 1),
+              onClick: () => editScope(requirementId, (scope) => ({ ...scope, chains: scope.chains.filter((_, i) => index !== i) })) }, '移除此链路')) : null)),
+          h('div', {}, h('button', { type: 'button', className: 'wh-btn xs', disabled: chains.length >= 12, onClick: () => editScope(requirementId, (scope) => {
+            let index = 1;
+            while (scope.chains.some(({ id }) => id === 'chain-' + index)) index += 1;
+            return { ...scope, chains: [...scope.chains, emptyDevelopmentChain('chain-' + index)] };
+          }) }, '添加链路')),
+          pathsInput('强制人工目录（每行一个，可留空）', manualPaths, (paths) => editScope(requirementId, (scope) => ({ ...scope, manualPaths: paths })),
+            '可以填写允许目录下的子目录。只要触及，整功能保留人工验收。')))) : null;
+    }
+
+    function DelegatedPolicyFields({ draft, requirements, reviewers, reviewerListKnown, update, development = false }) {
       const choose = (key, id, checked) => update((current) => ({ ...current,
         [key]: checked ? [...new Set([...current[key], id])] : current[key].filter((value) => value !== id) }));
       const options = (title, key, items, empty) => {
@@ -5496,11 +5640,14 @@ window.__ModuleLoader__.load({
         hardRules: current.hardRules.map((rule, i) => i === index ? { ...rule, [key]: value } : rule) }));
       return h(React.Fragment, null,
         h('label', { className: 'wh-checkline' }, h('input', { type: 'checkbox', checked: draft.enabled,
-          onChange: (e) => { const enabled = e.target.checked; update((current) => ({ ...current, enabled })); } }), h('span', {}, '启用委托评审试点')),
+          onChange: (e) => { const enabled = e.target.checked; update((current) => ({ ...current, enabled,
+            ...(development && enabled && !current.types.length ? { types: DEVELOPMENT_TASK_TYPES.slice() } : {}) })); } }),
+          h('span', {}, development ? '启用功能开发委托评审' : '启用委托评审试点')),
         draft.enabled ? h(React.Fragment, null,
           options('需求范围（最多 16 个）', 'requirementIds', requirements, requirements.length ? '' : '本工作区没有已确认或进行中的需求。'),
-          options('任务类型', 'types', DELEGATED_TASK_TYPES.map((id) => ({ id, label: TASK_TYPES[id].label }))),
-          options('评审会话（可留空，最多 24 个）', 'reviewerSessionIds', reviewers, reviewerListKnown
+          development ? h(DevelopmentScopeFields, { draft, requirements, update }) : null,
+          options('任务类型', 'types', (development ? DEVELOPMENT_TASK_TYPES : DELEGATED_TASK_TYPES).map((id) => ({ id, label: TASK_TYPES[id].label }))),
+          options(development ? '独立评审会话（可留空，最多 24 个）' : '评审会话（可留空，最多 24 个）', 'reviewerSessionIds', reviewers, reviewerListKnown
             ? '未选评审人或无人符合该任务的独立性要求时，只排队。'
             : '暂无法核对本工作区的评审会话。可重读规则，或留空，仅排队。'),
           h('fieldset', { className: 'wh-delegated-group wh-delegated-policy' }, h('legend', { className: 'wh-field-label' }, '项目必过项（1–12 条）'),
@@ -5519,30 +5666,111 @@ window.__ModuleLoader__.load({
             h('div', {}, h('button', { type: 'button', className: 'wh-btn xs', disabled: draft.hardRules.length >= 12,
               onClick: () => update((current) => ({ ...current, hardRules: [...current.hardRules, { expect: '', evidence: 'summary' }] })) }, '添加必过项')),
           ),
-          h('p', { className: 'wh-form-note' }, DELEGATED_MANUAL_EXCEPTIONS),
+          h('p', { className: 'wh-form-note' }, development ? DEVELOPMENT_MANUAL_EXCEPTIONS : DELEGATED_MANUAL_EXCEPTIONS),
         ) : null,
       );
     }
 
     function DelegatedPolicyConfirmation({ snapshot }) {
-      const { payload, requirements, reviewers } = snapshot;
+      const { payload, requirements, reviewers, lane } = snapshot;
+      const development = lane === 'development';
       const choices = (label, rows, fallback) => h('div', { className: 'wh-confirm-fact' },
         h('b', {}, label), rows.length ? h('ul', { className: 'wh-readable-lines' }, rows.map(({ id, label }) => h('li', { key: id }, label))) : h('div', {}, fallback));
       return payload.enabled ? h('div', { className: 'wh-confirm-facts' },
         choices('需求范围', requirements),
         ...requirements.filter((req) => req.description || req.acceptance).map((req) => h('details', { key: req.id, className: 'wh-delegated-copy' },
-          h('summary', {}, '查看 ' + req.label + ' 的范围说明'),
-          req.description ? h('div', {}, '需求说明：', h(ReadableLines, { text: req.description })) : null,
-          req.acceptance ? h('div', {}, '验收标准：', h(ReadableLines, { text: req.acceptance })) : null)),
+           h('summary', {}, '查看 ' + req.label + ' 的范围说明'),
+           req.description ? h('div', {}, '需求说明：', h(ReadableLines, { text: req.description })) : null,
+           req.acceptance ? h('div', {}, '验收标准：', h(ReadableLines, { text: req.acceptance })) : null)),
+        development ? payload.development_scopes.map(({ requirementId, repository, chains, manualPaths }) =>
+          h('div', { key: requirementId, className: 'wh-confirm-fact' },
+            h('b', {}, (requirements.find(({ id }) => id === requirementId)?.label || requirementId) + ' · 开发范围'),
+            h('div', {}, '工作区相对仓库：', h('code', {}, repository)),
+            h('ul', { className: 'wh-readable-lines' }, ...chains.map(({ id, title, paths }) => h('li', { key: id },
+              title, '（', id, '）：', paths.join('、')))),
+            h('div', {}, '强制人工目录：', manualPaths.length ? manualPaths.join('、') : '未另设目录'))) : null,
         h('div', { className: 'wh-confirm-fact' }, h('b', {}, '任务类型：'), payload.types.map((id) => TASK_TYPES[id].label).join('、')),
         choices('评审会话', reviewers, '未选择评审会话。'),
         h('div', { className: 'wh-confirm-fact' }, h('b', {}, '项目必过项'),
           h('ol', { className: 'wh-readable-lines' }, payload.hard_rules.map(({ expect, evidence }, index) =>
             h('li', { key: index, className: 'wh-delegated-copy' }, expect, '（', DELEGATED_EVIDENCE_LABEL[evidence], '）')))),
-         h('p', { className: 'wh-form-note' }, '保存后创建且符合规则的新任务默认获准入，不需逐单勾选。仅选交付范围明确、可在提交中直接核对的低风险需求。无人可接单时只排队。'),
-        h('p', { className: 'wh-form-note' }, DELEGATED_MANUAL_EXCEPTIONS),
+        h('p', { className: 'wh-form-note' }, development
+          ? '仅预授权此后创建并符合这些边界的开发任务。需求协调会话登记整功能；单链路无需逐项确认，跨链路需按影响范围作出选择。无人可接单时只排队。'
+          : '保存后创建且符合规则的新任务默认获准入，不需逐单勾选。仅选交付范围明确、可在提交中直接核对的低风险需求。无人可接单时只排队。'),
+        h('p', { className: 'wh-form-note' }, development ? DEVELOPMENT_MANUAL_EXCEPTIONS : DELEGATED_MANUAL_EXCEPTIONS),
         h('p', { className: 'wh-form-note' }, '保存新版本会使旧规则下尚未归集的任务转人工；已归集的回执保留。'),
-      ) : h('p', { className: 'wh-form-note' }, '停用后，新任务不进入试点。在途委托转人工，已归集的独立评审回执保留。');
+      ) : h('p', { className: 'wh-form-note' }, development
+        ? '停用后，新功能开发任务不进入委托评审；在途开发委托转人工，已归集回执保留。文档／调研规则不受影响。'
+        : '停用后，新任务不进入试点。在途委托转人工，已归集的独立评审回执保留。');
+    }
+
+    function developmentUnitPresentation(unit, primary) {
+      if (unit.risk === 'unknown') return { status: '风险尚未核清 · 走人工验收' };
+      if (unit.risk === 'manual') return { status: '触及人工底线 · 走人工验收' };
+      if (unit.choice === 'manual') return { status: '已选择保留人工验收' };
+      const review = primary?.delegatedReview;
+      // The current task view can already identify a manual-only boundary in addition to the proposed unit's risk.
+      if (review?.lane === 'development' && review.state === 'manual' && review.reason
+        && !['development-owner-decision', 'development-unit-missing'].includes(review.reason)) {
+        return { status: unit.choice === 'delegate' ? '已允许本版委托 · 当前仍走人工验收' : '当前走人工验收', reason: review.reasonLabel };
+      }
+      if (unit.choice === 'delegate') return { status: '已允许本版委托', canChooseManual: true };
+      if (unit.chainIds.length > 1) return { status: '跨链路 · 等待确认', pending: true, canChooseManual: true };
+      return { status: '单链路 · 沿用已确认的规则', canChooseManual: true };
+    }
+
+    function developmentUnitLabels(unit, policy, tasks) {
+      const primary = tasks.get(unit.primaryTaskId);
+      const chains = policy.developmentScopes.find(({ requirementId }) => requirementId === primary?.requirementId)?.chains;
+      return {
+        title: unit.title || primary?.title || unit.primaryTaskId,
+        members: unit.memberIds.map((id) => tasks.get(id)?.title ? id + ' · ' + tasks.get(id).title : id),
+        chains: unit.chainIds.map((id) => {
+          const title = chains?.find((chain) => chain.id === id)?.title;
+          return title ? title + '（' + id + '）' : id;
+        }),
+      };
+    }
+
+    function DevelopmentUnitFacts({ unit, labels }) {
+      return h('div', { className: 'wh-confirm-facts' },
+        h('div', { className: 'wh-confirm-fact' }, h('b', {}, '业务影响：'), h('span', { className: 'wh-delegated-copy' }, unit.impact)),
+        h('div', { className: 'wh-confirm-fact' }, h('b', {}, '涉及链路：'), labels.chains.join('、')),
+        h('div', { className: 'wh-confirm-fact' }, h('b', {}, '整功能成员：'), labels.members.join('、')),
+        h('div', { className: 'wh-confirm-fact' }, h('b', {}, '固定基线：'), h('code', {}, unit.baseline)));
+    }
+
+    function DevelopmentUnits({ units, policy, tasks, busy, onChoose }) {
+      const byId = new Map(tasks.map((task) => [task.id, task]));
+      const presented = units.map((unit) => ({ unit, ...developmentUnitPresentation(unit, byId.get(unit.primaryTaskId)) }));
+      presented.sort((a, b) => Number(!!b.pending) - Number(!!a.pending));
+      return h('section', { className: 'wh-delegated-policy' },
+        h('h4', { className: 'wh-sec-title wh-delegated-focus' }, '整功能验收选择'),
+        h('p', { className: 'wh-field-hint' }, '由需求协调会话登记影响、链路、成员和基线。同一版不重复确认；范围扩大或变化时，按新的影响重新选择。'),
+        presented.length ? presented.map(({ unit, pending, canChooseManual, status, reason }) => {
+          const labels = developmentUnitLabels(unit, policy, byId);
+          const action = (choice, label, primary) => h('button', { type: 'button', className: 'wh-btn sm' + (primary ? ' primary' : ''),
+            disabled: busy, onClick: () => onChoose(unit, labels, choice) }, label);
+          const facts = h(DevelopmentUnitFacts, { unit, labels });
+          const manual = canChooseManual ? action('manual', '保留人工验收…', false) : null;
+          return h('article', { key: unit.primaryTaskId, className: 'wh-delegated-group wh-delegated-unit' },
+            h('div', { className: 'wh-confirm-fact' }, h('b', {}, labels.title), ' · ' + unit.primaryTaskId),
+            h('div', {}, '范围第 ' + unit.version + ' 版 · ' + status),
+            typeof reason === 'string' && reason ? h('div', { className: 'wh-field-hint' }, reason) : null,
+            pending ? h(React.Fragment, null, facts,
+              h('div', { className: 'wh-form-taglist' }, manual, action('delegate', '允许委托评审…', true)))
+              : h('details', {}, h('summary', {}, canChooseManual ? '查看影响与人工选项' : '查看影响范围'), facts, manual));
+        }) : h('p', { className: 'wh-form-note' }, '暂无可查看的功能。需求协调会话登记后会在这里显示。'));
+    }
+
+    function DevelopmentUnitConfirmation({ snapshot }) {
+      const { unit, labels, payload } = snapshot;
+      return h('div', { className: 'wh-confirm-facts' },
+        h('div', { className: 'wh-confirm-fact' }, h('b', {}, labels.title + ' · ' + unit.primaryTaskId), ' · 范围第 ' + unit.version + ' 版'),
+        h(DevelopmentUnitFacts, { unit, labels }),
+        h('p', { className: 'wh-form-note' }, payload.choice === 'delegate'
+          ? '允许此版整功能进入委托流程，但仍需符合人工边界并由独立评审核对同版证据。此选择不是验收，不会确认任务完成。'
+          : '保留此版整功能的人工验收，不会勾选验收步骤或签收。本选择随当前影响范围保留。'));
     }
 
     function SettingsModal({ data, act, onClose, onPolicySaved }) {
@@ -5560,13 +5788,17 @@ window.__ModuleLoader__.load({
       const [pilot, setPilot] = React.useState(null);
       const [confirmation, setConfirmation] = React.useState(null);
       const readRef = React.useRef(null);
+      const draftsByLane = React.useRef(new Map());
       const mounted = React.useRef(true);
       const pilotHeading = React.useRef(null);
       const pilotEntry = React.useRef(null);
       const pilotError = React.useRef(null);
       const pilotWasOpen = React.useRef(false);
       const inScope = !!workspaceId && workspaceId === data?.workspaceId;
-      const pilotPhase = confirmation ? 'confirm' : pilot?.status;
+      const lane = pilot?.lane || 'document';
+      const development = lane === 'development';
+      const developmentTasks = development && inScope ? asArray(data.state?.tasks).filter((task) => task?.id) : [];
+      const pilotPhase = pilot ? lane + ':' + (confirmation?.kind || pilot.status) : '';
       React.useEffect(() => {
         mounted.current = true;
         return () => { mounted.current = false; readRef.current?.abort(); };
@@ -5587,38 +5819,59 @@ window.__ModuleLoader__.load({
       const sessions = new Map(asArray(inScope ? data.sessions : null).filter(Boolean).map((session) => [session.id, session]));
       const reviewers = asArray(pilot?.reviewerIds).map((id) => ({ id,
         label: sessions.get(id)?.title ? sessions.get(id).title + ' · ' + id : '会话 ' + id }));
-      const loadPolicy = async (notice = '') => {
+      const loadPolicy = async (kind = 'document', notice = '', restoreDraft = false) => {
         if (!inScope) return;
         readRef.current?.abort();
         const controller = new AbortController();
         readRef.current = controller;
+        const isDevelopment = kind === 'development';
+        const remembered = restoreDraft ? draftsByLane.current.get(kind) : null;
+        if (!restoreDraft) draftsByLane.current.delete(kind);
         setConfirmation(null);
-        setPilot({ status: 'loading', notice });
+        setPilot({ lane: kind, status: 'loading', notice });
         try {
-          const data = await delegatedReviewRequest(workspaceId, 'policy', {}, controller.signal);
-          if (!isDelegatedPolicy(data.policy)) throw new Error('未收到可核对的规则。');
+          const data = await delegatedReviewRequest(workspaceId, isDevelopment ? 'development_policy' : 'policy', {}, controller.signal);
+          const valid = isDevelopment ? isDevelopmentPolicy(data.policy) && Array.isArray(data.units) && data.units.every(isDevelopmentUnit)
+            : isDelegatedPolicy(data.policy);
+          if (!valid) throw new Error('未收到可核对的规则。');
           if (controller.signal.aborted || !mounted.current) return;
+          const currentDraft = remembered?.version === data.policy.version ? remembered.draft : data.policy;
+          if (remembered && currentDraft === data.policy) notice += (notice ? ' ' : '') + '规则已换版，未保留旧草稿。请检查最新规则。';
+          draftsByLane.current.delete(kind);
           const reviewerListKnown = Array.isArray(data.eligibleReviewerIds);
-          setPilot({ status: 'ready', policy: data.policy, draft: data.policy, notice, reviewerListKnown,
+          setPilot({ lane: kind, status: 'ready', policy: data.policy, draft: currentDraft, notice, reviewerListKnown,
+            units: isDevelopment && data.policy.enabled ? data.units : [],
             requirementScopes: asArray(data.requirementScopes).filter((item) => typeof item?.id === 'string'
-              && typeof item.scope === 'string' && typeof item.token === 'string' && /^[0-9a-f]{64}$/.test(item.token)),
+              && typeof item.scope === 'string' && typeof item.token === 'string' && delegatedScopeToken.test(item.token)),
             reviewerIds: [...new Set(asArray(data.eligibleReviewerIds).filter((id) => typeof id === 'string' && id))] });
         } catch (e) {
           if (controller.signal.aborted || !mounted.current) return;
-          setPilot({ status: [401, 403].includes(e.status) ? 'denied' : 'readError', notice });
+          setPilot({ lane: kind, status: [401, 403].includes(e.status) ? 'denied' : 'readError', notice });
         }
+      };
+      const switchLane = (kind) => {
+        if (workingRef.current || confirmation || kind === lane || !inScope) return;
+        if (pilot?.status === 'ready' && pilot.draft !== pilot.policy) {
+          draftsByLane.current.set(lane, { version: pilot.policy.version, draft: pilot.draft });
+        }
+        return loadPolicy(kind, '', true);
       };
       const backToSettings = () => {
         if (workingRef.current) return;
         readRef.current?.abort();
+        draftsByLane.current.clear();
         setConfirmation(null);
         setPilot(null);
       };
-      const close = () => { if (!workingRef.current) onClose(); };
+      const close = () => {
+        if (workingRef.current) return;
+        if (confirmation) setConfirmation(null);
+        else onClose();
+      };
       const updateDraft = (edit) => setPilot((current) => ({ ...current, draft: edit(current.draft), error: '' }));
       const checkPolicy = () => {
         if (workingRef.current || !inScope || pilot?.status !== 'ready' || confirmation) return;
-        const error = delegatedPolicyError(pilot.draft, new Set(requirements.map(({ id }) => id)), new Set(reviewers.map(({ id }) => id)));
+        const error = delegatedPolicyError(pilot.draft, new Set(requirements.map(({ id }) => id)), new Set(reviewers.map(({ id }) => id)), development);
         if (error) { setPilot((current) => ({ ...current, error })); return; }
         const resolve = (ids, choices) => asArray(ids).map((id) => choices.find((item) => item.id === id));
         const reviewed = pilot.draft.enabled ? resolve(pilot.draft.requirementIds, requirements) : [];
@@ -5626,12 +5879,13 @@ window.__ModuleLoader__.load({
           setPilot((current) => ({ ...current, error: '无法核对所选需求的范围版本。请刷新任务中心并重读规则。' }));
           return;
         }
-        const payload = delegatedPolicyPayload(pilot.draft, reviewed);
+        const payload = delegatedPolicyPayload(pilot.draft, reviewed, development);
         setPilot((current) => ({ ...current, error: '' }));
-        setConfirmation({ workspaceId, payload, requirements: reviewed, reviewers: resolve(payload.reviewer_session_ids, reviewers) });
+        setConfirmation({ kind: 'policy', lane, workspaceId, payload, requirements: reviewed, reviewers: resolve(payload.reviewer_session_ids, reviewers) });
       };
       const savePolicy = async () => {
-        if (!confirmation || !inScope || confirmation.workspaceId !== workspaceId || workingRef.current) return;
+        if (confirmation?.kind !== 'policy' || confirmation.lane !== lane || !inScope
+          || confirmation.workspaceId !== workspaceId || workingRef.current) return;
         const { payload } = confirmation;
         if (payload.expected_version !== pilot?.policy?.version
           || confirmation.requirements.some((item) => !requirements.some(({ id, scope, token }) => id === item.id && scope === item.scope && token === item.token))) {
@@ -5644,27 +5898,80 @@ window.__ModuleLoader__.load({
         try {
           let result;
           try {
-            result = await delegatedReviewRequest(workspaceId, 'set_policy', payload);
+            result = await delegatedReviewRequest(workspaceId, development ? 'set_development_policy' : 'set_policy', payload);
           } catch (e) {
             if (!mounted.current) return;
             setConfirmation(null);
-            if (e.status === 409) await loadPolicy('规则或所选范围已变化，请核对最新规则后再次确认。');
-            else if ([401, 403].includes(e.status)) setPilot({ status: 'denied' });
+            if (e.status === 409) await loadPolicy(lane, '规则或所选范围已变化，请核对最新规则后再次确认。');
+            else if ([401, 403].includes(e.status)) setPilot({ lane, status: 'denied' });
             else if (e.status === 400) setPilot((current) => ({ ...current, error: errText(e) }));
-            else setPilot({ status: 'readError', notice: '未能确认保存结果。请先重读规则，不要重复保存。' });
+            else if (e.status === 413 && development) setPilot((current) => ({ ...current, error: '规则内容超过服务允许的大小，请缩小范围后重试。' }));
+            else setPilot({ lane, status: 'readError', notice: '未能确认保存结果。请先重读规则，不要重复保存。' });
             return;
           }
           if (!mounted.current) return;
           setConfirmation(null);
-          const valid = isDelegatedPolicy(result.policy);
-          if (valid) setPilot((current) => ({ ...current, policy: result.policy, draft: result.policy,
-            notice: result.unchanged ? '规则未变化，原版本及在途评审保留。' : '规则已保存。', error: '' }));
-          else setPilot({ status: 'readError', notice: '规则已保存，但未收到新版本。请重读规则，不要重复保存。' });
+          const valid = development ? isDevelopmentPolicy(result.policy) : isDelegatedPolicy(result.policy);
+          const notice = result.unchanged ? '规则未变化，原版本及在途评审保留。' : '规则已保存。';
+          if (development) await loadPolicy(lane, valid ? notice : '未能核对保存回执。请以重读的规则为准，不要重复保存。');
+          else if (valid) setPilot((current) => ({ ...current, policy: result.policy, draft: result.policy, notice, error: '' }));
+          else setPilot({ lane, status: 'readError', notice: '规则已保存，但未收到新版本。请重读规则，不要重复保存。' });
           if (!result.unchanged && onPolicySaved) {
             let refreshed;
             try { refreshed = await onPolicySaved(workspaceId); } catch (e) { /* The write has already committed. */ }
             if (mounted.current && !refreshed) setPilot((current) => ({ ...current,
               notice: current.notice + ' 任务状态刷新失败，请稍后刷新，不要重复保存。' }));
+          }
+        } finally {
+          workingRef.current = false;
+          if (mounted.current) setWorking(false);
+        }
+      };
+      const chooseDevelopmentUnit = (unit, labels, choice) => {
+        if (workingRef.current || !inScope || !development || confirmation || pilot?.status !== 'ready' || !pilot.policy.enabled
+          || pilot.draft !== pilot.policy || !pilot.units.includes(unit)) return;
+        const presented = developmentUnitPresentation(unit, developmentTasks.find((task) => task.id === unit.primaryTaskId));
+        if (!(choice === 'delegate' ? presented.pending : choice === 'manual' && presented.canChooseManual)) return;
+        setPilot((current) => ({ ...current, error: '', notice: '' }));
+        setConfirmation({ kind: 'unit', lane, workspaceId, version: pilot.policy.version, unit, labels,
+          payload: { primaryTaskId: unit.primaryTaskId, expectedToken: unit.expectedToken, choice, confirm: true } });
+      };
+      const saveDevelopmentUnit = async () => {
+        if (confirmation?.kind !== 'unit' || !development || !inScope || confirmation.workspaceId !== workspaceId || workingRef.current) return;
+        const { payload, unit } = confirmation;
+        const presented = developmentUnitPresentation(unit, developmentTasks.find((task) => task.id === unit.primaryTaskId));
+        if (confirmation.version !== pilot?.policy?.version || !pilot?.units?.some((entry) => entry.primaryTaskId === unit.primaryTaskId
+          && entry.version === unit.version && entry.expectedToken === payload.expectedToken)
+          || !(payload.choice === 'delegate' ? presented.pending : presented.canChooseManual)) {
+          await loadPolicy(lane, '功能范围或选择已变化，请核对最新影响后重新确认。');
+          return;
+        }
+        workingRef.current = true;
+        setWorking(true);
+        try {
+          let result;
+          try {
+            result = await delegatedReviewRequest(workspaceId, 'decide_development_unit', payload);
+          } catch (e) {
+            if (!mounted.current) return;
+            setConfirmation(null);
+            if ([401, 403].includes(e.status)) setPilot({ lane, status: 'denied', notice: '没有保存本次选择的权限。' });
+            else if (e.status === 409) await loadPolicy(lane, '功能范围或选择已变化，请核对最新影响后重新确认。');
+            else if (e.status === 400) await loadPolicy(lane, '本次选择未保存。' + errText(e));
+            else await loadPolicy(lane, '未能确认选择是否已保存。请以重读的状态为准，不要重复提交。');
+            return;
+          }
+          if (!mounted.current) return;
+          const saved = isDevelopmentUnit(result.unit) && result.unit.primaryTaskId === unit.primaryTaskId
+            && result.unit.version === unit.version && result.unit.choice === payload.choice;
+          const notice = saved ? (result.unchanged ? '该版功能已有相同选择。' : '第 ' + unit.version + ' 版的整功能选择已保存。')
+            : '未能核对选择回执。请以重读的状态为准，不要重复提交。';
+          await loadPolicy(lane, notice);
+          if (saved && !result.unchanged && onPolicySaved) {
+            let refreshed;
+            try { refreshed = await onPolicySaved(workspaceId); } catch (e) { /* The write has already committed. */ }
+            if (mounted.current && !refreshed) setPilot((current) => ({ ...current,
+              notice: current.notice + ' 任务状态刷新失败，请稍后刷新，不要重复提交。' }));
           }
         } finally {
           workingRef.current = false;
@@ -5710,24 +6017,35 @@ window.__ModuleLoader__.load({
       };
       if (pilot) {
         const saved = pilot.policy;
-        const heading = confirmation ? '核对试点规则变更' : '当前规则';
+        const unitConfirmation = confirmation?.kind === 'unit';
+        const heading = unitConfirmation ? '核对整功能选择' : confirmation ? development ? '核对功能开发规则变更' : '核对试点规则变更'
+          : development ? '功能开发规则' : '文档／调研规则';
+        const dirty = pilot.draft !== saved;
         return h(Dialog, {
-          title: '委托评审试点', subtitle: '工作区：' + (inScope && data.workspace?.title ? data.workspace.title + ' · ' : '') + workspaceId,
+          title: '委托评审', subtitle: '工作区：' + (inScope && data.workspace?.title ? data.workspace.title + ' · ' : '') + workspaceId,
           width: 600, onClose: close,
           footer: confirmation ? [
-            h('button', { key: 'cancel-confirm', type: 'button', className: 'wh-btn', disabled: working, onClick: () => setConfirmation(null) }, '取消确认'),
-            h('button', { key: 'save-pilot', type: 'button', className: 'wh-btn primary', disabled: working || !inScope, onClick: savePolicy },
-               working ? '保存中…' : confirmation.payload.enabled ? (saved?.enabled ? '确认保存新版本' : '确认启用') : '确认停用'),
+            h('button', { key: 'cancel-confirm', type: 'button', className: 'wh-btn', disabled: working, onClick: close }, '取消确认'),
+            h('button', { key: 'save-pilot', type: 'button', className: 'wh-btn primary', disabled: working || !inScope,
+              onClick: unitConfirmation ? saveDevelopmentUnit : savePolicy },
+              working ? '保存中…' : unitConfirmation ? (confirmation.payload.choice === 'delegate' ? '确认允许委托' : '确认保留人工')
+                : confirmation.payload.enabled ? (saved?.enabled ? '确认保存新版本' : '确认启用') : '确认停用'),
           ] : [
             h('button', { key: 'back', type: 'button', className: 'wh-btn', disabled: working, onClick: backToSettings }, '返回设置'),
             pilot.status === 'ready' ? h('button', { key: 'preview', type: 'button', className: 'wh-btn primary', disabled: working || !inScope, onClick: checkPolicy }, '检查规则变更')
-              : pilot.status === 'readError' ? h('button', { key: 'retry', type: 'button', className: 'wh-btn primary', disabled: working || !inScope, onClick: () => loadPolicy() }, '重读规则') : null,
+              : pilot.status === 'readError' ? h('button', { key: 'retry', type: 'button', className: 'wh-btn primary', disabled: working || !inScope,
+                onClick: () => loadPolicy(lane, '', true) }, '重读规则') : null,
           ],
         }, h('div', { className: 'wh-delegated-policy' },
+          h('div', { className: 'wh-form-taglist', role: 'group', 'aria-label': '委托评审规则类别' },
+            [['document', '文档／调研'], ['development', '功能开发']].map(([kind, label]) => h('button', {
+              key: kind, type: 'button', className: 'wh-btn sm' + (kind === lane ? ' primary' : ''), 'aria-pressed': kind === lane,
+              disabled: working || !inScope || !!confirmation, onClick: () => switchLane(kind),
+            }, label))),
           h('h3', { className: 'wh-sec-title wh-delegated-focus', tabIndex: -1, ref: pilotHeading }, heading),
           pilot.notice ? h('p', { className: 'wh-form-note', role: 'status' }, pilot.notice) : null,
           !inScope ? h('p', { className: 'wh-form-err', role: 'alert' }, '工作区已变化，请关闭后重新打开。')
-            : confirmation ? h(DelegatedPolicyConfirmation, { snapshot: confirmation })
+            : confirmation ? h(unitConfirmation ? DevelopmentUnitConfirmation : DelegatedPolicyConfirmation, { snapshot: confirmation })
               : pilot.status === 'loading' ? h('p', { className: 'wh-form-note', role: 'status' }, '正在读取规则…')
                 : pilot.status === 'denied' ? h('p', { className: 'wh-form-err', role: 'alert' }, '只有工作区的宿主所有者可以读取或修改此规则。')
                   : pilot.status === 'readError' ? h('p', { className: 'wh-form-err', role: 'alert' }, '无法读取规则，当前启用状态未知。')
@@ -5735,11 +6053,17 @@ window.__ModuleLoader__.load({
                       h('p', { className: 'wh-form-note' }, saved.enabled ? '已启用 · 第 ' + saved.version + ' 版'
                          : saved.version ? '已停用 · 第 ' + saved.version + ' 版' : '未启用（默认）',
                          saved.updatedAt ? ' · 更新于 ' + fmtDateTime(saved.updatedAt) : ''),
+                      development ? h('p', { className: 'wh-field-hint' }, '仅工作区宿主所有者可预授权功能开发。规则按需求、仓库和业务链路限定范围，不影响文档／调研。') : null,
                       saved.enabled ? h('p', { className: 'wh-form-note' }, '改动规则会让原来尚未归集的任务转人工；相同规则不会换版。') : null,
                       h('div', {}, h('button', { type: 'button', className: 'wh-btn xs', disabled: working,
-                        onClick: () => loadPolicy() }, pilot.draft === saved ? '重读规则' : '放弃修改并重读规则')),
+                        onClick: () => loadPolicy(lane) }, dirty ? '放弃修改并重读规则' : '重读规则')),
                       pilot.error ? h('p', { className: 'wh-form-err', role: 'alert', ref: pilotError, tabIndex: -1 }, pilot.error) : null,
-                      h(DelegatedPolicyFields, { draft: pilot.draft, requirements, reviewers, reviewerListKnown: pilot.reviewerListKnown, update: updateDraft }),
+                      development && saved.enabled ? h(React.Fragment, null,
+                        dirty && pilot.units.length ? h('p', { className: 'wh-form-note' }, '请先保存或放弃规则修改，再决定整功能的验收方式。') : null,
+                        h(DevelopmentUnits, { units: pilot.units, policy: saved, tasks: developmentTasks,
+                          busy: working || dirty, onChoose: chooseDevelopmentUnit })) : null,
+                      h(DelegatedPolicyFields, { draft: pilot.draft, requirements, reviewers, reviewerListKnown: pilot.reviewerListKnown,
+                        update: updateDraft, development }),
                     ),
         ));
       }
@@ -5769,9 +6093,9 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'wh-form-note' }, '任务中心不会删除会话、任务、需求或记忆；归档与清理均可恢复或保留回查。'),
         h('div', { className: 'wh-field' },
-          h('div', { className: 'wh-field-hint' }, '仅为符合工作区规则的新建低风险任务开放。'),
+          h('div', { className: 'wh-field-hint' }, '文档／调研与功能开发使用不同规则；仅适用于符合所选范围的新任务。'),
           h('div', {}, h('button', { type: 'button', className: 'wh-btn sm', ref: pilotEntry,
-            disabled: working || !inScope, onClick: () => loadPolicy() }, '委托评审试点…')),
+            disabled: working || !inScope, onClick: () => loadPolicy() }, '委托评审…')),
         ),
         h('div', { className: 'wh-form-note', style: { marginTop: '10px' } },
           '持久化：SQLite',

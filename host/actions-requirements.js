@@ -1,6 +1,6 @@
 import * as store from './store.js';
 import { requireDelegatedOwner } from './delegated-policy.js';
-import { isDelegatedCompletion } from './delegated-review.js';
+import { isDelegatedCompletion, isDelegatedProtectedCompletion } from './delegated-review.js';
 import {
   TASK_STATUS_LABELS,
   PRIORITIES,
@@ -689,7 +689,7 @@ export function installRequirementActions(HubService) {
       if (req.status === 'on_hold') throw new HubError('需求处于搁置，请先恢复再收口', 'requirement/on-hold', 400);
       if (req.status === 'done' || req.status === 'cancelled') throw new HubError(`需求已经是「${req.status}」`, 'requirement/invalid-state', 400);
       const tasks = state.tasks.filter((t) => t.requirementId === req.id);
-      if (tasks.some(isDelegatedCompletion)) requireDelegatedOwner(c.delegatedOwner, c.agent);
+      if (tasks.some(isDelegatedProtectedCompletion)) requireDelegatedOwner(c.delegatedOwner, c.agent);
       const open = tasks.filter((t) => !isClosedStatus(t.status));
       if (open.length > 0) {
         throw new HubError(
@@ -998,7 +998,7 @@ export function installRequirementActions(HubService) {
         throw new HubError('只有已完成或已取消的需求可以归档', 'requirement/invalid-state', 400);
       }
       const linked = state.tasks.filter((t) => t.requirementId === req.id);
-      if (linked.some(isDelegatedCompletion)) requireDelegatedOwner(c.delegatedOwner, c.agent);
+      if (linked.some(isDelegatedProtectedCompletion)) requireDelegatedOwner(c.delegatedOwner, c.agent);
       const pending = linked.filter((t) => !t.archivedAt);
       const blocking = pending.filter((t) => (
         req.status === 'done' ? t.status !== 'done' : !isClosedStatus(t.status)

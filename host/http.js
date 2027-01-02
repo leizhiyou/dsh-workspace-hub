@@ -75,8 +75,13 @@ export function installHttpRoute(ctx, service) {
           const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : '';
           if (!workspaceId) throw new HubError('缺少 workspaceId', 'http/workspace-required', 400);
           if (body.action === 'policy') return sendJson(res, 200, { ok: true, ...await service.readDelegatedPolicy(workspaceId, delegatedOwner) });
-          const action = body.action === 'set_policy' ? 'delegatedReview.setPolicy'
-            : (body.action === 'force_manual' ? 'delegatedReview.forceManual' : null);
+          if (body.action === 'development_policy') return sendJson(res, 200, { ok: true, ...await service.readDelegatedPolicy(workspaceId, delegatedOwner, true) });
+          if (body.action === 'development_receipt') return sendJson(res, 200, { ok: true, ...await service.readDevelopmentReceipt(workspaceId, delegatedOwner, body.payload) });
+          const action = new Map([
+            ['set_policy', 'delegatedReview.setPolicy'], ['force_manual', 'delegatedReview.forceManual'],
+            ['set_development_policy', 'delegatedReview.setDevelopmentPolicy'],
+            ['decide_development_unit', 'delegatedReview.setDevelopmentDecision'],
+          ]).get(body.action);
           if (!action) throw new HubError('不支持此委托规则操作。', 'delegated-review/unknown-operation', 400);
           const value = await service.handleAction(workspaceId, action, body.payload, { delegatedOwner, signal: peer.signal });
           return sendJson(res, 200, { ok: true, ...value });

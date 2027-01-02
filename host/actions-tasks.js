@@ -5,7 +5,8 @@ import { normalizeSharedNoteFormat, noteText } from './note-format.js';
 import { afterCoordinationCommit, replaceCoordinationExecutor, satisfyCoordinationWaits, stageCoordinationWakes } from './coordination-wakes.js';
 import { normalizeDeliveryDisclosure, prepareArtifactFreeze } from './artifact-actions.js';
 import { admitDelegatedTask, requireDelegatedOwner } from './delegated-policy.js';
-import { assertPreservedDelegatedClaim, isDelegatedCompletion, markDelegatedStart, preserveDelegatedFirstClaim, requiresDelegatedClaimChoice, stageDelegatedSubmission } from './delegated-review.js';
+import { assertPreservedDelegatedClaim, isDelegatedProtectedCompletion, markDelegatedStart, preserveDelegatedFirstClaim, requiresDelegatedClaimChoice, stageDelegatedSubmission } from './delegated-review.js';
+import { developmentAcceptanceSnapshot } from './delegated-development.js';
 import {
   TASK_TYPES,
   TASK_TYPE_KEYS,
@@ -766,7 +767,7 @@ export function installTaskActions(HubService) {
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复再编辑', 'task/archived', 400);
       const reviewScopeFields = { title: task.title, description: task.description, acceptance: task.acceptance,
         type: task.type, module_id: task.moduleId, module: task.moduleId, requirement_id: task.requirementId, requirement: task.requirementId };
-      if (isDelegatedCompletion(task) && Object.entries(reviewScopeFields).some(([key, value]) => has(p, key) && clean(p[key]) !== clean(value))) {
+      if (isDelegatedProtectedCompletion(task) && Object.entries(reviewScopeFields).some(([key, value]) => has(p, key) && clean(p[key]) !== clean(value))) {
         throw new HubError('委托评审已按原范围归集。请先重开，再修改任务内容或归属。', 'delegated-review/collected-frozen', 409);
       }
       if (has(p, 'title')) {
@@ -850,7 +851,7 @@ export function installTaskActions(HubService) {
         throw new HubError('不支持的委托认领方式。', 'delegated-review/invalid-claim-mode', 400);
       }
       if (delegatedClaim === 'manual' || (delegatedClaim === 'preserve' && !c.agent)) requireDelegatedOwner(c.delegatedOwner, c.agent);
-      if (!c.agent && !delegatedClaim && requiresDelegatedClaimChoice(state, task)) {
+      if ((!c.agent || task.delegatedReview?.lane === 'development') && !delegatedClaim && requiresDelegatedClaimChoice(state, task)) {
         throw new HubError('请明确选择保留委托资格或按人工认领。', 'delegated-review/claim-mode-required', 409);
       }
       if (delegatedClaim === 'manual' && (task.startedAt || !task.delegatedReview?.admissionVersion)) {
@@ -1900,7 +1901,7 @@ export function installTaskActions(HubService) {
       task.lastProgressAt = now;
       task.updatedAt = now;
       this.submitNodes(task);
-      if (task.delegatedReview?.admissionVersion) stageDelegatedSubmission(this, c, task);
+      if (task.delegatedReview?.admissionVersion) await stageDelegatedSubmission(this, c, task);
       const visibleSharedNotes = (state.taskNotes || []).filter(
         (note) => note.taskId === task.id && ['visible', 'confirmed'].includes(taskNoteVisibility(note)),
       );
@@ -2093,6 +2094,15 @@ export function installTaskActions(HubService) {
           || (bulk ? !seenIds.length : seenIds.length !== 0) || seenIds.length > 50
           || seenIds.some((id) => typeof id !== 'string' || !id || id.length > 128) || new Set(seenIds).size !== seenIds.length)) throw invalidBulk();
       const version = checkObservedSubmission(task, p);
+      const feature = developmentAcceptanceSnapshot(state, task);
+      if (feature || has(p, 'expected_development_group_key')) {
+        if (!c.artifactOwner) throw new HubError('整功能验收需要经过认证的工作区用户。', 'task/accept-user-only', 403);
+        if (!feature || !isPositiveVersion(p.expected_submission_version) || p.expected_development_group_key !== feature.key) {
+          throw new HubError('整功能成员或提交已变化，请返回后重新核对。', 'delegated-review/stale-development-unit', 409);
+        }
+        if (feature.pending) throw new HubError('还有功能成员未就绪或包含须先确认的人工步骤。', 'delegated-review/development-members-pending', 409);
+        c.manageDelegated = true;
+      }
       const submission = this.taskConsensusInfo(task).submission;
       if (submission.state === 'unverifiable') {
         throw new HubError(submission.blocker, 'task/consensus-submission-unverifiable', 409);
@@ -2131,6 +2141,20 @@ export function installTaskActions(HubService) {
       task.blocked = null;
       task.updatedAt = now;
       this.completeNodes(task);
+      for (const subject of feature?.subjects || []) {
+        const member = state.tasks.find(({ id }) => id === subject.id);
+        if (member.status !== 'review') continue;
+        member.delegatedReview.developmentCoverage = { source: 'user', primaryTaskId: task.id,
+          primarySubmissionVersion: version, memberSubmissionVersion: subject.version, at: now };
+        member.status = 'done';
+        member.completedAt = now;
+        member.updatedAt = now;
+        member.lastProgressAt = now;
+        member.nextStep = null;
+        this.completeNodes(member);
+        this.log(state, c, { type: 'task', action: 'development-member-covered', level: 'key', label: '任务 · 随整功能归集',
+          title: `${member.id} 随整功能人工验收归集`, taskId: member.id, requirementId: member.requirementId || undefined });
+      }
       if (bulk) {
         this.log(state, c, {
           type: 'task', action: 'acceptance-batch', level: 'detail', label: '任务 · 批量确认验收步骤',

@@ -41,6 +41,7 @@
 - **需求详情「验收」页签**：需求级验收说明可直接编辑保存；任务按验收顺序排列，可上移/下移；选择任务查看只读步骤总览，点击「打开任务验收 →」跳到任务中勾选与验收。
 - **Agent 工具**：`hub_board`、`hub_requirement`、`hub_task`、`hub_session`、`hub_memory`、`hub_module`、`hub_timeline`、`hub_history`、`hub_route`。`hub_task` 另有 `add_note` / `add_collaborator` / `remove_collaborator` 以及批量 `archive_many` / `restore_many`（用 `ids`）；`hub_session` 负责当前会话的私有笔记、共享到任务、提议项目候选、协作者操作和 `summarize` 摘要候选，私有笔记支持标题并给出各类型的写作格式。任务和需求工具说明要求说明文字面向人，多要点使用小节标题与编号列表。
 - **设置弹窗**：显示当前 SQLite 文件位置与 schema 版本，提供「备份数据库」「导出当前工作区 JSON」。
+- **功能开发委托评审**：在「委托评审 → 功能开发」限定需求、仓库、业务链路和独立评审池。默认关闭，旧任务不会因设置变化切换验收方式。预授权的低风险单链路可直接参审，跨链路只按整个功能确认一次；高风险仍走人工。见[配置与验收说明](docs/DELEGATED-REVIEW-DEVELOPMENT.md)。
 
 ## 功能概览
 

@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as store from './store.js';
-import { isDelegatedCompletion } from './delegated-review.js';
+import { isDelegatedProtectedCompletion } from './delegated-review.js';
 import { normalizeSharedNoteFormat, noteText, splitReadableItems } from './note-format.js';
 import {
   TASK_TYPES,
@@ -655,7 +655,7 @@ export function installSharedActions(HubService) {
     async cleanupWorktreeForTask(state, task) {
       const wt = task.worktree;
       if (!wt || wt.cleanedAt) return { skip: 'none' };
-      if (state.tasks.some((t) => t.id !== task.id && t.worktree?.path === wt.path && isDelegatedCompletion(t))) {
+      if (state.tasks.some((t) => t.id !== task.id && t.worktree?.path === wt.path && isDelegatedProtectedCompletion(t))) {
         return { skip: 'shared-delegated' };
       }
       const sharingOpen = state.tasks.some(
@@ -715,7 +715,7 @@ export function installSharedActions(HubService) {
       const notes = [];
       const warnings = [];
       const manual = trigger === 'manual';
-      if (isDelegatedCompletion(task)) return { notes: ['委托归集不作为清理文件或归档会话的授权'], warnings };
+      if (isDelegatedProtectedCompletion(task)) return { notes: ['委托归集不作为清理文件或归档会话的授权'], warnings };
       if (task.status !== 'done' && !(manual && (task.status === 'cancelled' || task.status === 'failed'))) {
         return { notes: ['任务未完成，不清理'], warnings };
       }
@@ -760,7 +760,7 @@ export function installSharedActions(HubService) {
         const hubOwned = sidTasks.some((t) => t.executor?.createdByHub);
         if (!hubOwned) return { notes, warnings };
         const archived = (this.ctx.workspaceRegistry.archivedSessionIds || []).includes(sid);
-        const protectedByReview = sidTasks.some((other) => other.id !== task.id && isDelegatedCompletion(other));
+        const protectedByReview = sidTasks.some((other) => other.id !== task.id && isDelegatedProtectedCompletion(other));
         const otherOpen = c.state.tasks.some(
           (t) => t.id !== task.id && t.executor?.sessionId === sid && !isClosedStatus(t.status),
         );
