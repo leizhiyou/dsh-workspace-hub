@@ -129,7 +129,8 @@ export function installHttpRoute(ctx, service) {
           }
           const payload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? body.payload : {};
           const delegatedClaim = action === 'task.claim' && ['preserve', 'manual'].includes(payload.delegated_claim);
-          const delegatedOwner = isOwner && (delegatedClaim || ['requirement.complete', 'requirement.archive'].includes(action))
+          const manualOnCreate = action === 'task.create' && payload.delegated_review === false;
+          const delegatedOwner = isOwner && (manualOnCreate || delegatedClaim || ['requirement.complete', 'requirement.archive'].includes(action))
             ? delegatedOwnerContext(peer) : undefined;
           const result = await service.handleAction(
             workspaceId,

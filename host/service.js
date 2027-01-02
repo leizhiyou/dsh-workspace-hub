@@ -485,7 +485,7 @@ export class HubService {
           const review = current && this.delegatedInfo(state, current);
           if (review) result.task.delegatedReview = review;
         }
-        const requireManaged = c.manageDelegated === true || (action === 'task.create' && c.payload.delegated_review === true);
+        const requireManaged = c.manageDelegated === true;
         // Re-read trusted host identity at the final synchronous boundary.
         // No asynchronous work can run between this check and the SQLite commit.
         c.beforeDelegatedCommit?.();
@@ -550,7 +550,7 @@ export class HubService {
       case 'requirement.set_coordinator': return this.setRequirementCoordinator(c);
       case 'requirement.report': return this.reportRequirement(c);
       // ---- tasks ----
-      case 'task.create': return this.createTask(c);
+      case 'task.create': return this.createTask(c, { allowDelegatedDefault: true });
       case 'task.report_regression': return this.reportRegression(c);
       case 'task.update': return this.updateTask(c);
       case 'task.claim': return this.claimTask(c);

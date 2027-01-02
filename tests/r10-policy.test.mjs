@@ -121,7 +121,7 @@ async function fixture(name) {
   };
   const createTask = async (req, label, overrides = {}) => (await action('task.create', {
     title: `隔离样本 · ${label}`, description: '编写清单帮助读者判断交付是否齐备', acceptance: '清单含可观察的交付项',
-    type: 'docs', requirement_id: req.id, auto_dispatch: false, delegated_review: true, ...overrides,
+    type: 'docs', requirement_id: req.id, auto_dispatch: false, ...overrides,
   })).task;
   const enablePayload = (req, version = 0, overrides = {}) => ({
     expected_version: version, confirm: true, enabled: true,
@@ -178,7 +178,7 @@ test('policy defaults off and opting in alone does not admit a task', async () =
   const policy = await f.policy();
   assert.equal(policy.version, 0);
   assert.equal(policy.enabled, false);
-  const task = await f.createTask(req, '关闭时新建的文档任务');
+  const task = await f.createTask(req, '关闭时新建的文档任务', { delegated_review: true });
   assert.equal(task.status, 'unclaimed');
   await admission(f, task, null);
 });
@@ -225,7 +225,7 @@ test('a policy confirmation cannot authorize requirement content changed after i
   await setPolicy(f, f.enablePayload({ ...req, expectedScope: fresh }), 1, true);
 });
 
-test('only new explicit docs and research tasks with content in the configured scope get admission', async () => {
+test('new eligible docs and research enter the configured scope by default, never retroactively', async () => {
   const f = await fixture('admission');
   const inScope = await f.requirement('纳入范围');
   const outOfScope = await f.requirement('范围之外');
@@ -235,11 +235,11 @@ test('only new explicit docs and research tasks with content in the configured s
   const admitted = await f.createTask(inScope, '新建文档');
   await admission(f, admitted, 1);
   await admission(f, await f.createTask(inScope, '新建调研', { type: 'research' }), 1);
+  const agentCreated = await f.direct('task.create', { title: '工具新建文档', description: '只编写内联清单', acceptance: '可逐项查看', type: 'docs', requirement_id: inScope.id });
+  await admission(f, agentCreated.task, 1);
   await admission(f, old, null);
   for (const [label, overrides] of [
-    ['未请求委托', { delegated_review: undefined }],
-    ['显式不委托', { delegated_review: false }],
-    ['非布尔启用标记', { delegated_review: 'true' }],
+    ['所有者明确选人工', { delegated_review: false }],
     ['不支持的类型', { type: 'feature' }],
     ['无描述', { description: ' ' }],
     ['无验收内容', { acceptance: '\n' }],
@@ -249,8 +249,15 @@ test('only new explicit docs and research tasks with content in the configured s
   ]) {
     await admission(f, await f.createTask(inScope, label, overrides), null);
   }
+  const opts = { title: '试图设置人工例外', description: '编写内联清单', acceptance: '摘要包含范围', type: 'docs',
+    requirement_id: inScope.id, delegated_review: false };
+  const beforeException = await f.state();
+  await assert.rejects(() => f.direct('task.create', opts), { code: 'delegated-review/owner-required' });
+  http(await f.request('/action', 'task.create', opts, { peer: viewerPeer }), 403);
+  http(await f.request('/action', 'task.create', { ...opts, delegated_review: 'false' }), 400);
+  assert.deepEqual(await f.state(), beforeException);
 
-  const moved = await f.createTask(outOfScope, '创建后移入已有授权需求');
+  const moved = await f.createTask(outOfScope, '创建后移入已有授权需求', { delegated_review: true });
   await admission(f, moved, null);
   const { task: movedIn } = await f.action('task.update', { id: moved.id, requirement_id: inScope.id, delegated_review: true });
   assert.equal(movedIn.requirementId, inScope.id);

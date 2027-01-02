@@ -2839,7 +2839,7 @@ window.__ModuleLoader__.load({
         outcomeComment: typeof view.outcomeComment === 'string' ? view.outcomeComment : '' };
     }
 
-    function delegatedTaskDeclarationAvailable(mode, type, requirementId) {
+    function delegatedManualOnCreateAvailable(mode, type, requirementId) {
       return mode === 'create' && DELEGATED_TASK_TYPES.includes(type) && !!requirementId;
     }
 
@@ -4532,7 +4532,7 @@ window.__ModuleLoader__.load({
       const [size, setSize] = React.useState(isEdit ? (task.size || '') : (pf.size || ''));
       const [moduleId, setModuleId] = React.useState(isEdit ? (task.moduleId || '') : (pf.module_id || ''));
       const [requirementId, setRequirementId] = React.useState(isEdit ? (task.requirementId || '') : (pf.requirement_id || ''));
-      const [delegatedReview, setDelegatedReview] = React.useState(false);
+      const [manualReview, setManualReview] = React.useState(false);
       const [tagsText, setTagsText] = React.useState(isEdit ? tagsToText(task.tags) : (pf.tags ? tagsToText(pf.tags) : ''));
       const [checklistText, setChecklistText] = React.useState('');
       const [working, setWorking] = React.useState(false);
@@ -4545,8 +4545,8 @@ window.__ModuleLoader__.load({
         return r.status === 'confirmed' || r.status === 'active';
       });
       const moduleOptions = asArray(modules).filter((m) => !m.archivedAt || m.id === moduleId);
-      const canDeclareDelegatedReview = delegatedTaskDeclarationAvailable(mode, type, requirementId);
-      const changeDeliveryScope = (setter) => (e) => { setDelegatedReview(false); setter(e.target.value); };
+      const canChooseManualReview = delegatedManualOnCreateAvailable(mode, type, requirementId);
+      const changeDeliveryScope = (setter) => (e) => setter(e.target.value);
 
       const submit = async () => {
         if (workingRef.current) return;
@@ -4567,7 +4567,7 @@ window.__ModuleLoader__.load({
         };
         if (isEdit) payload.id = task.id;
         else {
-          if (canDeclareDelegatedReview && delegatedReview) payload.delegated_review = true;
+          if (canChooseManualReview && manualReview) payload.delegated_review = false;
           payload.checklist = splitLines(checklistText);
           const origin = getHubOriginSessionId();
           if (origin) payload.source_session_id = origin;
@@ -4644,12 +4644,12 @@ window.__ModuleLoader__.load({
           h(Field, { label: '验收标准', hint: '每行一条；列表里会逐条展示', className: 'span2' },
             h('textarea', { className: 'wh-input wh-textarea', rows: 3, value: acceptance, placeholder: '例如：\n列表可按需求分组\n验收通过后结果归集到需求', onChange: changeDeliveryScope(setAcceptance) }),
           ),
-          canDeclareDelegatedReview ? h('div', { className: 'span2 wh-form-note wh-delegated-copy' },
-            h('label', { className: 'wh-checkline' }, h('input', { type: 'checkbox', checked: delegatedReview, disabled: working,
-              'aria-describedby': 'wh-task-delegated-declaration-hint', onChange: (e) => setDelegatedReview(e.target.checked) }),
-              h('span', {}, '本任务只交付可在提交里直接核对的文档或调研结果')),
-            h('p', { id: 'wh-task-delegated-declaration-hint', className: 'wh-field-hint' },
-              '这只是交付声明，不授予委托评审权限。只有符合工作区规则的新任务可参加；涉及发布、外部产物或人工验收步骤的任务走人工。'),
+          canChooseManualReview ? h('div', { className: 'span2 wh-form-note wh-delegated-copy' },
+            h('label', { className: 'wh-checkline' }, h('input', { type: 'checkbox', checked: manualReview, disabled: working,
+              'aria-describedby': 'wh-task-delegated-manual-hint', onChange: (e) => setManualReview(e.target.checked) }),
+              h('span', {}, '本任务需要人工验收')),
+            h('p', { id: 'wh-task-delegated-manual-hint', className: 'wh-field-hint' },
+              '试点启用后，符合规则的新任务默认获准入，不需另行勾选。若涉及现场核对、发布、外部产物或风险不明，请选择人工。'),
           ) : null,
           isEdit
             ? null
@@ -5539,7 +5539,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'wh-confirm-fact' }, h('b', {}, '项目必过项'),
           h('ol', { className: 'wh-readable-lines' }, payload.hard_rules.map(({ expect, evidence }, index) =>
             h('li', { key: index, className: 'wh-delegated-copy' }, expect, '（', DELEGATED_EVIDENCE_LABEL[evidence], '）')))),
-        h('p', { className: 'wh-form-note' }, '仅适用于保存后创建且符合规则的新任务。无人可接单时只排队，不新建评审会话。'),
+         h('p', { className: 'wh-form-note' }, '保存后创建且符合规则的新任务默认获准入，不需逐单勾选。仅选交付范围明确、可在提交中直接核对的低风险需求。无人可接单时只排队。'),
         h('p', { className: 'wh-form-note' }, DELEGATED_MANUAL_EXCEPTIONS),
         h('p', { className: 'wh-form-note' }, '保存新版本会使旧规则下尚未归集的任务转人工；已归集的回执保留。'),
       ) : h('p', { className: 'wh-form-note' }, '停用后，新任务不进入试点。在途委托转人工，已归集的独立评审回执保留。');
@@ -12656,7 +12656,7 @@ window.__ModuleLoader__.load({
         delegatedPolicyPayload,
         delegatedPolicyError,
         delegatedReviewRequest,
-        delegatedTaskDeclarationAvailable,
+        delegatedManualOnCreateAvailable,
         isDelegatedFirstClaim,
         shouldWarnDelegatedClaim,
         delegatedManualSnapshot,

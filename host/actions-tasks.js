@@ -524,7 +524,7 @@ export function installTaskActions(HubService) {
 
     // ---------------- create / update ----------------
 
-    async createTask(c) {
+    async createTask(c, { allowDelegatedDefault = false } = {}) {
       const state = c.state;
       const p = c.payload;
       const title = clean(p.title);
@@ -615,7 +615,7 @@ export function installTaskActions(HubService) {
         cancelledAt: null,
         archivedAt: null,
       };
-      admitDelegatedTask(state, task, p.delegated_review);
+      if (allowDelegatedDefault) admitDelegatedTask(c, task);
       state.tasks.push(task);
       this.citeMemoriesForTask(state, task);
       this.log(state, c, {

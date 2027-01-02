@@ -195,12 +195,23 @@ function riskReason(state, task, policy) {
   return null;
 }
 
-export function admitDelegatedTask(state, task, requested) {
-  // This is a description of the requested delivery, not an authorization flag.
-  // Call only on normal create, never when editing, moving, reopening or resubmitting.
-  if (requested !== true) return;
+export function admitDelegatedTask(c, task) {
+  // The owner's active scope is the default at ordinary creation, not an
+  // executor-supplied grant. Explicit manual choice narrows, never expands it.
+  // Never call from edit, move, reopen, resubmit, or automatic session tracking.
+  const { state } = c;
   const policy = delegatedPolicyOf(state);
-  const reason = policy?.enabled === true ? riskReason(state, task, policy) : 'policy-inactive';
+  if (policy?.enabled !== true || !policy.scopes.some(({ id }) => id === task.requirementId)) return;
+  let reason = riskReason(state, task, policy);
+  const declaration = c.payload.delegated_review;
+  if (declaration != null && typeof declaration !== 'boolean') {
+    throw new HubError('委托评审例外设置无效。', 'delegated-review/invalid-creation-exception', 400);
+  }
+  if (!reason && declaration === false) {
+    requireDelegatedOwner(c.delegatedOwner, c.agent);
+    reason = 'owner-manual';
+  }
+  c.manageDelegated = true;
   task.delegatedReview = reason ? { manualReason: reason } : {
     admissionVersion: policy.version, generation: policy.generation, scope: taskScope(task),
     admittedAt: nowIso(), executorSessionIds: [],

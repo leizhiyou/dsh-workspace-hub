@@ -161,7 +161,6 @@ export function registerTools(ctx, service) {
         wait_id: prop('string', 'Wait id (WT-xx) for retry_wake / cancel_wait.'),
         auto_dispatch: prop('boolean', 'For create/update: allow automatic routing/queueing. Requirement tasks default true; standalone tasks created by an agent default false.'),
         allow_subagent: prop('boolean', 'For create/update: explicitly allow auto-dispatch to delegate to a subagent (one active child per parent); default false.'),
-        delegated_review: prop('boolean', 'For create only: describe an inline-only, low-risk docs/research delivery in a user-authorized requirement. This requests eligibility, never enables a rule or changes an existing task.'),
         delegated_claim: { type: 'string', enum: ['ordinary', 'preserve'], description: 'For claim: ordinary is the normal path; preserve is for the first claim of a delegated-review candidate and rejects without claiming if this session cannot preserve confirmed independent criteria.' },
         needs_confirmation: prop('boolean', 'For add_note: mark this shared note pending review. It stays hidden from other collaborators and out of task memory until the executor/user confirms it.'),
         node: prop('string', 'For update_node: node key or name (e.g. implement, 实现, regress, 回归).'),
@@ -215,7 +214,7 @@ export function registerTools(ctx, service) {
           'result_delivery_disclosure', 'artifact_selection',
           'result_next', 'memory_candidates', 'confirm', 'stop_session', 'text', 'item_id', 'content', 'invite_id', 'watch_id', 'note_id', 'needs_confirmation',
           'progress_key', 'progress_title', 'progress_description', 'progress_note', 'owner_session_id', 'signals', 'wait_mode', 'resume_hint', 'wait_id',
-          'auto_dispatch', 'allow_subagent', 'delegated_review', 'delegated_claim', 'next_step', 'next_owner', 'waiting_for',
+          'auto_dispatch', 'allow_subagent', 'delegated_claim', 'next_step', 'next_owner', 'waiting_for',
           'delivery_mode', 'allowed_actions', 'required', 'new_draft', 'draft_label', 'draft_id', 'draft_version', 'decision', 'comment', 'report', 'reported_session_id', 'reported_from_label',
         ]);
         if (payload.task_id) payload.id = payload.task_id;

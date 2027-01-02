@@ -171,7 +171,7 @@ async function fixture(name, { pool = ['reviewer', 'replacement'] } = {}) {
 
   const create = async (label, overrides = {}) => (await ownerAction('task.create', {
     title: label, description: '编写可逐项核对的内联文档清单。', acceptance: '摘要含清单条目和文档范围，且记录检查结果。',
-    type: 'docs', requirement_id: requirement.id, auto_dispatch: false, delegated_review: true, ...overrides,
+    type: 'docs', requirement_id: requirement.id, auto_dispatch: false, ...overrides,
   })).task;
   const submitPayload = (id, overrides = {}) => ({
     id, result_summary: summaryText, result_tests: testsText,
@@ -296,6 +296,12 @@ async function collected(f, id, view, role = 'reviewer') {
 
 test('registered reviewer tool exposes only claimed materials and writes a distinct receipt, audit and inbox entry', async () => {
   const f = await fixture('sources');
+  const { task: agentCreated } = await f.agentAction('coordinator', 'task.create', {
+    title: '会话创建符合默认准入的调研', description: '只核对任务内联文字', acceptance: '摘要给出核对结论',
+    type: 'research', requirement_id: f.requirement.id,
+  });
+  assert.equal(agentCreated.delegatedReview.state, 'eligible');
+  assert.equal(agentCreated.delegatedReview.admissionVersion, 1);
   const { id } = await f.startTask('交付内联清单');
   const changes = '只更新清单中的文本说明。';
   const risks = '只验证当前清单，没有执行外部步骤。';

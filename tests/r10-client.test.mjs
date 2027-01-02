@@ -201,40 +201,40 @@ test('policy payload carries the exact version and copies scope, criteria and th
   assert.deepEqual(plain(api.delegatedPolicyPayload(disabledPolicy)), { expected_version: 0, confirm: true, enabled: false });
 });
 
-test('only explicit in-scope creation sends a true declaration; edits and changed scope never carry it over', async () => {
+test('creation relies on default eligibility unless the Owner explicitly opts for manual review', async () => {
   for (const variant of [
     { type: 'docs', checked: false }, { type: 'docs', checked: true, sends: true },
     { type: 'research', checked: true, sends: true }, { type: 'feature', available: false },
     { type: 'docs', requirementId: '', available: false }, { type: 'docs', edit: true, available: false },
-    { type: 'docs', checked: true, changeType: 'research' },
+    { type: 'docs', checked: true, changeType: 'research', sends: true },
   ]) {
     const { api, render, requests } = client();
     const calls = [];
     const requirementId = variant.requirementId ?? requirement.id;
     const props = {
       mode: variant.edit ? 'edit' : 'create', task: variant.edit ? opted('eligible') : undefined,
-      prefill: { title: review.title, type: variant.type, requirement_id: requirementId, delegated_review: true },
+      prefill: { title: review.title, type: variant.type, requirement_id: requirementId, delegated_review: false },
       state: { requirements: [requirement] }, modules: [], onClose() {},
       act: async (action, payload) => { calls.push({ action, payload: plain(payload) }); return { ok: true }; },
     };
     const view = () => render(api.TaskFormModal, props);
-    const check = (tree) => find(tree, (node) => node.type === 'input' && node.props['aria-describedby'] === 'wh-task-delegated-declaration-hint');
+    const check = (tree) => find(tree, (node) => node.type === 'input' && node.props['aria-describedby'] === 'wh-task-delegated-manual-hint');
     const toggle = check(view());
     if (variant.available !== false) {
-      assert.equal(toggle?.props.checked, false, 'a prefill must not opt in');
+      assert.equal(toggle?.props.checked, false, 'a prefill must not choose manual review');
       if (variant.checked) toggle.props.onChange({ target: { checked: true } });
     } else assert.equal(toggle, undefined);
     if (variant.changeType) {
       const type = find(view(), (node) => node.type === 'select' && node.props.value === variant.type);
       type.props.onChange({ target: { value: variant.changeType } });
-      assert.equal(check(view())?.props.checked, false, 'a changed delivery scope needs a fresh opt-in');
+      assert.equal(check(view())?.props.checked, true, 'ordinary edits should not erase the conservative manual choice');
     }
     assert.deepEqual(calls, []);
     await click(view(), variant.edit ? /^保存修改$/ : /^创建任务$/);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].action, variant.edit ? 'task.update' : 'task.create');
     assert.equal(Object.hasOwn(calls[0].payload, 'delegated_review'), variant.sends === true);
-    if (variant.sends) assert.equal(calls[0].payload.delegated_review, true);
+    if (variant.sends) assert.equal(calls[0].payload.delegated_review, false);
     assert.deepEqual(requests, []);
   }
 });
