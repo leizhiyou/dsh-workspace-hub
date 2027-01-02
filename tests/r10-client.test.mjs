@@ -412,12 +412,16 @@ test('manual submission through the page clearly identifies its different path f
 test('claiming before any independent criteria confirmation has an explicit warning', () => {
   const { api } = client();
   const task = { ...opted('eligible', { reason: 'criteria-unconfirmed' }), status: 'unclaimed' };
+  assert.equal(api.isDelegatedFirstClaim(task), true);
+  assert.equal(api.isDelegatedFirstClaim({ ...task, delegatedReview: { ...task.delegatedReview, reason: null } }), true);
   assert.equal(api.shouldWarnDelegatedClaim(task), true);
   assert.equal(api.shouldWarnDelegatedClaim({ ...task, delegatedReview: { ...task.delegatedReview, reason: 'criteria-missing' } }), true);
   assert.equal(api.shouldWarnDelegatedClaim({ ...task, delegatedReview: { ...task.delegatedReview, reason: null } }), false);
   assert.equal(api.shouldWarnDelegatedClaim({ ...task, status: 'in_progress', startedAt: at }), false);
-  assert.match(source, /shouldWarnDelegatedClaim\(t\) \? setModal\(\{ type: 'claim-manual'/);
-  assert.match(source, /未确认仍认领.*\n.*\n.*\n.*\n.*现在认领开工将走人工验收/);
+  assert.match(source, /isDelegatedFirstClaim\(t\) \? setModal\(\{ type: 'delegated-claim'/);
+  assert.match(source, /onClick: \(\) => start\('preserve'\).*保留委托并认领/);
+  assert.match(source, /onClick: \(\) => start\('manual'\).*认领并走人工验收/);
+  assert.match(source, /现在认领开工将走人工验收/);
 });
 
 test('detail can explicitly transfer the same draft to manual without performing acceptance', async () => {

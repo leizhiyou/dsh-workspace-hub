@@ -27,6 +27,7 @@ const REASONS = new Map([
   ['shared-resources', '任务含工作树、并入关系或共享清理资源。'],
   ['scope-changed', '创建时的任务适用范围已变更。'],
   ['owner-manual', '用户已将此任务转为人工验收。'],
+  ['claim-manual', '用户在认领时明确选择人工验收。'],
   ['closed', '任务已结束或归档。'],
   ['reopened', '已结束的任务重开后只走人工验收。'],
 ]);

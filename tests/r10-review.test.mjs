@@ -538,6 +538,58 @@ test('a coordinator in the pool cannot confirm the same criteria they proposed',
   assert.equal(result.delegatedReview.state, 'queued');
 });
 
+test('first claim cannot silently lose delegation when the claiming session confirmed the criteria', async () => {
+  const f = await fixture('first-claim');
+  const { id } = await f.create('认领时不能让确认准则的人执行');
+  await f.propose(id);
+  const criteria = await f.view('reviewer', id);
+  await f.confirm('reviewer', id, criteria);
+  const { task } = await f.view('reviewer', id);
+  assert.equal(task.delegatedReview.state, 'eligible');
+  assert.equal(task.delegatedReview.reason, null);
+  const viaUi = { id, session_id: f.agent('reviewer').id };
+  await unchanged(f, async () => {
+    http(await f.request('/action', 'task.claim', viaUi), 409);
+    const blocked = http(await f.request('/action', 'task.claim', { ...viaUi, delegated_claim: 'preserve' }), 409);
+    assert.match(blocked.error, /不能保留委托资格/);
+    http(await f.request('/action', 'task.claim', { ...viaUi, delegated_claim: 'manual' }, viewerPeer), 403);
+    await assert.rejects(() => f.agentAction('reviewer', 'task.claim', { id, delegated_claim: 'preserve' }),
+      { code: 'delegated-review/claim-would-require-manual' });
+  });
+  const cite = f.service.citeMemoriesForTask;
+  f.service.citeMemoriesForTask = function (...args) {
+    cite.apply(this, args);
+    if (args[1]?.id === id && args[1]?.status === 'in_progress') f.archived.push(f.agent('reviewer').id);
+  };
+  try {
+    await unchanged(f, async () => {
+      http(await f.request('/action', 'task.claim', { id, session_id: f.agent('executor').id, delegated_claim: 'preserve' }), 409);
+    });
+  } finally {
+    f.service.citeMemoriesForTask = cite;
+    f.archived.length = 0;
+  }
+  const { task: assigned } = await f.ownerAction('task.claim', { id, session_id: f.agent('executor').id, delegated_claim: 'preserve' });
+  assert.equal(assigned.status, 'in_progress');
+  assert.equal(assigned.delegatedReview.state, 'eligible');
+  assert.equal((await f.submit(id)).delegatedReview.state, 'queued');
+});
+
+test('a changed opening criterion blocks a preserving claim but an Owner can explicitly choose manual', async () => {
+  const f = await fixture('claim-confirmation-race');
+  const { id } = await f.create('认领前准则已变化');
+  await f.propose(id);
+  await f.confirm('reviewer', id, await f.view('reviewer', id));
+  await f.propose(id, 1, [{ expect: '摘要注明重新核对后的范围', evidence: 'summary', required: true }]);
+  const payload = { id, session_id: f.agent('executor').id };
+  await unchanged(f, () => assert.rejects(() => f.agentAction('executor', 'task.claim', { id, delegated_claim: 'preserve' }),
+    { code: 'delegated-review/claim-would-require-manual' }));
+  const { task } = await f.ownerAction('task.claim', { ...payload, delegated_claim: 'manual' });
+  assert.equal(task.status, 'in_progress');
+  assert.equal(task.delegatedReview.reason, 'claim-manual');
+  assert.equal((await f.submit(id)).delegatedReview.state, 'manual');
+});
+
 test('reopened work retains the first independent receipt in history and later user acceptance stays separate', async () => {
   const f = await fixture('receipt-history');
   const { task, seen } = await f.prepare('第一稿由独立会话评审');

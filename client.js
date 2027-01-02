@@ -2843,10 +2843,13 @@ window.__ModuleLoader__.load({
       return mode === 'create' && DELEGATED_TASK_TYPES.includes(type) && !!requirementId;
     }
 
-    function shouldWarnDelegatedClaim(task) {
+    function isDelegatedFirstClaim(task) {
       return !task?.archivedAt && task?.status === 'unclaimed' && !task.startedAt
-        && task.delegatedReview?.state === 'eligible'
-        && ['criteria-missing', 'criteria-unconfirmed'].includes(task.delegatedReview.reason);
+        && task.delegatedReview?.state === 'eligible';
+    }
+
+    function shouldWarnDelegatedClaim(task) {
+      return isDelegatedFirstClaim(task) && ['criteria-missing', 'criteria-unconfirmed'].includes(task.delegatedReview.reason);
     }
 
     function isDelegatedSubmissionCandidate(task) {
@@ -11982,7 +11985,7 @@ window.__ModuleLoader__.load({
         return false;
       };
 
-      const claim = async (t) => {
+      const claim = async (t, delegatedClaim) => {
         if (!sessionId) {
           showToast('未识别会话，无法认领', true);
           return false;
@@ -11990,7 +11993,14 @@ window.__ModuleLoader__.load({
         if (!workspaceId || !t || t.archivedAt || t.status !== 'unclaimed' || busy || claiming) return false;
         setClaiming(t.id);
         try {
-          return !!(await act('task.claim', { id: t.id, session_id: sessionId }, '已认领 ' + t.id + '，任务归本会话执行'));
+          const payload = { id: t.id, session_id: sessionId, ...(delegatedClaim ? { delegated_claim: delegatedClaim } : {}) };
+          return !!(await act('task.claim', payload,
+            delegatedClaim === 'preserve' ? '已认领，并保留委托评审资格。' : delegatedClaim === 'manual'
+              ? '已认领，后续走人工验收。' : '已认领 ' + t.id + '，任务归本会话执行', delegatedClaim ? (failure) => {
+              setModal((current) => current?.type === 'delegated-claim' && current.task.id === t.id
+                ? { ...current, error: errText(failure) } : current);
+              if (failure.status === 409) setReloadKey((key) => key + 1);
+            } : undefined));
         } finally {
           setClaiming(null);
         }
@@ -12011,9 +12021,9 @@ window.__ModuleLoader__.load({
         h('button', {
           type: 'button', className: 'wh-btn sm primary',
           disabled: busy || claiming === t.id || !workspaceId,
-          title: shouldWarnDelegatedClaim(t) ? '开工准则未确认，先核对认领后的验收方式' : '以当前会话认领该任务',
-          onClick: () => shouldWarnDelegatedClaim(t) ? setModal({ type: 'claim-manual', task: t, workspaceId, sessionId }) : claim(t),
-        }, claiming === t.id ? '认领中…' : shouldWarnDelegatedClaim(t) ? '认领前核对…' : '认领'),
+          title: isDelegatedFirstClaim(t) ? '先选择保留委托资格或人工验收' : '以当前会话认领该任务',
+          onClick: () => isDelegatedFirstClaim(t) ? setModal({ type: 'delegated-claim', task: t, workspaceId, sessionId }) : claim(t),
+        }, claiming === t.id ? '认领中…' : isDelegatedFirstClaim(t) ? '核对后认领…' : '认领'),
       );
 
       const renderTaskCard = (t) => {
@@ -12075,14 +12085,28 @@ window.__ModuleLoader__.load({
       if (modal && modal.task) {
         const mt = modal.task;
         const latestTask = idx.taskMap.get(mt.id);
-        if (modal.type === 'claim-manual') {
-          const stale = modal.workspaceId !== workspaceId || modal.sessionId !== sessionId || !shouldWarnDelegatedClaim(latestTask);
-          modalNode = h(ConfirmDialog, {
-            title: '核对开工条件 · ' + mt.id, confirmLabel: '未确认仍认领', cancelLabel: '返回', confirmDisabled: stale || busy,
-            onClose: closeModal, onConfirm: async () => !stale && !!(await claim(latestTask)),
-          }, h('p', { className: stale ? 'wh-form-err' : 'wh-dialog-text', role: 'status' }, stale
-            ? '任务或开工准则已变化，请返回核对。'
-            : '尚未由独立评审会话确认开工准则。现在认领开工将走人工验收；要走委托，请返回，等待准则确认后再认领。'));
+        if (modal.type === 'delegated-claim') {
+          const stale = modal.workspaceId !== workspaceId || modal.sessionId !== sessionId || !isDelegatedFirstClaim(latestTask);
+          const unconfirmed = shouldWarnDelegatedClaim(latestTask);
+          const start = async (intent) => {
+            if (stale || busy || (intent === 'preserve' && unconfirmed)) return;
+            if (await claim(latestTask, intent)) closeModal();
+          };
+          modalNode = h(Dialog, {
+            title: '核对开工条件 · ' + mt.id, focusFallback: 'wh-session-task-heading',
+            onClose: () => { if (!busyRef.current) closeModal(); },
+            footer: [
+              h('button', { key: 'back', type: 'button', className: 'wh-btn', onClick: closeModal, disabled: busy }, '返回'),
+              h('button', { key: 'manual', type: 'button', className: 'wh-btn', disabled: stale || busy, onClick: () => start('manual') }, '认领并走人工验收'),
+              h('button', { key: 'preserve', type: 'button', className: 'wh-btn primary', disabled: stale || unconfirmed || busy,
+                onClick: () => start('preserve') }, '保留委托并认领'),
+            ],
+          },
+            stale || modal.error ? h('p', { className: 'wh-form-err', role: 'status' }, stale ? '任务或开工准则已变化，请返回核对。' : modal.error) : null,
+            !stale ? h('p', { className: 'wh-dialog-text' }, unconfirmed
+              ? '尚未由独立评审会话确认开工准则。现在认领开工将走人工验收；要走委托，请返回，等待准则确认后再认领。'
+              : '保留委托时，系统会核对当前会话与已确认准则是否仍满足独立评审。不能保留时不认领任务，也不会自动转人工。') : null,
+          );
         } else if (modal.type === 'result') {
           const r = currentSubmissionOf(latestTask);
           const receipt = currentDelegatedReviewReceiptOf(latestTask);
@@ -12628,6 +12652,7 @@ window.__ModuleLoader__.load({
         delegatedPolicyError,
         delegatedReviewRequest,
         delegatedTaskDeclarationAvailable,
+        isDelegatedFirstClaim,
         shouldWarnDelegatedClaim,
         delegatedManualSnapshot,
         applyDelegatedManualResponse,

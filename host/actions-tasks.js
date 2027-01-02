@@ -4,8 +4,8 @@ import { consensusSubmissionInfo, isPositiveVersion, makeConsensusBinding } from
 import { normalizeSharedNoteFormat, noteText } from './note-format.js';
 import { afterCoordinationCommit, replaceCoordinationExecutor, satisfyCoordinationWaits, stageCoordinationWakes } from './coordination-wakes.js';
 import { normalizeDeliveryDisclosure, prepareArtifactFreeze } from './artifact-actions.js';
-import { admitDelegatedTask } from './delegated-policy.js';
-import { isDelegatedCompletion, markDelegatedStart, stageDelegatedSubmission } from './delegated-review.js';
+import { admitDelegatedTask, delegatedAdmissionReason, requireDelegatedOwner } from './delegated-policy.js';
+import { isDelegatedCompletion, markDelegatedStart, preserveDelegatedFirstClaim, stageDelegatedSubmission } from './delegated-review.js';
 import {
   TASK_TYPES,
   TASK_TYPE_KEYS,
@@ -845,6 +845,17 @@ export function installTaskActions(HubService) {
       const task = this.requireTask(state, p.id);
       this.assertTaskAssignmentAllowed(c, task);
       if (task.archivedAt) throw new HubError('任务已归档，请先恢复', 'task/archived', 400);
+      const delegatedClaim = p.delegated_claim === 'ordinary' ? undefined : p.delegated_claim;
+      if (delegatedClaim != null && !['preserve', 'manual'].includes(delegatedClaim)) {
+        throw new HubError('不支持的委托认领方式。', 'delegated-review/invalid-claim-mode', 400);
+      }
+      if (delegatedClaim === 'manual' || (delegatedClaim === 'preserve' && !c.agent)) requireDelegatedOwner(c.delegatedOwner, c.agent);
+      if (!c.agent && !delegatedClaim && !task.startedAt && task.delegatedReview?.admissionVersion && !delegatedAdmissionReason(state, task)) {
+        throw new HubError('请明确选择保留委托资格或按人工认领。', 'delegated-review/claim-mode-required', 409);
+      }
+      if (delegatedClaim === 'manual' && (task.startedAt || !task.delegatedReview?.admissionVersion)) {
+        throw new HubError('任务已不是待首次开工的委托候选。请返回核对。', 'delegated-review/stale-claim-mode', 409);
+      }
       const sessionId = c.agent?.id || clean(p.session_id) || c.sessionId;
       if (!sessionId) throw new HubError('认领任务需要会话身份（session_id）', 'task/session-required', 400);
       if (task.status === 'in_progress' && task.executor?.sessionId === sessionId) {
@@ -857,6 +868,9 @@ export function installTaskActions(HubService) {
         throw new HubError(`任务已分派给 ${task.executor.label || task.executor.sessionId}；请先改派或退回认领池。`, 'task/assigned-elsewhere', 400);
       }
       if (!c.agent || c.agent.id !== sessionId) await this.sessionInWorkspace(c, sessionId);
+      if (delegatedClaim === 'preserve' && task.worktree) {
+        throw new HubError('任务关联了工作树，不能保留委托资格。请返回核对，或明确选择人工验收。', 'delegated-review/claim-would-require-manual', 409);
+      }
       if (task.worktree && !task.worktree.cleanedAt) {
         try {
           const targetAgent = c.agent && c.agent.id === sessionId ? c.agent : await this.resolveAgentById(sessionId);
@@ -896,9 +910,15 @@ export function installTaskActions(HubService) {
           ...(subagent ? { agentName, parentSessionId } : {}),
         };
       }
+      const assertPreserved = delegatedClaim === 'preserve' ? preserveDelegatedFirstClaim(this, c, task, executor) : null;
       const now = nowIso();
+      if (delegatedClaim === 'manual') task.delegatedReview.manualReason ||= 'claim-manual';
       replaceCoordinationExecutor(task, executor, now);
       if (!task.startedAt && task.delegatedReview?.admissionVersion) markDelegatedStart(this, c, task);
+      if (assertPreserved) {
+        const previous = c.beforeDelegatedCommit;
+        c.beforeDelegatedCommit = () => { previous?.(); assertPreserved(); };
+      }
       task.status = 'in_progress';
       task.queueState = null;
       task.queueEnteredAt = null;
